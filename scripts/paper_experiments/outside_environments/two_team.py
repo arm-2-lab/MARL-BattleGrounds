@@ -34,7 +34,7 @@ Boundary: everything here is pure JAX and works under ``jax.jit`` and ``jax.vmap
 critics, mixers and training losses may read them; nothing that picks an action may.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple, cast
 
 import jax
@@ -80,11 +80,13 @@ class TeamStep(NamedTuple):
 
     Every per-agent array lists agents in the team's fixed order, the order given to
     ``TwoTeamEnv``. Under ``jax.vmap`` each field gains a leading games axis.
-    When ``done`` is true the game has already reset itself: the observations, masks
-    and global state describe the next episode's first step, while the rewards and
-    ``result`` belong to the episode that just ended (JaxMARL's auto-reset).
+    When ``done`` is true the game has already reset itself: the observations, masks,
+    alive flags and global state describe the next episode's first step, while the
+    rewards, the per-agent done flags and ``result`` belong to the episode that just
+    ended (JaxMARL's auto-reset).
     An empty Team B gives Team B arrays with no rows: ``obs_b`` and ``avail_b`` of
-    shape ``(0, 0)``, ``alive_b`` and ``reward_b`` of shape ``(0,)``.
+    shape ``(0, 0)``; ``alive_b``, ``reward_b`` and ``agent_done_b`` of shape
+    ``(0,)``.
     """
 
     obs_a: jax.Array
@@ -132,6 +134,18 @@ class TeamStep(NamedTuple):
 
     done: jax.Array
     """Whether this step ended an episode, a scalar bool. False after ``reset``."""
+
+    agent_done_a: jax.Array
+    """Each Team A agent's own done flag for this step, shape ``(agents_a,)``, bool:
+    the game's ``dones[name]``, read before the auto-reset. JaxMARL's recurrent
+    learners reset each agent's memory from it. Unlike ``alive_a``, it describes the
+    step just played even when ``done`` is true. In SMAX an agent is done once it
+    dies, so at a timeout a living agent's flag stays False while ``done`` is True;
+    in the particle games every flag equals ``done``. All False after ``reset``."""
+
+    agent_done_b: jax.Array
+    """Each Team B agent's own done flag for this step, shape ``(agents_b,)``, bool,
+    built the same way."""
 
     result: EpisodeResult
     """The current episode's running totals; the finished episode's when ``done``."""
@@ -373,17 +387,16 @@ class TwoTeamEnv:
         Returns
         -------
         tuple of (TeamStep, TwoTeamState)
-            The first step (zero rewards, ``done`` False, a zero ``result``) and the
-            state to pass to ``step``.
+            The first step (zero rewards, ``done`` and every agent's done flag
+            False, a zero ``result``) and the state to pass to ``step``.
         """
         obs, env_state = self._reset_game(key)
         zeros_a = jnp.zeros(len(self.team_a), jnp.float32)
         zeros_b = jnp.zeros(len(self.team_b), jnp.float32)
         state = TwoTeamState(env_state, zeros_a, zeros_b, jnp.int32(0))
         result = EpisodeResult(zeros_a, zeros_b, jnp.int32(0), jnp.int32(0))
-        team_step = self._team_step(
-            obs, env_state, zeros_a, zeros_b, jnp.bool_(False), result
-        )
+        not_done = {name: jnp.bool_(False) for name in [*self.env.agents, "__all__"]}
+        team_step = self._team_step(obs, env_state, zeros_a, zeros_b, not_done, result)
         return team_step, state
 
     def step(
@@ -442,7 +455,7 @@ class TwoTeamEnv:
         result = EpisodeResult(
             return_a, return_b, length, self._outcome(state_end, done)
         )
-        team_step = self._team_step(obs, env_state, reward_a, reward_b, done, result)
+        team_step = self._team_step(obs, env_state, reward_a, reward_b, dones, result)
         next_state = TwoTeamState(
             env_state,
             jnp.where(done, 0.0, return_a),
@@ -500,10 +513,14 @@ class TwoTeamEnv:
         env_state: State,
         reward_a: jax.Array,
         reward_b: jax.Array,
-        done: jax.Array,
+        dones: Mapping[str, jax.Array],
         result: EpisodeResult,
     ) -> TeamStep:
-        """Turn the game's dictionaries into one ``TeamStep``."""
+        """Turn the game's dictionaries into one ``TeamStep``.
+
+        ``dones`` is the game's own done dictionary for this step, from before the
+        auto-reset: one flag per agent name, and ``"__all__"`` for the episode.
+        """
         alive = self._alive_all(env_state)
         return TeamStep(
             obs_a=self._stack_obs(obs, self.team_a, self.width_a),
@@ -520,7 +537,9 @@ class TwoTeamEnv:
             reward_a=reward_a,
             reward_b=reward_b,
             team_reward_a=self._team_reward(reward_a).astype(jnp.float32),
-            done=done,
+            done=dones["__all__"],
+            agent_done_a=jnp.array([dones[name] for name in self.team_a], jnp.bool_),
+            agent_done_b=jnp.array([dones[name] for name in self.team_b], jnp.bool_),
             result=result,
         )
 

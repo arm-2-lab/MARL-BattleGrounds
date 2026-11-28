@@ -18,6 +18,12 @@ Contracts checked:
   (relative 1e-6), because XLA compiles them inside a different program.
 - Episode totals: on the step that ends an episode, result holds the summed rewards
   and the step count; the totals restart from zero on the next step.
+- Per-agent done flags: agent_done_a and agent_done_b equal the game's own
+  dones[name] from JaxMARL's MultiAgentEnv.step, read before the reset, across an
+  episode end, and are all False after reset. Simple world comm flags every agent
+  only on the step that ends the episode. In SMAX, an ally and an enemy that start
+  dead are flagged on every step of that episode, the ending step included, and
+  clear on the next episode's first step.
 - Outcome: the game's outcome rule is read from the episode's final state, before
   the reset. In SMAX, +1, -1 and 0 from hand-built final states (Team B wiped out,
   Team A wiped out, both at once, and a timeout).
@@ -57,6 +63,7 @@ from scripts.paper_experiments.outside_environments.two_team import (
 
 type Obs = dict[str, jax.Array]
 type GameStep = tuple[Obs, State, dict[str, jax.Array], dict[str, jax.Array], object]
+type Actions = Callable[[int], tuple[jax.Array, jax.Array]]
 type Reset = Callable[[jax.Array], tuple[TeamStep, TwoTeamState]]
 type Step = Callable[
     [jax.Array, TwoTeamState, jax.Array, jax.Array], tuple[TeamStep, TwoTeamState]
@@ -108,8 +115,8 @@ def _chasers_vs_evaders(env: SimpleWorldCommMPE) -> TwoTeamEnv:
     return TwoTeamEnv(env, [env.leader, *env.adversaries], env.good_agents)
 
 
-def _smax() -> tuple[SMAX, TwoTeamEnv]:
-    env = SMAX(num_allies=3, num_enemies=3)
+def _smax(max_steps: int = 100) -> tuple[SMAX, TwoTeamEnv]:
+    env = SMAX(num_allies=3, num_enemies=3, max_steps=max_steps)
     teams = TwoTeamEnv(
         env,
         env.agents[:3],
@@ -298,7 +305,55 @@ def test_heuristic_smax_runs_with_an_empty_team_b_like_its_own_step() -> None:
         assert bool(team_step.done) == bool(dones["__all__"]) == (t % 3 == 2)
         assert team_step.obs_b.shape == team_step.avail_b.shape == (0, 0)
         assert team_step.alive_b.shape == team_step.reward_b.shape == (0,)
+        assert team_step.agent_done_b.shape == (0,)
         assert int(team_step.result.outcome) == 0
+
+
+def test_agent_done_flags_are_the_games_own_dones_before_its_reset() -> None:
+    world = _world_comm(max_steps=2)
+    world_teams = _chasers_vs_evaders(world)
+    smax, smax_teams = _smax(max_steps=2)
+    units = cast(SMAXState, smax_teams.reset(jax.random.PRNGKey(10))[1].env_state)
+    dead = jnp.array([True, False, False, True, False, False])
+    one_dead_each = dataclasses.replace(
+        units, unit_health=jnp.where(dead, 0.0, units.unit_health), unit_alive=~dead
+    )
+    stop = jnp.full(3, 4, jnp.int32)
+    # Each case: the game, its teams, the state it starts from, its actions at step
+    # t, and the flag of each team's first agent at steps 0, 1 (the episode's end)
+    # and 2. World comm flags every agent only when the episode ends; SMAX's dead
+    # ally and enemy stay flagged on the step that ends it, then clear.
+    cases: list[tuple[MultiAgentEnv, TwoTeamEnv, State | None, Actions, list[bool]]] = [
+        (
+            world,
+            world_teams,
+            None,
+            lambda t: _random_actions(jax.random.PRNGKey(400 + t), world_teams),
+            [False, True, False],
+        ),
+        (smax, smax_teams, one_dead_each, lambda t: (stop, stop), [True, True, False]),
+    ]
+    for env, teams, start, actions, first_flags in cases:
+        teams_step = cast(Step, jax.jit(teams.step))
+        env_step = jax.jit(env.step)
+        team_step, state = teams.reset(jax.random.PRNGKey(10))
+        assert not team_step.agent_done_a.any() and not team_step.agent_done_b.any()
+        env_state = state.env_state if start is None else start
+        state = state._replace(env_state=env_state)
+        for t in range(3):
+            actions_a, actions_b = actions(t)
+            key = jax.random.PRNGKey(500 + t)
+            team_step, state = teams_step(key, state, actions_a, actions_b)
+            joint = _joint(teams, actions_a, actions_b)
+            _, env_state, _, dones, _ = _game_step(env_step, key, env_state, joint)
+
+            assert bool(team_step.done) == bool(dones["__all__"]) == (t == 1)
+            for flags, names in (
+                (team_step.agent_done_a, teams.team_a),
+                (team_step.agent_done_b, teams.team_b),
+            ):
+                np.testing.assert_array_equal(flags, [dones[name] for name in names])
+                assert bool(flags[0]) == first_flags[t]
 
 
 def test_others_leaves_each_agent_out_and_masks_the_dead() -> None:
@@ -345,4 +400,5 @@ def test_reset_and_step_batch_over_32_games() -> None:
     assert team_step.avail_a.shape == (32, 4, 20)
     assert team_step.state_a.shape == (32, 4 * 34 + 2 * 28)
     assert team_step.done.shape == (32,)
+    assert team_step.agent_done_a.shape == (32, 4)
     assert team_step.result.return_a.shape == (32, 4)
