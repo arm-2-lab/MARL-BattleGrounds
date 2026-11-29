@@ -23,8 +23,16 @@ Contracts checked:
 - Every episode ends on step 50, with every done flag set together.
 - The four chasers pick LIAM's actions, ties included, and ``after_pred`` picks
   each of the other two predators.
+- The six trained predators, read from ``liam/predators.npz``, give the outputs LIAM's
+  own PyTorch networks give (``fixtures/liam/predators_reference.npz``, written by
+  LIAM's classes from its weight files): the IA2C action chances and the MADDPG
+  outputs and greedy actions.
+- The fixed teams: each predator plays the policy LIAM's team table gives its place,
+  a team is drawn at the first step and after every episode end and kept in between,
+  and every draw is one of the ten teams; it runs compiled through whole episodes.
 """
 
+from pathlib import Path
 from typing import cast
 
 import jax
@@ -32,10 +40,17 @@ import jax.numpy as jnp
 import numpy as np
 from jaxmarl.environments.mpe.simple import State
 from scripts.paper_experiments.outside_environments.predator_prey import (
+    POLICIES,
+    TEAMS,
     PredatorPreyMPE,
     chaser_actions,
     evaluation_reward,
+    liam_predators,
+    load_predator_networks,
     make_predator_prey,
+    network_actions,
+    network_logits,
+    predator_actions,
 )
 from scripts.paper_experiments.outside_environments.two_team import (
     TeamStep,
@@ -215,3 +230,69 @@ def test_chasers_pick_liams_actions() -> None:
     assert chasers([0.1, 0.9, -0.95, 0.0, 0.0, 0.3])[:3] == [3, 2, 3]
     after_pred = {chasers([0.5, 0.0, 0.0, -0.5, 0.3, 0.3], key)[3] for key in range(20)}
     assert after_pred == {1, 4}
+
+
+_REFERENCE = Path(__file__).parent / "fixtures" / "liam" / "predators_reference.npz"
+
+
+def test_trained_predators_match_liams_own_networks() -> None:
+    params = load_predator_networks()
+    with np.load(_REFERENCE) as reference:
+        logits = np.asarray(
+            jax.vmap(network_logits, (None, 0))(params, reference["obs"])
+        )
+        for i in range(3):
+            np.testing.assert_allclose(
+                jax.nn.softmax(logits[:, i]), reference[f"ia2c_{i}.probs"], atol=1e-5
+            )
+            np.testing.assert_allclose(
+                logits[:, 3 + i], reference[f"maddpg_{i}.logits"], atol=1e-4
+            )
+            np.testing.assert_array_equal(
+                logits[:, 3 + i].argmax(1), reference[f"maddpg_{i}.actions"]
+            )
+
+
+def test_fixed_teams_play_their_policies_and_redraw_each_episode() -> None:
+    params = load_predator_networks()
+    env = make_predator_prey()
+    team_step, _ = env.reset(jax.random.PRNGKey(0))
+    obs_b, key = team_step.obs_b, jax.random.PRNGKey(2)
+    deterministic = {
+        name for name in POLICIES if name != "after_pred" and "ia2c" not in name
+    }
+    for team, places in enumerate(TEAMS):
+        actions = predator_actions(params, jnp.int32(team), obs_b, key)
+        for j, policy in enumerate(places):
+            if POLICIES[policy] not in deterministic:
+                continue
+            every = jnp.concatenate(
+                [chaser_actions(obs_b[j], key), network_actions(params, obs_b[j], key)]
+            )
+            assert int(actions[j]) == int(every[policy])
+
+    opponent = liam_predators()
+    act = jax.jit(opponent.act)
+    step = jax.jit(env.step)
+    team_step, state = env.reset(jax.random.PRNGKey(3))
+    carry = opponent.init_carry
+    drawn: list[int] = []
+    key = jax.random.PRNGKey(4)
+    for t in range(150):
+        key, key_b, key_a, key_step = jax.random.split(key, 4)
+        before = int(carry)
+        actions_b, carry = cast(
+            tuple[jax.Array, jax.Array],
+            act(
+                params, carry, team_step.obs_b, team_step.avail_b, team_step.done, key_b
+            ),
+        )
+        if t == 0 or bool(team_step.done):
+            drawn.append(int(carry))
+        else:
+            assert int(carry) == before
+        actions_a = jax.random.randint(key_a, (1,), 0, 5)
+        team_step, state = cast(
+            tuple[TeamStep, TwoTeamState], step(key_step, state, actions_a, actions_b)
+        )
+    assert len(drawn) == 3 and all(0 <= team < 10 for team in drawn)

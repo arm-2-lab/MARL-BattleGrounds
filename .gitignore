@@ -86,6 +86,10 @@ Thumbs.db
 !tests/fixtures/implementation_checks/happo_harl.npz
 !tests/fixtures/implementation_checks/tarmac_xuance.npz
 
+# LIAM's six trained predators for the predator-prey port, and their reference outputs.
+!scripts/paper_experiments/outside_environments/liam/predators.npz
+!scripts/paper_experiments/outside_environments/tests/fixtures/liam/predators_reference.npz
+
 # Private local authoring product; public clients have no dependency on it.
 /.local/dev_client/
 

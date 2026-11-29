@@ -9,7 +9,11 @@ the particle games, github.com/shariqiqbal2810/multiagent-particle-envs at commi
 a3ccb438 (MIT license), and this port follows that fork's physics.
 
 Team A is the prey, the one agent LIAM trains. Team B is the three predators. In LIAM
-they never learn: each episode a team of three fixed policies chases the prey.
+they never learn: each episode, one of LIAM's ten fixed predator teams is drawn with
+equal chance, and its three policies chase the prey. The policies are LIAM's four
+hand-written chasers and six trained networks (three IA2C and three MADDPG). The
+networks' weights are in ``liam/predators.npz``, converted once from LIAM's PyTorch
+files; ``liam/LICENSE`` is LIAM's license, which covers them.
 
 The rules:
 
@@ -52,6 +56,9 @@ Main entry points:
 - ``make_predator_prey``: the game as a ``TwoTeamEnv``, the prey as Team A.
 - ``chaser_actions``: what LIAM's four hand-written chasers do for one predator, in
   the order ``CHASERS`` names them.
+- ``liam_predators`` and ``load_predator_networks``: LIAM's ten fixed predator teams
+  as Team B's ``Opponent``, and the networks' weights it takes as ``params``;
+  ``predator_actions``, ``network_actions`` and ``network_logits`` are its parts.
 - ``evaluation_reward``: the prey's reward as LIAM's evaluation reports it.
 
 Who uses it: the learners and run scripts in this folder, in ``.venv-outside``.
@@ -59,10 +66,12 @@ Everything here is pure JAX and works under ``jax.jit`` and ``jax.vmap``.
 """
 
 from functools import partial
+from pathlib import Path
 from typing import cast
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jaxmarl.environments.mpe.default_params import (
     ADVERSARY_COLOUR,
     AGENT_COLOUR,
@@ -78,6 +87,7 @@ from jaxmarl.environments.multi_agent_env import Actions, Rewards
 from jaxmarl.environments.spaces import Box
 from scripts.paper_experiments.outside_environments.two_team import (
     Observations,
+    Opponent,
     TwoTeamEnv,
 )
 
@@ -108,6 +118,31 @@ _WALL_WIDTH = 0.1
 CHASERS = ("after_prey", "after_agent_far", "after_agent_close", "after_pred")
 """LIAM's four hand-written chasers, in the order ``chaser_actions`` returns them
 (their order in LIAM's ``pretrained_predators.py``)."""
+
+NETWORKS = ("ia2c_0", "ia2c_1", "ia2c_2", "maddpg_0", "maddpg_1", "maddpg_2")
+"""LIAM's six trained predators, in the order ``network_actions`` returns them."""
+
+POLICIES = CHASERS + NETWORKS
+"""LIAM's ten predator policies, numbered as ``TEAMS`` numbers them."""
+
+TEAMS = (
+    (1, 8, 0),
+    (2, 5, 8),
+    (3, 0, 1),
+    (8, 8, 9),
+    (6, 0, 1),
+    (7, 3, 4),
+    (7, 1, 2),
+    (3, 7, 3),
+    (9, 3, 5),
+    (0, 4, 6),
+)
+"""LIAM's ten fixed predator teams: row ``t`` gives, for ``adversary_0`` to
+``adversary_2``, the index in ``POLICIES`` of the policy that plays it (LIAM's
+``index`` table). A policy can play two places in one team (team 3 has two copies of
+``maddpg_1``)."""
+
+_NETWORK_FILE = Path(__file__).with_name("liam") / "predators.npz"
 
 
 class PredatorPreyMPE(SimpleMPE):
@@ -345,6 +380,10 @@ def make_predator_prey() -> TwoTeamEnv:
         5 actions each. The global state joins every agent's observation (62 wide);
         no agent dies, and the game has no win or loss.
 
+    See Also
+    --------
+    liam_predators : LIAM's ten fixed predator teams, which drive Team B.
+
     Examples
     --------
     >>> import jax
@@ -418,6 +457,196 @@ def chaser_actions(obs: jax.Array, key: jax.Array) -> jax.Array:
             _push_toward(predator, ties_along_x=True),
         ]
     )
+
+
+def load_predator_networks(path: Path = _NETWORK_FILE) -> dict[str, jax.Array]:
+    """Read the six trained predators' weights, for ``liam_predators``'s ``params``.
+
+    Parameters
+    ----------
+    path
+        The weights file; by default ``liam/predators.npz`` beside this module, which
+        holds LIAM's six networks converted from its PyTorch files.
+
+    Returns
+    -------
+    dict[str, jax.Array]
+        Float32 arrays keyed like PyTorch's state dictionaries, prefixed by the
+        network's name in ``NETWORKS``: for example ``"ia2c_0.fc1.weight"`` of shape
+        ``(64, 16)``, in PyTorch's layout (a layer computes ``x @ W.T + b``). Each
+        MADDPG network also holds its input normalization's eval statistics
+        (``in_fn.running_mean``, ``in_fn.running_var``, ``in_fn.weight``,
+        ``in_fn.bias`` and ``in_fn.eps``). Reading happens on the host, once; pass the
+        result to compiled code as an argument.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``path`` does not exist.
+    """
+    with np.load(path) as data:
+        return {name: jnp.asarray(data[name]) for name in data.files}
+
+
+def _dense(params: dict[str, jax.Array], layer: str, x: jax.Array) -> jax.Array:
+    """Apply one PyTorch-layout linear layer: ``x @ weight.T + bias``."""
+    return x @ params[f"{layer}.weight"].T + params[f"{layer}.bias"]
+
+
+def network_logits(params: dict[str, jax.Array], obs: jax.Array) -> jax.Array:
+    """Return the raw outputs of LIAM's six trained predators for one predator.
+
+    Parameters
+    ----------
+    params
+        The weights from ``load_predator_networks``.
+    obs
+        One predator's observation, shape ``(16,)``.
+
+    Returns
+    -------
+    jax.Array
+        Shape ``(6, 5)``, float32: one row per network in ``NETWORKS`` order, one
+        column per action. Each IA2C network runs 16 to 64 to 64 to 5 with ReLU, and
+        its row is the input to its softmax. Each MADDPG network first normalizes the
+        observation with its saved statistics (PyTorch's BatchNorm in eval mode), then
+        runs the same shape.
+    """
+    rows: list[jax.Array] = []
+    for net in NETWORKS:
+        x = obs
+        if net.startswith("maddpg"):
+            mean = params[f"{net}.in_fn.running_mean"]
+            spread = jnp.sqrt(
+                params[f"{net}.in_fn.running_var"] + params[f"{net}.in_fn.eps"]
+            )
+            x = (x - mean) / spread * params[f"{net}.in_fn.weight"] + params[
+                f"{net}.in_fn.bias"
+            ]
+        x = jax.nn.relu(_dense(params, f"{net}.fc1", x))
+        x = jax.nn.relu(_dense(params, f"{net}.fc2", x))
+        rows.append(
+            _dense(
+                params, f"{net}.policy" if net.startswith("ia2c") else f"{net}.fc3", x
+            )
+        )
+    return jnp.stack(rows)
+
+
+def network_actions(
+    params: dict[str, jax.Array], obs: jax.Array, key: jax.Array
+) -> jax.Array:
+    """Return what each of LIAM's six trained predators does for one predator.
+
+    Parameters
+    ----------
+    params
+        The weights from ``load_predator_networks``.
+    obs
+        One predator's observation, shape ``(16,)``.
+    key
+        A random key, used by the three IA2C networks, which sample.
+
+    Returns
+    -------
+    jax.Array
+        Shape ``(6,)``, int32, one action per network in ``NETWORKS`` order, in LIAM's
+        meaning: each IA2C network samples from the softmax of its outputs, as LIAM's
+        does, and each MADDPG network takes its largest output (``network_logits``).
+    """
+    logits = network_logits(params, obs)
+    sampled = jax.random.categorical(key, logits[:3], axis=-1)
+    return jnp.concatenate([sampled, jnp.argmax(logits[3:], axis=-1)]).astype(jnp.int32)
+
+
+def predator_actions(
+    params: dict[str, jax.Array], team: jax.Array, obs_b: jax.Array, key: jax.Array
+) -> jax.Array:
+    """Return the three predators' actions when fixed team ``team`` plays.
+
+    Parameters
+    ----------
+    params
+        The weights from ``load_predator_networks``.
+    team
+        A scalar int in [0, 10): the row of ``TEAMS`` that plays.
+    obs_b
+        The predators' observations, shape ``(3, 16)`` (``TeamStep.obs_b``).
+    key
+        A random key; each predator gets its own part.
+
+    Returns
+    -------
+    jax.Array
+        Shape ``(3,)``, int32: each predator's action from the policy ``TEAMS`` gives
+        its place, in LIAM's meaning.
+
+    Notes
+    -----
+    It runs all ten policies for every predator and keeps the three the team plays, so
+    one compiled program serves every team and ``team`` stays an ordinary value. The
+    extra work each step is six small networks (16 to 64 to 64 to 5) per predator.
+    """
+
+    def every_policy(obs: jax.Array, key: jax.Array) -> jax.Array:
+        key_chasers, key_networks = jax.random.split(key)
+        return jnp.concatenate(
+            [
+                chaser_actions(obs, key_chasers),
+                network_actions(params, obs, key_networks),
+            ]
+        )
+
+    choices = jax.vmap(every_policy)(obs_b, jax.random.split(key, _PREDATORS))
+    played = jnp.asarray(TEAMS, jnp.int32)[team]
+    return choices[jnp.arange(_PREDATORS), played]
+
+
+def liam_predators() -> Opponent:
+    """Return LIAM's ten fixed predator teams as Team B's ``Opponent``.
+
+    At the start of every episode, ``act`` draws one of the ten teams in ``TEAMS``
+    with equal chance, as LIAM's training and evaluation do, and that team plays the
+    whole episode. ``act``'s ``params`` are the weights from
+    ``load_predator_networks``; its carry is the team now playing (a scalar int32,
+    -1 before the first draw).
+
+    Returns
+    -------
+    Opponent
+        For ``make_predator_prey``'s Team B. ``act(params, carry, obs_b, avail_b,
+        done, key)`` draws a new team when ``done`` is true or nothing has been drawn
+        yet, then returns ``(predator_actions(...), team)``. ``avail_b`` is unused:
+        every action is always available.
+
+    Examples
+    --------
+    >>> import jax
+    >>> env = make_predator_prey()
+    >>> opponent, params = liam_predators(), load_predator_networks()
+    >>> team_step, state = env.reset(jax.random.PRNGKey(0))
+    >>> actions_b, team = opponent.act(
+    ...     params, opponent.init_carry, team_step.obs_b, team_step.avail_b,
+    ...     team_step.done, jax.random.PRNGKey(1),
+    ... )
+    >>> actions_b.shape, 0 <= int(team) < 10
+    ((3,), True)
+    """
+
+    def act(
+        params: dict[str, jax.Array],
+        carry: jax.Array,
+        obs_b: jax.Array,
+        avail_b: jax.Array,
+        done: jax.Array,
+        key: jax.Array,
+    ) -> tuple[jax.Array, jax.Array]:
+        key_team, key_actions = jax.random.split(key)
+        drawn = jax.random.randint(key_team, (), 0, len(TEAMS), jnp.int32)
+        team = jnp.where(done | (carry < 0), drawn, carry)
+        return predator_actions(params, team, obs_b, key_actions), team
+
+    return Opponent(act=act, init_carry=jnp.int32(-1))
 
 
 def evaluation_reward(reward: jax.Array) -> jax.Array:
