@@ -1826,7 +1826,7 @@ def team(
     return _build_composition(
         tuple(_resolve_member(member) for member in members),
         pooled=False,
-        weights=jnp.empty(0, jnp.float32),
+        weights=jnp.zeros(0, jnp.float32),
         slots=jnp.asarray(table),
     )
 
@@ -1884,7 +1884,7 @@ def pool[Member: System | Policy | str](
         tuple(_resolve_member(member) for member in member_weights),
         pooled=True,
         weights=jnp.asarray(weights / weights.sum(), jnp.float32),
-        slots=jnp.empty((len(weights), 10), jnp.bool_),
+        slots=jnp.zeros((len(weights), 10), jnp.bool_),
     )
 
 

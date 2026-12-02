@@ -331,9 +331,7 @@ def load_numerical_checkpoint(
                 )
             data = jnp.asarray(value)
             restored.append(
-                cast(Array, jax.random.wrap_key_data(data, impl=impl))
-                if is_key
-                else data
+                jax.random.wrap_key_data(data, impl=impl) if is_key else data
             )
     return cast(Carry, jax.tree.unflatten(structure, restored)), metadata["token"]
 

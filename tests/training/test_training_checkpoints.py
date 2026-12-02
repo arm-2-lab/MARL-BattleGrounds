@@ -1084,8 +1084,11 @@ def test_changed_execution_rejects_before_array_restore_or_writer_recovery(
             monkeypatch.setenv("XLA_FLAGS", "--xla_gpu_autotune_level=0")
         else:
             stack.enter_context(
-                jax.threefry_partitionable(
-                    not cast(Any, jax.config).jax_threefry_partitionable
+                cast(
+                    Any,
+                    jax.threefry_partitionable(
+                        not cast(Any, jax.config).jax_threefry_partitionable
+                    ),
                 )
             )
         if refresh_expected:

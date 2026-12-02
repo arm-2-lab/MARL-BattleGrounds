@@ -116,7 +116,7 @@ def test_compiled_restore_and_validation_preserve_training(mode: MetricMode) -> 
 
     def restore(value: Array) -> Array:
         if jax.dtypes.issubdtype(value.dtype, jax.dtypes.prng_key):  # pyright: ignore[reportPrivateImportUsage]
-            return cast(Array, jax.random.wrap_key_data(jax.random.key_data(value)))
+            return jax.random.wrap_key_data(jax.random.key_data(value))
         return jax.device_put(np.asarray(value))
 
     restored = jax.tree.map(restore, saved)

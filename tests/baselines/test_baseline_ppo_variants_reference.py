@@ -30,6 +30,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax import Array
+from jax.core import ShapedArray
 from numpy.typing import NDArray
 from tests.baseline_donor_reference import (
     _store_tree,
@@ -773,7 +774,7 @@ def test_compact_physical_critic_matches_repeated_rows_and_skips_duplicate_dots(
     group = jax.tree.map(_first_group, compact)
     traced = jax.make_jaxpr(loss)(reference.state.critic_params, group)
     dot_inputs = [
-        tuple(equation.invars[0].aval.shape)
+        tuple(cast(ShapedArray, equation.invars[0].aval).shape)
         for equation in traced.jaxpr.eqns
         if equation.primitive.name == "dot_general"
     ]

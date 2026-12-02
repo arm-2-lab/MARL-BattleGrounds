@@ -1132,7 +1132,7 @@ def _export_program(
         variables = jax.tree.unflatten(weight_def, list(flat_weights))
         actors = jax.tree.unflatten(actor_def, list(actor_leaves))
         masks = jax.tree.unflatten(mask_def, list(mask_leaves))
-        keys = cast(Array, jax.random.wrap_key_data(key_data, impl="threefry2x32"))
+        keys = jax.random.wrap_key_data(key_data, impl="threefry2x32")
 
         def agent(
             carry: tuple[Array, ...],

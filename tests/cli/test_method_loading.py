@@ -28,7 +28,7 @@ from the schema-1 template, and checks: schema_1_actor_input reproduces the
 recorded 19-column inputs and features bit for bit; the rebuilt weights with
 the default hooks give the recorded registration IDs; Systems built with
 actor_input_schema=1 give the recorded actions exactly and their learning
-outputs and final memory within rtol 1e-5 and atol 1e-6; their registration IDs
+outputs and final memory within rtol 1e-5 and atol 5e-5; their registration IDs
 are new and pinned; on the centred banks the schema-2 flag reads lane 0 Team A
 as left while the schema-1 flag keeps the old reading, right; and the schema-1
 encoding equals the schema-2 encoding with flat feature 1128 (the depth)
@@ -486,12 +486,17 @@ def test_schema_1_systems_reproduce_their_pre_red_zone_outputs(
                         (f"{prefix}/memory{path}", leaf)
                         for path, leaf in _named_leaves(memory)
                     ]
+                # Float rounding differs between JAX versions and processors, since
+                # XLA compiles for the host processor. With JAX 0.10.1 and 0.12.1,
+                # the largest atol any value needs at rtol 1e-5 is 9.4e-6 (QMIX's
+                # final memory with scale-1.0 inputs), so 5e-5 leaves about five
+                # times that. A misloaded weight moves outputs by about 1.
                 for name, leaf in floats:
                     np.testing.assert_allclose(
                         np.asarray(leaf),
                         expected[name],
                         rtol=1e-5,
-                        atol=1e-6,
+                        atol=5e-5,
                         err_msg=name,
                     )
                     compared.add(name)

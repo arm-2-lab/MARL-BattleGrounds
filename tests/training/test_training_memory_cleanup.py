@@ -1,6 +1,7 @@
 """Check saved-array cleanup without changing learner work or current state.
 
-Tiny CPU Orbax saves expose the real reference cycle. Lightweight runners check
+Tiny CPU Orbax saves run the real save path, with the old array held in a
+reference cycle that only the cleanup frees. Lightweight runners check
 write marking, cleanup after both update branches, and public call boundaries.
 These tests check resource lifetimes, not learner mathematics or GPU costs.
 """
@@ -67,9 +68,11 @@ def test_real_save_cleanup_releases_old_array_and_keeps_current_array(
             old = owner.state
             reference = weakref.ref(old)
             checkpoints._save_arrays(tmp_path / f"arrays-{generation}", {"old": old})
+            box = _Box()
+            box.carry, box.cycle = old, box  # a cycle only the collector frees
             current = jnp.arange(8, dtype=jnp.float32) + generation * 10
             owner.state = current
-            del old
+            del old, box
             assert reference() is not None
             owner._checkpoint_cleanup_pending = True
             owner._collect_checkpoint_garbage()

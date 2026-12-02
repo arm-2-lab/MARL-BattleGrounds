@@ -119,7 +119,8 @@ def test_carry_steps_is_an_opt_in_keyword_with_a_checked_contract(
     prepared = _prepare_reward(_steps_reward)
     state = cast(EnvState, None)
     required = len(TrainingFacts._fields) - len(TrainingFacts._field_defaults)
-    facts = TrainingFacts(*([jnp.bool_(True)] + [jnp.zeros(())] * (required - 1)))
+    fields: list[Any] = [jnp.bool_(True)] + [jnp.zeros(())] * (required - 1)
+    facts = TrainingFacts(*fields)
     with pytest.raises(ValueError, match="carry_steps counter"):
         prepared(state, facts, state, jnp.int32(0))
     for steps, error in (

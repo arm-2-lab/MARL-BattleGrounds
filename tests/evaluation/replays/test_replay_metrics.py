@@ -1,16 +1,17 @@
-"""Check that marl_bgs.replay_metrics measures a saved game exactly like evaluate.
+"""Check that marl_bgs.replay_metrics measures a saved game the same way as evaluate.
 
 Two real games (TDM-Alpha against TDM-Beta on map 47, one from each spawn end,
 40 ticks) are played on the CPU with full metrics and saved replays. For each
 saved replay, replay_metrics(metrics='full') gives every one of the full
-catalog's columns, in catalog order, and each value equals the same game's row
-of evaluate's saved full_metrics table, with NaN in exactly the same places;
-the default, 'priority', gives the priority columns, equal to the saved
-priority_metrics table. A path and the loaded replay give the same values. Any
-other metrics value fails. The package exports replay_metrics without loading
-JAX until it is first used. The human_games stage reads these real replays:
-check_replay accepts their map, spawn end, seed and completion and refuses them
-only because no person played, and record_game saves their measured result.
+catalog's columns, in catalog order, and each value matches the same game's row
+of evaluate's saved full_metrics table within a relative 1e-6, with zeros and
+NaN in exactly the same places; the default, 'priority', gives the priority
+columns, matching the saved priority_metrics table the same way. A path and the
+loaded replay give exactly the same values. Any other metrics value fails. The
+package exports replay_metrics without loading JAX until it is first used. The
+human_games stage reads these real replays: check_replay accepts their map,
+spawn end, seed and completion and refuses them only because no person played,
+and record_game saves their measured result.
 """
 
 import shutil
@@ -83,7 +84,15 @@ def test_replay_metrics_equal_the_live_tables(
         assert list(values) == [column.name for column in columns]  # pyright: ignore[reportAttributeAccessIssue]
         row = _row(table, replay)
         live = np.array([float(table[name][row]) for name in values])
-        np.testing.assert_array_equal(np.array(list(values.values())), live)
+        # evaluate and replay_metrics compile the same metric functions
+        # separately, and XLA compiles for the host processor, so a value can
+        # differ by a few float32 steps. With JAX 0.10.1 and 0.12.1, the largest
+        # relative difference is 1.73e-7 (two steps), so 1e-6 leaves about six
+        # times that; one missed hit moves a damage total far more. Zeros and
+        # NaN must still match exactly.
+        np.testing.assert_allclose(
+            np.array(list(values.values())), live, rtol=1e-6, atol=0
+        )
     loaded = marl_bgs.replay_metrics(load_replay(replays[0]))
     np.testing.assert_array_equal(
         list(loaded.values()), list(marl_bgs.replay_metrics(replays[0]).values())

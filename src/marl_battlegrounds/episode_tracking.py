@@ -334,7 +334,8 @@ def _source_classes(values: object, shape: tuple[int, ...], consumed: Array) -> 
         if jnp.issubdtype(values.dtype, jnp.signedinteger):
             invalid |= values < -1
         values = jnp.where(invalid, -2, cast(Array, values)).astype(jnp.int32)
-    return jnp.where(consumed[..., None], jnp.broadcast_to(values, wanted), -1)
+    selected = cast(Array, consumed)[..., None]  # narrowed by the Tracer check above
+    return jnp.where(selected, jnp.broadcast_to(values, wanted), -1)
 
 
 def _bind(

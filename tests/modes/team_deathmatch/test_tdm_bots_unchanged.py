@@ -9,7 +9,7 @@ both spawn ends at once, with the canonical five-agent rosters and the
 default 300-step limit. Core and the bots ignore their random keys, so a game
 is fixed by its pairing, map and spawn end. The test hashes every action the
 bots submit until each game ends, with each game's length, and compares the
-SHA-256 digest with the one pinned on 11 November 2026. The released 1.0.4
+SHA-256 digest with the one pinned for JAX 0.12.1 on 2 December 2026. The released 1.0.4
 package gives the same two digests, so they pin the released play.
 
 MAPS holds the maps where these games get stuck, because they lean hardest
@@ -53,14 +53,14 @@ from marl_battlegrounds.tasks import (
 
 Carry = tuple[Observations, EnvironmentState, Array]
 
-RECORDED = ("x86_64", "0.10.1")
+RECORDED = ("x86_64", "0.12.1")
 MAPS = (12, 36, 39)
 EXPECTED = {
     ("tdm-gamma", "tdm-alpha"): (
-        "cb651c8ba06f218ef76eb0d3e5f7fb18e685a9d42ecc3530dab0a820dffdbe0b"
+        "62b023c8ab2eae53a2ec0856aa8750c2c366cbc5a2704467ac8078121c6b3a22"
     ),
     ("tdm-gamma", "tdm-beta"): (
-        "0255bf361b190afc01d588344ee29b732e320dbd95cd289893b308931495a944"
+        "ab91209ab2ca8fd98571696172f2e26296814ecb506b3d4dfc9d683ea1718dc9"
     ),
 }
 

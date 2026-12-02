@@ -849,7 +849,7 @@ def _check_method_settings(
 def _targets(tree: Tree, device: object | None) -> Tree:
     """Build explicit array restore targets on the caller's selected device."""
     selected = cast(Any, jax.devices()[0] if device is None else device)
-    sharding = jax.sharding.SingleDeviceSharding(selected)
+    sharding = jax.sharding.make_single_device_sharding(selected)
 
     def target(value: Tree) -> jax.ShapeDtypeStruct:
         """Place one abstract array on the chosen device, preserving typed keys."""

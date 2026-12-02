@@ -37,7 +37,7 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
-  "jax==0.10.1",
+  "jax==0.12.1",
   "numpy",
   "scipy",
   "chex",
@@ -55,14 +55,14 @@ Changelog = "https://github.com/arm-2-lab/MARL-BattleGrounds/releases"
 
 [project.optional-dependencies]
 cuda13 = [
-  "jax[cuda13]==0.10.1",
+  "jax[cuda13]==0.12.1",
 ]
-cuda12 = ["jax[cuda12]==0.10.1"]
+cuda12 = ["jax[cuda12]==0.12.1"]
 rocm = [
-  "jax[rocm7-local]==0.10.1; sys_platform == 'linux' and platform_machine == 'x86_64'",
-  "jax-rocm7-plugin==0.10.1; sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "jax[rocm7-local]==0.12.1; sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "jax-rocm7-plugin==0.12.1; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
-tpu = ["jax[tpu]==0.10.1; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+tpu = ["jax[tpu]==0.12.1; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 all = [
   "marl-battlegrounds[training,hydra,notebook,viz]",
 ]
