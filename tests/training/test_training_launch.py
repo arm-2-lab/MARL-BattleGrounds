@@ -2,7 +2,8 @@
 
 These small fixtures test source/config/panel identity, isolated imports,
 explicit GPU selection without GPU allocation, a declared compilation cache that
-also keeps sub-second programs, durable failure status, detached
+also keeps sub-second programs and keeps its folder path out of entry keys
+(XLA caches off), durable failure status, detached
 stdin/log behavior, duplicate launch rejection and recovery marker precedence.
 Status distinguishes live ownership, clean completion, failed exit and a killed
 process without treating an older run record as the current process's result.
@@ -185,6 +186,7 @@ def test_environment_applies_only_explicit_memory_and_cache_settings(
     assert env["JAX_COMPILATION_CACHE_DIR"] == str(cache)
     assert env["JAX_ENABLE_COMPILATION_CACHE"] == "true"
     assert env["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] == "0"
+    assert env["JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES"] == "none"
     assert env["CUDA_VISIBLE_DEVICES"] == "GPU-internal"
     assert not cache.exists()
     default = launch._environment(None)

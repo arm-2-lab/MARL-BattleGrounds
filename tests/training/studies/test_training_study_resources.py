@@ -8,7 +8,12 @@ loaded the machine is. Their timings measure orchestration,
 not learner throughput. Fresh-process probes check settings before JAX import.
 GPU settings keep CUDA first and required, permit CPU checkpoint checks and
 turn off JAX's memory preallocation unless the caller set that flag. A declared
-compilation cache also keeps programs that compile in under a second. With two
+compilation cache also keeps programs that compile in under a second and keeps
+its folder path out of entry keys. The shared per-user compile cache default
+(XDG_CACHE_HOME, else the home folder's .cache, one subfolder per processor
+type, JAX's own one-second threshold) yields to any cache setting the caller
+already chose, keeps the caller's other cache settings, and study workers turn
+it on with or without declared resources. With two
 declared GPUs (probes only pretend to be GPU workers; no GPU is touched), a GPU
 whose case fails before any checkpoint is paused and recorded while the other
 GPU finishes every remaining case; when every GPU is paused the study stops
@@ -92,6 +97,7 @@ def test_resource_environment_preserves_researcher_imports(
     assert env["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.4"
     assert env["JAX_COMPILATION_CACHE_DIR"] == str(tmp_path / "cache")
     assert env["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] == "0"
+    assert env["JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES"] == "none"
     assert not (tmp_path / "cache").exists()
     assert _launch.resource_environment(None) == dict(os.environ)
     cpu = _launch.resource_environment({"device": "cpu", "max_workers": 1})
@@ -99,6 +105,56 @@ def test_resource_environment_preserves_researcher_imports(
     monkeypatch.setenv("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
     with pytest.raises(ValueError, match="ignores memory_fraction"):
         _launch.resource_environment(normalized["devices"][0])
+
+
+@pytest.mark.parametrize(
+    ("given", "expected_folder"),
+    [
+        ({"XDG_CACHE_HOME": "/xdg"}, "/xdg"),
+        ({"XDG_CACHE_HOME": "relative", "HOME": "/home/r"}, "/home/r/.cache"),
+        ({"HOME": "/home/r"}, "/home/r/.cache"),
+        ({"HOME": "/home/r", "JAX_COMPILATION_CACHE_DIR": "/mine"}, None),
+        ({"HOME": "/home/r", "JAX_ENABLE_COMPILATION_CACHE": "false"}, None),
+    ],
+)
+def test_default_compile_cache_yields_to_the_callers_choice(
+    monkeypatch: pytest.MonkeyPatch, given: dict[str, str], expected_folder: str | None
+) -> None:
+    monkeypatch.setenv("HOME", given.get("HOME", "/home/r"))
+    result = _launch.default_compilation_cache(given)
+    if expected_folder is None:
+        assert result == {}
+        return
+    processor = _launch._processor_identity()
+    assert len(processor) == 12 and processor == _launch._processor_identity()
+    assert result == {
+        "JAX_COMPILATION_CACHE_DIR": expected_folder
+        + "/marl-battlegrounds/jax-compilation-cache/"
+        + processor,
+        "JAX_ENABLE_COMPILATION_CACHE": "true",
+        "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES": "none",
+    }
+    kept = _launch.default_compilation_cache(
+        {**given, "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES": "all"}
+    )
+    assert "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES" not in kept
+
+
+def test_study_worker_turns_on_the_default_cache_unless_one_is_chosen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / study._DECLARATION).write_text("{}")
+    request = {"attempt": 1}
+    monkeypatch.setattr(os, "environ", {"XDG_CACHE_HOME": "/xdg"})
+    facts = study._worker_resources(tmp_path, request)["environment"]
+    assert facts["JAX_COMPILATION_CACHE_DIR"] == (
+        "/xdg/marl-battlegrounds/jax-compilation-cache/" + _launch._processor_identity()
+    )
+    assert facts["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] is None
+    assert facts["JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES"] == "none"
+    monkeypatch.setattr(os, "environ", {"JAX_ENABLE_COMPILATION_CACHE": "false"})
+    facts = study._worker_resources(tmp_path, request)["environment"]
+    assert facts["JAX_COMPILATION_CACHE_DIR"] is None
 
 
 def _probe_program(path: Path) -> None:

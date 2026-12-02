@@ -26,6 +26,9 @@ source "${SCRIPT_DIR}/validation_parallel.sh"
 export JAX_PLATFORMS=cpu
 export PYTHONDONTWRITEBYTECODE=1
 export UV_NO_SYNC=1
+# Package commands turn on a shared per-user compile cache by default; the gate
+# keeps it off so browser tests neither write into nor read from it.
+export JAX_ENABLE_COMPILATION_CACHE=false
 
 # Reject backend, JIT or legacy slice/capture environment overrides that would
 # change the canonical browser check. No arguments; return 2 on the first error.

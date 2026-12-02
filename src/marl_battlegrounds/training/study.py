@@ -2577,9 +2577,13 @@ def _worker_resources(root: Path, request: Record) -> Record:
     """Apply this request's frozen slot before any numerical import or factory.
 
     Check that the slot and settings belong to the saved study. Explicit resource
-    application refuses an already imported JAX backend. Return requested and
-    applied environment facts; these are startup settings, not measured memory.
-    No numerical module is imported. Legacy requests inherit their environment.
+    application refuses an already imported JAX backend. Then, with or without
+    declared resources, turn on the shared per-user compile cache in os.environ
+    unless a cache is already chosen (_launch.default_compilation_cache), so
+    every seed after the first reuses the programs the first compiled. Return
+    requested and applied environment facts; these are startup settings, not
+    measured memory. No numerical module is imported. Legacy requests inherit
+    their environment apart from that cache default.
     """
     declared = _read(root / _DECLARATION)
     resources = request.get("resources")
@@ -2603,6 +2607,7 @@ def _worker_resources(root: Path, request: Record) -> Record:
         os.environ.update(environment)
     elif resources is not None or request.get("resource_slot") is not None:
         raise ValueError("Study worker has undeclared resources")
+    os.environ.update(_launch.default_compilation_cache(os.environ))
     return {
         "requested": resources,
         "request_sha256": _digest(request),

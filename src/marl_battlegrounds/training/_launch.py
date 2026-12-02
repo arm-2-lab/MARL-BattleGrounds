@@ -6,8 +6,11 @@ Launching is a separate explicit action. The
 detached supervisor owns process logs and exit status; the ordinary trainer
 still owns learning, its run lock and scientific completion. Status reads files
 and /proc only. Shared clock, locking and detached-process helpers also serve
-declared studies without changing their inherited environment. This module
-starts no device when imported.
+declared studies without changing their inherited environment. It also owns the
+persistent JAX compile cache settings: a declared cache folder, and the shared
+per-user default that package commands and study workers turn on when the
+caller chose no cache (default_compilation_cache). This module starts no
+device when imported.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -29,7 +33,7 @@ import tempfile
 import time
 import traceback
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -407,9 +411,11 @@ def resource_environment(
     memory_fraction replaces JAX's allocator fraction, which still caps the
     allocator without preallocation; other inherited flags,
     Python paths and provider settings stay unchanged. compilation_cache, when
-    set, selects an enabled persistent JAX cache that also keeps programs that
-    compile in under a second (JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0).
-    No directory or backend opens.
+    set, selects an enabled persistent JAX cache with _cache_settings: it also
+    keeps programs that compile in under a second, and its entries hold no
+    folder path, so they stay valid when copied or moved. None leaves the
+    inherited cache settings alone; study workers add the shared default later
+    (default_compilation_cache). No directory or backend opens.
     Call before importing numerical modules. Return a new complete environment.
     """
     environment = dict(os.environ)
@@ -429,12 +435,125 @@ def resource_environment(
                 device["memory_fraction"]
             )
     if compilation_cache is not None:
-        environment["JAX_COMPILATION_CACHE_DIR"] = compilation_cache
-        environment["JAX_ENABLE_COMPILATION_CACHE"] = "true"
-        # Keep the hundreds of small setup programs too; each is under the
-        # default 1 s threshold, and together they cost 10-12 s per start.
-        environment["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] = "0"
+        environment.update(_cache_settings(compilation_cache))
     return environment
+
+
+def _cache_settings(
+    folder: str | Path, *, keep_fast_programs: bool = True
+) -> dict[str, str]:
+    """Return the environment settings of one enabled persistent JAX cache.
+
+    folder is the cache directory; it is not created here (JAX creates it on
+    the first write). The settings turn off XLA's own caches inside the folder
+    (JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES=none): by default JAX writes the
+    folder's path into the compile options, so the path enters every entry's
+    key and a copied or moved cache never hits. Our training and evaluation
+    programs do not need XLA's autotune cache, because each whole compiled
+    program is cached. keep_fast_programs (default True) also keeps programs
+    that compile in under a second, because the hundreds of small setup
+    programs together cost 10-12 s a start on a card
+    (JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0); False leaves JAX's own
+    one-second threshold.
+    """
+    settings = {
+        "JAX_COMPILATION_CACHE_DIR": str(folder),
+        "JAX_ENABLE_COMPILATION_CACHE": "true",
+        "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES": "none",
+    }
+    if keep_fast_programs:
+        settings["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] = "0"
+    return settings
+
+
+def _processor_identity() -> str:
+    """Name this machine's processor features as 12 hexadecimal digits.
+
+    Hashes the feature line of /proc/cpuinfo ("flags" on x86, "Features" on
+    ARM), or the machine and processor names where that file is missing. JAX's
+    cache key does not hold the processor's features, so the default cache keeps
+    one subfolder per identity: a processor program compiled for one machine is
+    never loaded on another that may lack an instruction it uses. Reads one file;
+    never raises.
+    """
+    features = ""
+    with (
+        suppress(OSError),
+        open("/proc/cpuinfo", encoding="utf-8", errors="replace") as stream,
+    ):
+        features = next(
+            (line for line in stream if line.startswith(("flags", "Features"))),
+            "",
+        )
+    features = features or f"{platform.machine()} {platform.processor()}"
+    return hashlib.sha256(features.encode()).hexdigest()[:12]
+
+
+def default_compilation_cache(environment: Mapping[str, str]) -> dict[str, str]:
+    """Return the settings that turn on the shared per-user JAX compile cache.
+
+    Package commands (``python -m marl_battlegrounds``) and study workers apply
+    the result to os.environ before JAX is imported, so a new process reuses the
+    programs that earlier processes compiled instead of compiling them again.
+    Two training seeds compile the same programs, so every seed after the first
+    finds them all in the cache.
+
+    Parameters
+    ----------
+    environment : mapping of str to str
+        The environment to read, usually os.environ. It is not changed.
+
+    Returns
+    -------
+    dict[str, str]
+        The settings to add, from _cache_settings with JAX's own one-second
+        threshold, for the folder
+        ``$XDG_CACHE_HOME/marl-battlegrounds/jax-compilation-cache/ID``, or
+        ``~/.cache/marl-battlegrounds/jax-compilation-cache/ID`` when
+        XDG_CACHE_HOME is unset or not an absolute path; ID names this
+        machine's processor features (_processor_identity). Empty when the caller
+        already chose: JAX_COMPILATION_CACHE_DIR or JAX_ENABLE_COMPILATION_CACHE
+        is set (for example ``JAX_ENABLE_COMPILATION_CACHE=false`` turns the
+        default off), or no home folder can be found. A setting the caller
+        already has, such as JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS, is
+        kept and left out of the result.
+
+    Notes
+    -----
+    No folder is created; /proc/cpuinfo is read once. JAX writes each entry
+    once, in place, keyed by the program, the jaxlib version, the platform and
+    its version, the device kind, XLA_FLAGS and the compile options, so
+    different cards, installs and flags get separate entries. The key does not
+    hold the processor's features, hence the per-processor subfolder. JAX's
+    one-second threshold keeps the slow card programs (a training run's first
+    block compiles for about 86 s) and skips almost every processor program,
+    because loading a cached processor program prints a long feature-mismatch
+    error line from XLA on some processors even on the machine that wrote it
+    (2 lines against 220 for a two-game evaluation). A failed read or write,
+    for example a full disk, a file quota or an entry cut short when its
+    process was killed while writing it, only warns, and that program compiles
+    again; results never change. The folder grows without a size limit; delete
+    it at any time to start empty.
+    """
+    if (
+        "JAX_COMPILATION_CACHE_DIR" in environment
+        or "JAX_ENABLE_COMPILATION_CACHE" in environment
+    ):
+        return {}
+    base = environment.get("XDG_CACHE_HOME", "")
+    if not os.path.isabs(base):
+        try:
+            base = str(Path.home() / ".cache")
+        except RuntimeError:
+            return {}
+    settings = _cache_settings(
+        Path(base)
+        / "marl-battlegrounds"
+        / "jax-compilation-cache"
+        / _processor_identity(),
+        keep_fast_programs=False,
+    )
+    return {key: value for key, value in settings.items() if key not in environment}
 
 
 def missing_resource_devices(resources: Record | None) -> list[str]:
@@ -523,6 +642,7 @@ def resource_facts(environment: Mapping[str, str]) -> Record:
             "JAX_COMPILATION_CACHE_DIR",
             "JAX_ENABLE_COMPILATION_CACHE",
             "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS",
+            "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES",
         )
     }
 
@@ -547,9 +667,9 @@ def _environment(
         Optional JAX allocator fraction in (0, 1]. None leaves JAX's default.
         Preallocation remains off. This is a pool limit, not a memory forecast.
     compilation_cache : Path or None, optional
-        Absolute directory for JAX's persistent compilation cache. The cache
-        also keeps programs that compile in under a second
-        (JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0). None drops inherited
+        Absolute directory for JAX's persistent compilation cache, set with
+        _cache_settings: the cache also keeps programs that compile in under a
+        second, and its entries hold no folder path. None drops inherited
         cache settings. This helper does not create the directory.
 
     Returns
@@ -591,9 +711,7 @@ def _environment(
     if memory_fraction is not None:
         env["XLA_PYTHON_CLIENT_MEM_FRACTION"] = str(float(memory_fraction))
     if compilation_cache is not None:
-        env["JAX_COMPILATION_CACHE_DIR"] = str(compilation_cache)
-        env["JAX_ENABLE_COMPILATION_CACHE"] = "true"
-        env["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] = "0"
+        env.update(_cache_settings(compilation_cache))
     return env
 
 
