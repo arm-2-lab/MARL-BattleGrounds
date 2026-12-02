@@ -113,6 +113,7 @@ def _writer_owner(tmp_path: Path) -> Any:  # noqa: ANN401
         spawn_frame="left",
         parameter_sharing="all",
         messages="attention",
+        message_rounds=1,
     )
     owner.config = SimpleNamespace(
         method="mappo",
