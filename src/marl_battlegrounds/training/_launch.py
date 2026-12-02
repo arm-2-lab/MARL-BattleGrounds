@@ -495,6 +495,9 @@ def default_compilation_cache(environment: Mapping[str, str]) -> dict[str, str]:
     Package commands (``python -m marl_battlegrounds``) and study workers apply
     the result to os.environ before JAX is imported, so a new process reuses the
     programs that earlier processes compiled instead of compiling them again.
+    A detached package run gets it too: its supervisor (``_launch supervise``)
+    clears every inherited JAX setting and starts the trainer as
+    ``python -m marl_battlegrounds train``, which applies the default.
     Two training seeds compile the same programs, so every seed after the first
     finds them all in the cache.
 
@@ -530,10 +533,12 @@ def default_compilation_cache(environment: Mapping[str, str]) -> dict[str, str]:
     because loading a cached processor program prints a long feature-mismatch
     error line from XLA on some processors even on the machine that wrote it
     (2 lines against 220 for a two-game evaluation). A failed read or write,
-    for example a full disk, a file quota or an entry cut short when its
-    process was killed while writing it, only warns, and that program compiles
-    again; results never change. The folder grows without a size limit; delete
-    it at any time to start empty.
+    for example a full disk or a file quota, only warns, and that program
+    compiles again; results never change. An entry cut short when its process
+    was killed while writing it stays, since JAX never writes an entry twice,
+    so its program compiles every time, until the folder is deleted. The
+    folder grows without a size limit (JAX's size limit, which needs the
+    filelock package, is not set); delete it at any time to start empty.
     """
     if (
         "JAX_COMPILATION_CACHE_DIR" in environment
