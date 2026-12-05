@@ -242,7 +242,11 @@ uv run --no-sync pytest \
 # pass uses evaluation's deterministic setting, under which the plain solver's
 # program must still give the kernel's bits.
 for deterministic in "" "--xla_gpu_deterministic_ops=true"; do
-  JAX_PLATFORMS=cuda,cpu XLA_FLAGS="${XLA_FLAGS:-} ${deterministic}" \
+  kernel_xla_flags="${XLA_FLAGS:-}"
+  if [[ -n "${deterministic}" ]]; then
+    kernel_xla_flags="${kernel_xla_flags:+${kernel_xla_flags} }${deterministic}"
+  fi
+  JAX_PLATFORMS=cuda,cpu XLA_FLAGS="${kernel_xla_flags}" \
     uv run --no-sync pytest tests/core/test_gpu_solver_kernel.py -q --maxfail=1
 done
 
