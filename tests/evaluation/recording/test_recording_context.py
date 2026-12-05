@@ -7,10 +7,13 @@ A map's readable name may differ from its technical name (map 19 shows
 technical names alike; that changes only the label, never the stored name.
 New recording contexts are context V4 with the NoSharedObs V4 projection; the
 old-map records here are resolved config V1 at Red Zone depth 0.0, as recorded
-before the rule.
+before the rule. An installed package's source identity hashes its files, with no
+invented commit, and a process keeps the record its first call made; a checkout is
+read at every call, so an edit during a process reaches the next record.
 """
 
 import json
+import subprocess
 from pathlib import Path
 
 import jax
@@ -27,6 +30,7 @@ from marl_battlegrounds.evaluation._replays.actor_projection import (
 from marl_battlegrounds.evaluation.models import (
     AggregationKeyV1,
     AssignedPolicySlotV2,
+    CodeRevisionV1,
     CodeRevisionV2,
     EvaluationEpisodeContextV4,
 )
@@ -551,12 +555,36 @@ def test_installed_package_records_real_content_without_inventing_git(
     assert isinstance(first, CodeRevisionV2)
     assert first.commit_sha is first.is_dirty is first.dirty_patch_digest is None
     assert first.source_tree_digest is not None
-    assert revision.discover_code_revision_v2() == first
     module.write_text("value = 2\n")
+    assert revision.discover_code_revision_v2() is first
+    edited = tmp_path / "edited" / "marl_battlegrounds" / "evaluation" / "revision.py"
+    edited.parent.mkdir(parents=True)
+    edited.write_text("value = 2\n")
+    monkeypatch.setattr(revision, "__file__", str(edited))
     assert (
         revision.discover_code_revision_v2().source_tree_digest
         != first.source_tree_digest
     )
+
+
+def test_a_checkout_is_read_at_every_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = tmp_path / "src" / "marl_battlegrounds" / "evaluation" / "revision.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("value = 1\n")
+    author = ("-c", "user.name=Revision Test", "-c", "user.email=r@example.invalid")
+    for arguments in (("init", "-q"), ("add", "src"), (*author, "commit", "-qm", "1")):
+        subprocess.run(
+            ("git", "-C", str(tmp_path), *arguments), check=True, capture_output=True
+        )
+    monkeypatch.setattr(revision, "__file__", str(module))
+    first = revision.discover_code_revision_v2()
+    assert isinstance(first, CodeRevisionV1)
+    assert first.is_dirty is False
+    module.write_text("value = 2\n")
+    assert revision.discover_code_revision_v2().is_dirty is True
 
 
 def test_scenario_metadata_preserves_actual_controller_and_execution_facts() -> None:

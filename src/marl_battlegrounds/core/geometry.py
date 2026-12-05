@@ -485,7 +485,13 @@ def has_clear_line_of_sight(
         obstacles,
     )
 
-    return jnp.logical_not(jnp.any(blocked_by_obstacle))
+    # An explicit OR over the rows rather than jnp.any: under the callers' vmaps the
+    # row axis is the minor axis, and XLA's GPU kernel for that reduction is slower
+    # than this chain. The answer is the same boolean.
+    blocked = blocked_by_obstacle[0]
+    for row in range(1, obstacles.shape[0]):
+        blocked = jnp.logical_or(blocked, blocked_by_obstacle[row])
+    return jnp.logical_not(blocked)
 
 
 def _wall_frame(positions: Array, obstacles: Array) -> tuple[Array, Array, Array]:
@@ -1033,13 +1039,62 @@ def _project_geometry(
     ValueError before numerical execution. Endpoint mode is also static.
     Charge recovers its arrival before resolving contacts. Ordinary movement
     splits travel into substeps and uses each substep's fixed start for guards.
-    The result is positions (10, 2); the input arrays are not mutated.
+    The result is positions (10, 2); the input arrays are not mutated. On NVIDIA cards
+    of compute capability 8.0 or newer the call runs as one GPU kernel (``route`` in
+    core/_solver_kernel.py decides); everywhere else ``_plain_solver`` runs.
     """
     if (
         movement_substeps < 1
         or min(agent_agent_overlap_projection_passes, collision_projection_passes) < 0
     ):
         raise ValueError("Substeps must be positive and pass counts nonnegative.")
+    # Imported here: the kernel module reads this module's constants.
+    from marl_battlegrounds.core import _solver_kernel
+
+    settings = _solver_kernel.Settings(
+        agent_agent_overlap_projection_passes,
+        collision_projection_passes,
+        movement_substeps,
+        endpoint_mode,
+    )
+    return _solver_kernel.route(
+        _plain_solver,
+        settings,
+        agent_positions,
+        agent_radii,
+        intended_movement_deltas,
+        active_mask,
+        alive_mask,
+        map_width,
+        map_height,
+        obstacles,
+        always_participates_in_agent_agent_collision,
+        participates_in_agent_agent_collision_at_final_position,
+    )
+
+
+def _plain_solver(
+    agent_positions: Array,
+    agent_radii: Array,
+    intended_movement_deltas: Array,
+    active_mask: Array,
+    alive_mask: Array,
+    map_width: Array | float,
+    map_height: Array | float,
+    obstacles: Array,
+    always_participates_in_agent_agent_collision: Array,
+    participates_in_agent_agent_collision_at_final_position: Array,
+    agent_agent_overlap_projection_passes: int,
+    collision_projection_passes: int,
+    movement_substeps: int,
+    endpoint_mode: bool,
+) -> Array:
+    """Run the shared solver as plain JAX, with ``_project_geometry``'s arguments.
+
+    ``_project_geometry`` validates the loop controls first. This is the solver every
+    platform ran before the GPU kernel, and the one it runs wherever the kernel does
+    not; the kernel's arithmetic repeats it operation by operation.
+    """
     enabled = active_mask & alive_mask
     size = jnp.asarray([map_width, map_height], agent_positions.dtype)
     first, second = (jnp.asarray(_FIRST), jnp.asarray(_SECOND))
@@ -1272,6 +1327,10 @@ def project_movement_with_geometry(
     loop controls static under jit. Configuration validation owns dtype, shape and
     geometry validity. The caller owns action meanings, status and shield timing;
     this helper neither advances those values nor draws randomness.
+    On an NVIDIA card of compute capability 8.0 or newer (``kernel_cards`` in
+    core/_solver_kernel.py) the call runs as one Mosaic GPU kernel, whose results equal
+    the plain solver's bit for bit on the cards tested (the A40 and the RTX 5090); the
+    first such call in a process imports Mosaic GPU.
     """
     return _project_geometry(
         agent_positions,
@@ -1362,6 +1421,10 @@ def project_charge_endpoints_with_geometry(
     games and keep pass counts static under jit. The caller decides which actors
     Charge, their intended displacement and contact masks. No action, health,
     status or cooldown state is changed here.
+    On an NVIDIA card of compute capability 8.0 or newer (``kernel_cards`` in
+    core/_solver_kernel.py) the call runs as one Mosaic GPU kernel, whose results equal
+    the plain solver's bit for bit on the cards tested (the A40 and the RTX 5090); the
+    first such call in a process imports Mosaic GPU.
     """
     return _project_geometry(
         agent_positions,

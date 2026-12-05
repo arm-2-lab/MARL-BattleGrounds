@@ -26,10 +26,12 @@ import math
 import os
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from statistics import NormalDist
-from typing import Any, cast
+from typing import Any, Literal, NoReturn, cast
 
 import numpy as np
 
@@ -40,6 +42,59 @@ from marl_battlegrounds.training.config import (
 )
 
 Record = dict[str, Any]
+# Serializes Matplotlib figure creation and rendering across ``analyze`` and
+# ``_analyze_run_cached`` calls, including the runner's background report
+# worker thread. External ``pyplot`` callers (such as ``analyze_screen`` or
+# ``experiments/*``) do not acquire this lock.
+_PLOT_LOCK = threading.Lock()
+
+
+def _offscreen_subplots(
+    nrows: int,
+    ncols: int,
+    *,
+    figsize: tuple[float, float],
+    sharex: bool | Literal["none", "all", "row", "col"] = False,
+    squeeze: bool = True,
+) -> tuple[Any, Any]:
+    """Build an isolated Agg-backed Matplotlib Figure without touching pyplot.
+
+    Parameters
+    ----------
+    nrows, ncols : int
+        Positive subplot grid dimensions.
+    figsize : tuple[float, float]
+        Figure width and height in inches.
+    sharex : bool or {"none", "all", "row", "col"}, default=False
+        Axis-sharing mode forwarded to ``Figure.subplots``.
+    squeeze : bool, default=True
+        Whether to squeeze singleton dimensions from the returned axes array.
+
+    Returns
+    -------
+    tuple[Figure, Any]
+        The detached ``Figure`` bound to ``FigureCanvasAgg`` and its subplot
+        axes array.
+
+    Notes
+    -----
+    Using ``Figure`` and ``FigureCanvasAgg`` directly avoids ``pyplot`` global
+    state and GUI main-thread requirements, so background report threads can
+    render PNG and SVG files without touching ``pyplot``. Callers serialize
+    ``analyze`` and ``_analyze_run_cached`` rendering with ``_PLOT_LOCK``;
+    separate ``pyplot`` callers (such as ``analyze_screen`` and
+    ``experiments/*``) do not hold this lock, so concurrent ``pyplot`` calls in
+    the same process are not guarded by it.
+    """
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    figure = Figure(figsize=figsize, layout="constrained")
+    FigureCanvasAgg(figure)
+    axes: Any = figure.subplots(nrows, ncols, sharex=sharex, squeeze=squeeze)
+    return figure, axes
+
+
 # Row columns that hold each team's recorded kills (priority metrics) and each
 # team's points (episode scores). With a positive Red Zone depth a Red Zone
 # death gives 2 points but is still one kill, so the two can differ.
@@ -1297,7 +1352,201 @@ def _read_json(path: Path, default: object) -> Any:  # noqa: ANN401
     return json.loads(path.read_text()) if path.exists() else default
 
 
-def _read_rows(path: Path) -> list[Record]:
+_UNSET = object()
+
+
+def _reject_json_constant(token: str) -> NoReturn:
+    """Reject non-finite JSON constants such as NaN and Infinity."""
+    raise ValueError(f"Non-finite JSON constant: {token}")
+
+
+def _parse_finite_float(text: str) -> float:
+    """Parse one JSON float literal and reject values that overflow to infinity."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite JSON float: {text}")
+    return value
+
+
+def _parse_update_line(line: bytes) -> Record:
+    """Decode one complete newline-terminated JSON object with finite numbers."""
+    row = json.loads(
+        line,
+        parse_constant=_reject_json_constant,
+        parse_float=_parse_finite_float,
+    )
+    if not isinstance(row, dict) or not line.endswith(b"\n"):
+        raise ValueError("Incomplete training update")
+    return cast(Record, row)
+
+
+def _scalar_update_row(row: Record) -> Record:
+    """Keep only scalar update columns used by learning curves and figures."""
+    return {
+        key: value for key, value in row.items() if not isinstance(value, (dict, list))
+    }
+
+
+@dataclass(frozen=True)
+class _UpdateLogCache:
+    """Immutable SHA-256 verified prefix of accepted scalar rows for one run.
+
+    Attributes
+    ----------
+    root : Path
+        Resolved training run directory that owns this cached prefix.
+    accepted_bytes : int
+        Byte length of the verified accepted prefix in ``training_updates.jsonl``.
+    prefix_sha256 : str
+        Hex SHA-256 digest of ``training_updates.jsonl[0:accepted_bytes]``.
+    scalar_rows : tuple[Record, ...]
+        Immutable tuple of scalar-only accepted rows decoded from
+        ``[0, accepted_bytes)``. Never mutated in place so failed downstream
+        report steps cannot corrupt an earlier snapshot.
+    latest_update : Record or None
+        Full (unfiltered) final accepted row in ``[0, accepted_bytes)``, or
+        None when ``accepted_bytes == 0``.
+    """
+
+    root: Path
+    accepted_bytes: int
+    prefix_sha256: str
+    scalar_rows: tuple[Record, ...]
+    latest_update: Record | None
+
+
+def _read_scalar_updates(
+    directory: Path,
+    *,
+    cache: _UpdateLogCache | None = None,
+    keep_scalars: bool = True,
+) -> tuple[Sequence[Record], Record | None, _UpdateLogCache | None]:
+    """Read accepted update rows once as scalars plus the full latest row.
+
+    Parameters
+    ----------
+    directory : Path
+        Resolved training run directory.
+    cache : _UpdateLogCache or None, default=None
+        Optional immutable in-process prefix cache from an earlier report of the
+        same run. The prefix is always re-verified by SHA-256 against disk bytes
+        through ``_run_io.validate_log_cursor_prefix`` before reusing cached
+        rows; any mismatch falls back to a full read from byte 0.
+    keep_scalars : bool, default=True
+        When False, validate every accepted row and return only the latest row
+        without retaining a scalar row sequence in memory.
+
+    Returns
+    -------
+    tuple[Sequence[Record], Record | None, _UpdateLogCache | None]
+        ``(scalar_rows, latest_update, updated_cache)``. ``latest_update`` is a
+        fresh deep copy so callers cannot mutate cached state. ``updated_cache``
+        is a new immutable ``_UpdateLogCache`` when ``latest_checkpoint.json``
+        carries a log cursor and ``keep_scalars`` is True; when ``keep_scalars``
+        is False it returns ``cache`` on a verified prefix hit and ``None`` on a
+        miss; when ``latest_checkpoint.json`` or its cursor is absent it returns
+        ``None`` (with empty rows when a checkpoint exists without a cursor,
+        matching ``_read_rows``).
+
+    Raises
+    ------
+    ValueError
+        The checkpoint pointer belongs to another run, the saved log cursor does
+        not match disk bytes, an accepted update row is malformed or contains a
+        non-finite number, or an uncheckpointed log has an incomplete or
+        non-object row.
+    OSError
+        Required log or metadata files cannot be read.
+    """
+    from marl_battlegrounds.training._checkpoint_metadata import read_resume_checkpoint
+    from marl_battlegrounds.training._run_io import validate_log_cursor_prefix
+
+    path = directory / "training_updates.jsonl"
+    if not path.exists():
+        return (), None, None
+    if (directory / "latest_checkpoint.json").exists():
+        _, saved = read_resume_checkpoint(directory)
+        details = _read_json(directory / "run_details.json", {})
+        if saved["metadata"].get("run_id") != details.get("run_id"):
+            raise ValueError("Accepted update checkpoint belongs to another run")
+        cursor = saved["metadata"].get("log_cursors", {}).get(path.name)
+        if cursor is None:
+            return (), None, None
+        usable_cache = cache if cache is not None and cache.root == directory else None
+        prefix_hit = validate_log_cursor_prefix(
+            path,
+            cursor,
+            prefix_bytes=None if usable_cache is None else usable_cache.accepted_bytes,
+            prefix_sha256=None if usable_cache is None else usable_cache.prefix_sha256,
+        )
+        accepted = int(cursor["size_bytes"])
+        cursor_sha = str(cursor["sha256"])
+        if prefix_hit and usable_cache is not None:
+            start_offset = usable_cache.accepted_bytes
+            base_rows: tuple[Record, ...] = (
+                usable_cache.scalar_rows if keep_scalars else ()
+            )
+            latest_update = usable_cache.latest_update
+        else:
+            start_offset = 0
+            base_rows = ()
+            latest_update = None
+        new_rows: list[Record] = []
+        if start_offset < accepted:
+            with path.open("rb") as stream:
+                if start_offset:
+                    stream.seek(start_offset)
+                offset = start_offset
+                while offset < accepted:
+                    line = stream.readline()
+                    if not line:
+                        raise ValueError("Invalid accepted training update")
+                    offset += len(line)
+                    if offset > accepted:
+                        raise ValueError("Invalid accepted training update")
+                    try:
+                        row = _parse_update_line(line)
+                    except (ValueError, UnicodeError):
+                        raise ValueError("Invalid accepted training update") from None
+                    if keep_scalars:
+                        new_rows.append(_scalar_update_row(row))
+                    latest_update = row
+        scalar_rows = (*base_rows, *new_rows) if new_rows else base_rows
+        updated_cache = (
+            _UpdateLogCache(
+                root=directory,
+                accepted_bytes=accepted,
+                prefix_sha256=cursor_sha,
+                scalar_rows=scalar_rows,
+                latest_update=latest_update,
+            )
+            if keep_scalars
+            else (usable_cache if prefix_hit else None)
+        )
+        return (
+            scalar_rows,
+            None if latest_update is None else copy.deepcopy(latest_update),
+            updated_cache,
+        )
+    uncheckpointed_rows: list[Record] = []
+    latest_update = None
+    with path.open("rb") as stream:
+        for line in stream:
+            if not line.endswith(b"\n"):
+                raise ValueError(f"Incomplete committed log row: {path.name}")
+            if line in (b"\n", b"\r\n"):
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError(f"Expected object rows in {path.name}")
+            typed = cast(Record, row)
+            if keep_scalars:
+                uncheckpointed_rows.append(_scalar_update_row(typed))
+            latest_update = typed
+    return tuple(uncheckpointed_rows), latest_update, None
+
+
+def _read_rows(path: Path) -> list[Record]:  # pyright: ignore[reportUnusedFunction]
     """Read committed newline-delimited JSON objects; reject a partial final row."""
     if not path.exists():
         return []
@@ -1524,9 +1773,34 @@ def _red_zone_label(depth: object) -> str:
     return f"{float(depth)} map units"
 
 
-def _summary(directory: Path) -> Record:
+def _summary(
+    directory: Path, *, latest_update: Record | None | object = _UNSET
+) -> Record:
     """Read run facts, withholding active results while checkpoint recovery is open.
 
+    Parameters
+    ----------
+    directory : Path
+        Resolved training run directory.
+    latest_update : Record, None, or _UNSET, default=_UNSET
+        Optional already-validated final accepted update row from the same pass.
+        Omit it (``_UNSET``) to read and validate ``training_updates.jsonl``;
+        pass ``None`` when the caller already validated that the log is empty
+        (or unavailable). Ignored while ``checkpoint_recovery.json`` exists.
+
+    Returns
+    -------
+    Record
+        Per-run summary mapping used by ``analyze``, ``refresh_summary``, and
+        ``summarize_screen``.
+
+    Raises
+    ------
+    ValueError, OSError
+        Required metadata or log files are missing, malformed, or unreadable.
+
+    Notes
+    -----
     An unfinished recovery can leave an older complete status and output files.
     Keep their paths as evidence, but do not label them as current results or load
     the possibly partly recovered update log. ``selection_unavailable_reason``
@@ -1545,7 +1819,13 @@ def _summary(directory: Path) -> Record:
     recovery = (
         _read_json(directory / "checkpoint_recovery.json", None) if recovering else None
     )
-    updates = [] if recovering else _read_rows(directory / "training_updates.jsonl")
+    latest: Record | None
+    if recovering:
+        latest = None
+    elif latest_update is _UNSET:
+        _, latest, _ = _read_scalar_updates(directory, keep_scalars=False)
+    else:
+        latest = cast(Record | None, latest_update)
     events = _read_events(directory / "run_events.jsonl")
     results: object = (
         [] if recovering else _read_json(directory / "validation_results.json", [])
@@ -1602,8 +1882,8 @@ def _summary(directory: Path) -> Record:
         "wall_seconds": None if recovering else status.get("wall_seconds"),
         "env_steps": None
         if recovering
-        else updates[-1].get("env_steps", 0)
-        if updates
+        else latest.get("env_steps", 0)
+        if latest is not None
         else 0,
         "validation_checkpoints": len(cast(list[object], results)),
         "validation_red_zone_depths": list(
@@ -1628,7 +1908,7 @@ def _summary(directory: Path) -> Record:
         "selection_unavailable_reason": None
         if recovering
         else status.get("selection_unavailable_reason"),
-        "latest_update": updates[-1] if updates else None,
+        "latest_update": latest,
         "exposure": None
         if recovering
         else _read_json(directory / "exposure.json", None),
@@ -1642,7 +1922,7 @@ def _summary(directory: Path) -> Record:
                 "initial_transitions_not_learned": min(
                     _settings(config).get("rollout_length", 128)
                     * config.get("num_envs", 0),
-                    updates[-1].get("env_steps", 0) if updates else 0,
+                    latest.get("env_steps", 0) if latest is not None else 0,
                 )
             }
             if config.get("method") == "pqn_vdn"
@@ -2048,6 +2328,54 @@ def _write_summary(summaries: Sequence[Record], destination: Path) -> Path:
     target = destination / "run_summary.md"
     _atomic_text(target, "\n".join(lines))
     return target
+
+
+def _refresh_summary_cached(  # pyright: ignore[reportUnusedFunction]
+    run_dir: Path,
+    *,
+    output_dir: Path,
+    cache: _UpdateLogCache | None = None,
+) -> tuple[Path, _UpdateLogCache | None]:
+    """Refresh run_summary.md for one run, reusing a SHA-256 verified log prefix.
+
+    Parameters
+    ----------
+    run_dir : Path
+        Exact saved run directory.
+    output_dir : Path
+        Destination folder where ``run_summary.md`` is atomically replaced.
+    cache : _UpdateLogCache or None, default=None
+        Optional immutable prefix cache from an earlier report of ``run_dir``.
+
+    Returns
+    -------
+    tuple[Path, _UpdateLogCache | None]
+        Written ``run_summary.md`` path and the cache to retain: ``cache`` on a
+        verified prefix hit, or ``None`` when recovery is open or the prefix
+        changed.
+
+    Raises
+    ------
+    ValueError, OSError
+        Required records or accepted log rows are missing, malformed, or
+        unreadable.
+    """
+    directory = run_dir.expanduser().resolve()
+    recovering = (directory / "checkpoint_recovery.json").exists()
+    if recovering:
+        latest: Record | None = None
+        next_cache: _UpdateLogCache | None = None
+    else:
+        _, latest, next_cache = _read_scalar_updates(
+            directory, cache=cache, keep_scalars=False
+        )
+    return (
+        _write_summary(
+            [_summary(directory, latest_update=latest)],
+            output_dir.expanduser(),
+        ),
+        next_cache,
+    )
 
 
 def refresh_summary(run_dirs: Sequence[str | Path], *, output_dir: str | Path) -> Path:
@@ -3339,7 +3667,6 @@ def _write_recipe_curves(
     declaration: Mapping[str, Any],
     inputs: Mapping[str, tuple[object, Sequence[Record]]],
     destination: Path,
-    plt: Any,  # noqa: ANN401
 ) -> tuple[dict[str, str], str]:
     """Write each recipe's validation point margin over training.
 
@@ -3353,8 +3680,6 @@ def _write_recipe_curves(
         by analyze.
     destination : Path
         The report folder.
-    plt : module
-        The already-imported matplotlib.pyplot module.
 
     Returns
     -------
@@ -3388,14 +3713,15 @@ def _write_recipe_curves(
     methods = list(
         dict.fromkeys(row["method"] for row in rows if row["point_margin"] is not None)
     )
-    figure, axes = plt.subplots(
+    import matplotlib
+
+    figure, axes = _offscreen_subplots(
         len(methods),
         1,
         figsize=(11, 4.5 * len(methods)),
         squeeze=False,
-        constrained_layout=True,
     )
-    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    colors = matplotlib.rcParams["axes.prop_cycle"].by_key()["color"]
     groups = list(dict.fromkeys(row["group"] for row in rows))
     for axis, method in zip(axes[:, 0], methods, strict=True):
         for group in groups:
@@ -3451,7 +3777,6 @@ def _write_recipe_curves(
         figure.savefig(temporary, format=suffix, dpi=150)
         os.replace(temporary, target)
         paths[f"recipe_curves_{suffix}"] = str(target)
-    plt.close(figure)
     target = destination / "recipe_curves.csv"
     _atomic_text(target, _csv(rows))
     paths["recipe_curves_csv"] = str(target)
@@ -3670,6 +3995,85 @@ def analyze(
         and validation depth labels come from their own records; missing historical
         values remain unknown, distinct from recorded zero. CSV rows carry both
         training_red_zone_depth and the row's red_zone_depth. No learner is loaded.
+        Figure creation and rendering acquire ``_PLOT_LOCK`` to serialize with
+        ``_analyze_run_cached`` calls on background report threads.
+    """
+    with _PLOT_LOCK:
+        return _analyze_impl(
+            run_dirs,
+            output_dir=output_dir,
+            grouping=grouping,
+            selection=selection,
+        )[0]
+
+
+def _analyze_run_cached(  # pyright: ignore[reportUnusedFunction]
+    run_dir: Path,
+    *,
+    output_dir: Path,
+    cache: _UpdateLogCache | None = None,
+) -> tuple[Record, _UpdateLogCache | None]:
+    """Run analyze for one active run, reusing a SHA-256 verified update prefix.
+
+    Parameters
+    ----------
+    run_dir : Path
+        Exact saved run directory.
+    output_dir : Path
+        Report destination directory.
+    cache : _UpdateLogCache or None, default=None
+        Optional immutable prefix cache returned by an earlier call for this
+        run.
+
+    Returns
+    -------
+    tuple[Record, _UpdateLogCache | None]
+        The ordinary ``analyze`` result mapping and the updated immutable cache
+        (or ``None`` while ``checkpoint_recovery.json`` is open or when the run
+        has no checkpoint log cursor).
+
+    Raises
+    ------
+    ValueError, OSError, ImportError
+        Same error conditions as ``analyze``.
+    """
+    with _PLOT_LOCK:
+        return _analyze_impl(
+            [run_dir],
+            output_dir=output_dir,
+            update_cache=cache,
+        )
+
+
+def _analyze_impl(
+    run_dirs: Sequence[str | Path] | None,
+    *,
+    output_dir: str | Path,
+    grouping: str | Path | Mapping[str, Any] | None = None,
+    selection: str | Path | None = None,
+    update_cache: _UpdateLogCache | None = None,
+) -> tuple[Record, _UpdateLogCache | None]:
+    """Implement analyze with single-pass scalar update reading and optional cache.
+
+    Parameters
+    ----------
+    run_dirs, output_dir, grouping, selection
+        Same contract as ``analyze``.
+    update_cache : _UpdateLogCache or None, default=None
+        Optional immutable prefix cache used only when ``len(run_dirs) == 1``
+        and ``update_cache.root`` matches the resolved run directory. Cleared to
+        ``None`` when ``checkpoint_recovery.json`` exists.
+
+    Returns
+    -------
+    tuple[Record, _UpdateLogCache | None]
+        ``(report, next_cache)``, where ``report`` matches ``analyze`` and
+        ``next_cache`` is updated only for single-run calls.
+
+    Raises
+    ------
+    ValueError, OSError, ImportError
+        Same error conditions as ``analyze``.
     """
     declared_grouping = (
         _training_grouping(grouping, run_dirs) if grouping is not None else None
@@ -3692,21 +4096,17 @@ def analyze(
     if point_cells is not None and selection is None:
         point_cells.update(_recover_selection_points(run_dirs))
     details_by_path: dict[str, Mapping[str, Any]] = {}
-    _prepare_plot_backend()
-    import matplotlib.pyplot as plt
-
     destination = Path(output_dir).expanduser()
     destination.mkdir(parents=True, exist_ok=True)
     curves: list[Record] = []
     exposure_history: list[Record] = []
     cells: list[Record] = []
     summaries: list[Record] = []
-    qmix_runs: list[tuple[str, list[Record]]] = []
-    pqn_runs: list[tuple[str, list[Record]]] = []
+    qmix_runs: list[tuple[str, Sequence[Record]]] = []
+    pqn_runs: list[tuple[str, Sequence[Record]]] = []
     curve_inputs: dict[str, tuple[object, Sequence[Record]]] = {}
-    figure, axes = plt.subplots(
-        2, 2, figsize=(14, 10), constrained_layout=True, sharex="col"
-    )
+    figure, axes = _offscreen_subplots(2, 2, figsize=(14, 10), sharex="col")
+    next_cache = update_cache
     for value in run_dirs:
         directory = Path(value).expanduser().resolve()
         if declared_grouping is not None and _unstarted_run(directory):
@@ -3729,7 +4129,24 @@ def analyze(
         run_label = (
             f"{run_id[:8]} / Seed {config.get('seed', '?')} / {treatment} / \n{rules}"
         )
-        summary = _summary(directory)
+        recovering = (directory / "checkpoint_recovery.json").exists()
+        if recovering:
+            updates: Sequence[Record] = ()
+            latest_update: Record | None = None
+            if next_cache is not None and next_cache.root == directory:
+                next_cache = None
+        else:
+            run_cache = (
+                next_cache
+                if next_cache is not None and next_cache.root == directory
+                else None
+            )
+            updates, latest_update, refreshed = _read_scalar_updates(
+                directory, cache=run_cache
+            )
+            if len(run_dirs) == 1:
+                next_cache = refreshed
+        summary = _summary(directory, latest_update=latest_update)
         exposure_history.extend(_exposure_history(directory))
         if selection_reference is not None:
             choice = selected_runs[str(directory)]
@@ -3741,8 +4158,6 @@ def analyze(
                 selection=choice["winner"],
                 selected_actor=choice["winner"]["actor_path"],
             )
-        recovering = summary["status"] == "recovering"
-        updates = [] if recovering else _read_rows(directory / "training_updates.jsonl")
         raw_results: object = (
             [] if recovering else _read_json(directory / "validation_results.json", [])
         )
@@ -3765,11 +4180,7 @@ def analyze(
                     "kind": "update",
                     "training_red_zone_depth": depth,
                     "red_zone_depth": depth,
-                    **{
-                        key: value
-                        for key, value in row.items()
-                        if not isinstance(value, (dict, list))
-                    },
+                    **row,
                 }
             )
         for result in results:
@@ -3914,11 +4325,10 @@ def analyze(
         figure.savefig(temporary, format=suffix, dpi=150)
         os.replace(temporary, target)
         paths[suffix] = str(target)
-    plt.close(figure)
     if qmix_runs:
-        paths.update(_qmix_figure(qmix_runs, destination, plt))
+        paths.update(_qmix_figure(qmix_runs, destination))
     if pqn_runs:
-        paths.update(_pqn_figure(pqn_runs, destination, plt))
+        paths.update(_pqn_figure(pqn_runs, destination))
     for key, name, rows in (
         ("curve", "learning_curve.csv", curves),
         ("cells", "validation_cells.csv", cells),
@@ -3936,7 +4346,7 @@ def analyze(
         )
         paths.update(_write_training_variation(variation, destination))
         curve_paths, curve_note = _write_recipe_curves(
-            declared_grouping, curve_inputs, destination, plt
+            declared_grouping, curve_inputs, destination
         )
         paths.update(curve_paths)
         summary_path = destination / "run_summary.md"
@@ -3944,25 +4354,28 @@ def analyze(
             summary_path,
             summary_path.read_text() + f"\n## Recipe Learning Curves\n\n{curve_note}\n",
         )
-    return {
-        "artifacts": paths,
-        "runs": summaries,
-        **(
-            {"selection_decision": selection_reference}
-            if selection_reference is not None
-            else {}
-        ),
-        **({"training_variation": variation} if variation is not None else {}),
-        **({"recipe_curves": curve_note} if curve_note is not None else {}),
-        "complete": all(row["status"] == "complete" for row in summaries)
-        and (
-            variation is None
-            or all(row["status"] == "complete" for row in variation["runs"])
-        ),
-        "qualification": (
-            "Provisional; inspect saved evidence before making learning claims"
-        ),
-    }
+    return (
+        {
+            "artifacts": paths,
+            "runs": summaries,
+            **(
+                {"selection_decision": selection_reference}
+                if selection_reference is not None
+                else {}
+            ),
+            **({"training_variation": variation} if variation is not None else {}),
+            **({"recipe_curves": curve_note} if curve_note is not None else {}),
+            "complete": all(row["status"] == "complete" for row in summaries)
+            and (
+                variation is None
+                or all(row["status"] == "complete" for row in variation["runs"])
+            ),
+            "qualification": (
+                "Provisional; inspect saved evidence before making learning claims"
+            ),
+        },
+        next_cache,
+    )
 
 
 # Stable columns keep absent evidence distinct from an omitted table. Detailed
@@ -4254,10 +4667,7 @@ def _export_update_rows(
                     else "Uncommitted"
                 )
                 try:
-                    row = json.loads(line)
-                    if not isinstance(row, dict) or not line.endswith(b"\n"):
-                        raise ValueError("Incomplete training update")
-                    json.dumps(row, allow_nan=False)
+                    row = _parse_update_line(line)
                 except (ValueError, UnicodeError):
                     if status == "Accepted":
                         raise ValueError("Invalid accepted training update") from None
@@ -5519,7 +5929,6 @@ def _grad_norm_panel(
 def _qmix_figure(
     runs: Sequence[tuple[str, Sequence[Record]]],
     destination: Path,
-    plt: Any,  # noqa: ANN401
 ) -> dict[str, str]:
     """Write QMIX learning curves as qmix_curves.png and .svg; return their paths.
 
@@ -5529,8 +5938,6 @@ def _qmix_figure(
         Each QMIX run's label and its committed update rows.
     destination : Path
         The report folder.
-    plt : module
-        The already-imported matplotlib.pyplot module.
 
     Returns
     -------
@@ -5547,7 +5954,7 @@ def _qmix_figure(
     that panel. Host-only; each file is written to a temporary name and then
     replaced, so only these two figure files change.
     """
-    figure, grid = plt.subplots(3, 2, figsize=(12, 12), constrained_layout=True)
+    figure, grid = _offscreen_subplots(3, 2, figsize=(12, 12))
     axes = grid.flat[:4]
     _grad_norm_panel(grid.flat[4], runs)
     grid.flat[5].set_visible(False)
@@ -5579,14 +5986,12 @@ def _qmix_figure(
         figure.savefig(temporary, format=suffix, dpi=150)
         os.replace(temporary, target)
         paths[f"qmix_{suffix}"] = str(target)
-    plt.close(figure)
     return paths
 
 
 def _pqn_figure(
     runs: Sequence[tuple[str, Sequence[Record]]],
     destination: Path,
-    plt: Any,  # noqa: ANN401
 ) -> dict[str, str]:
     """Write PQN-VDN learning curves as pqn_curves.png and .svg; return their paths.
 
@@ -5596,8 +6001,6 @@ def _pqn_figure(
         Each PQN-VDN run's label and its committed update rows.
     destination : Path
         The report folder.
-    plt : module
-        The already-imported matplotlib.pyplot module.
 
     Returns
     -------
@@ -5625,7 +6028,7 @@ def _pqn_figure(
             return float("nan")
         return float(numerator) / float(denominator) if denominator else float("nan")
 
-    figure, grid = plt.subplots(3, 2, figsize=(12, 12), constrained_layout=True)
+    figure, grid = _offscreen_subplots(3, 2, figsize=(12, 12))
     axes = grid.flat[:4]
     _grad_norm_panel(grid.flat[4], runs)
     grid.flat[5].set_visible(False)
@@ -5666,7 +6069,6 @@ def _pqn_figure(
         figure.savefig(temporary, format=suffix, dpi=150)
         os.replace(temporary, target)
         paths[f"pqn_{suffix}"] = str(target)
-    plt.close(figure)
     return paths
 
 
@@ -6251,7 +6653,12 @@ def analyze_screen(
                 )
             continue
         try:
-            summary = _summary(directory)
+            recovering = (directory / "checkpoint_recovery.json").exists()
+            updates: Sequence[Record] = ()
+            latest_update: Record | None = None
+            if not recovering:
+                updates, latest_update, _ = _read_scalar_updates(directory)
+            summary = _summary(directory, latest_update=latest_update)
             case.update(
                 {
                     key: summary.get(key)
@@ -6314,7 +6721,6 @@ def analyze_screen(
                         "incomplete_games",
                     )
                 }
-            updates = _read_rows(directory / "training_updates.jsonl")
             latest = updates[-1] if updates else {}
             case.update(
                 {
@@ -6340,11 +6746,7 @@ def analyze_screen(
                         "kind": "update",
                         "red_zone_depth": summary["red_zone_depth"],
                         "training_red_zone_depth": summary["red_zone_depth"],
-                        **{
-                            key: value
-                            for key, value in row.items()
-                            if not isinstance(value, (dict, list))
-                        },
+                        **row,
                     }
                 )
             raw_results = _read_json(directory / "random_diagnostics.json", [])

@@ -119,6 +119,9 @@ _VERIFICATION_CACHE_SIZE = 256
 _RED_ZONE_DEPTH_FIELD = "team_deathmatch_red_zone_depth"
 
 type _ConfigValidationKey = tuple[str, object, tuple[tuple[str, tuple[int, ...]], ...]]
+type _ConfigBytesKey = tuple[
+    object, tuple[tuple[np.dtype[Any], tuple[int, ...], bytes], ...]
+]
 
 
 class _PreparedReplay(NamedTuple):
@@ -357,8 +360,9 @@ def _remember_verification[Key, Value](
 ) -> None:
     """Retain one successful immutable fact in a bounded insertion-order cache.
 
-    Cached facts never publish a start or certify a claim. Callers still check
-    each declaration and actual config content. Eviction merely repeats a check.
+    The key holds everything the fact was computed from, so a cached fact equals
+    what computing it again would give. Callers still check each declaration
+    against actual config content. Eviction merely repeats the work.
     """
     if key not in cache and len(cache) >= _VERIFICATION_CACHE_SIZE:
         cache.pop(next(iter(cache)))
@@ -715,6 +719,10 @@ class RunWriter:
         ] = {}
         self._pending_replays: dict[str, dict[str, object]] = {}
         self._recording_provenance: dict[str, object] | None = None
+        # Options of the programs making this writer's games, set by a package
+        # collector (collect_rollout) for the length of its call; None means not
+        # known. A cached provenance is reused only while it names these options.
+        self._compiler_options: dict[str, object] | None = None
         # Live Team A/B methods that name replay controllers; in memory only.
         self._replay_methods: tuple[Policy | System, Policy | System] | None = None
         self._assignment_open: dict[tuple[int, int], list[object]] = {}
@@ -736,6 +744,9 @@ class RunWriter:
         self._checkpoint_pass: str | None = None
         self._canonical_records: TournamentRecords | None = None
         self._validated_start_configs: dict[_ConfigValidationKey, None] = {}
+        self._config_identities: dict[
+            _ConfigBytesKey, tuple[str, dict[str, object]]
+        ] = {}
         self._verified_source_choices: dict[
             tuple[_ConfigValidationKey, str, tuple[int, ...] | None], int
         ] = {}
@@ -1169,12 +1180,7 @@ class RunWriter:
             )
         if self._collector is not None and self._collector.pending_episode_ids:
             raise ValueError("cannot change pass while selected replays are incomplete")
-        if (
-            self._pending
-            or self._pending_replays
-            or self._assignment_open
-            or any(self._rows.values())
-        ):
+        if self._buffered():
             self.flush()
         if self._collector is not None:
             self._collector.close()
@@ -1278,8 +1284,9 @@ class RunWriter:
         Returns
         -------
         None
-            Flushes prior data, checks exact scheduled completion and requested
-            captures when complete, then durably saves the small status marker.
+            Flushes prior data when any is buffered, checks exact scheduled
+            completion and requested captures when complete, then durably saves
+            the small status marker with the details in one flush.
 
         Raises
         ------
@@ -1299,7 +1306,10 @@ class RunWriter:
         previous = entry.get("result_state")
         if previous is not None and previous["schedule_digest"] != schedule_digest:
             raise ValueError("result schedule identity differs from the saved pass")
-        self.flush()
+        # With nothing buffered, a flush here would only publish the in-memory
+        # details, which the marker's own flush below publishes with the marker.
+        if self._buffered():
+            self.flush()
         entry = self._details["passes"][self._pass_key]
         if status == "complete":
             self._check_result_completion(entry, schedule_digest)
@@ -2095,10 +2105,20 @@ class RunWriter:
         entry = self._details["passes"][self._pass_key]
         details = entry["details"]
         if "runtime_provenance" not in details:
+            cached = self._recording_provenance
+            if provenance is None and cached is not None:
+                settings = cached.get("execution_settings")
+                options = (
+                    cast(dict[str, list[object]], settings)
+                    if isinstance(settings, dict)
+                    else {}
+                ).get("compiler_options_by_attempt", [None])[0]
+                if options == self._compiler_options:
+                    provenance = cached
             if provenance is None:
-                provenance = self._recording_provenance
-            if provenance is None:
-                provenance = capture_recording_provenance()
+                provenance = capture_recording_provenance(
+                    compiler_options=self._compiler_options
+                )
             details = {**details, **provenance}
         episode_id = int(packet.episode_id)
         episode: dict[str, object] = {
@@ -2932,18 +2952,26 @@ class RunWriter:
             replay_configs[episode_id] = config_id
         return _PreparedReplay(host, contexts, replay_configs, provenance)
 
-    @staticmethod
     def _config_evidence(
+        self,
         records: EpisodeInfo | _RecordingRows,
         index: int,
         cache: dict[int, tuple[EnvConfig, str, dict[str, object]]],
     ) -> tuple[EnvConfig, str, dict[str, object]]:
-        """Hash a supplied host row once for this write call.
+        """Return a supplied host row's config and identity, made once a write call.
 
         Start, trace and completion checks share this evidence. Each row is
-        checked against its own actual configuration; no prior call, mutable
-        object identity or assumed episode binding substitutes for its contents.
-        The caller releases the cache when the bounded input call returns.
+        checked against its own actual configuration; no mutable object identity
+        or assumed episode binding substitutes for its contents. The caller
+        releases ``cache`` when the bounded input call returns.
+
+        Across calls, configuration_identity's result is kept in the writer's
+        ``_config_identities``: at most 256 entries for the writer's life, the
+        oldest dropped first, keyed by the row's exact tree and every leaf's
+        dtype, shape and bytes. A running lane's unchanged config is therefore
+        not hashed again each chunk, and any change in those makes a new key and
+        a new hash. A row with a leaf whose dtype holds objects, whose bytes are
+        references rather than values, is always hashed.
         """
         import jax
 
@@ -2956,8 +2984,22 @@ class RunWriter:
             config = jax.tree.map(
                 partial(_host_row, index=config_index), records.config
             )
-            identifier, content = configuration_identity(config)
-            cache[index] = config, identifier, content
+            leaves = [np.asarray(leaf) for leaf in jax.tree.leaves(config)]
+            key: _ConfigBytesKey | None = None
+            if not any(leaf.dtype.hasobject for leaf in leaves):
+                # The dtype itself, not its string: ml_dtypes' one-byte types
+                # (float8 kinds, int4, uint4) and structured dtypes of one size
+                # share a string such as '<V1'.
+                key = (
+                    cast(object, jax.tree.structure(config)),
+                    tuple((a.dtype, a.shape, a.tobytes()) for a in leaves),
+                )
+            known = None if key is None else self._config_identities.get(key)
+            if known is None:
+                known = configuration_identity(config)
+                if key is not None:
+                    _remember_verification(self._config_identities, key, known)
+            cache[index] = config, *known
         return cache[index]
 
     def _prepare_record(
@@ -3933,6 +3975,21 @@ class RunWriter:
         )
 
         return create_checkpoint(self)
+
+    def _buffered(self) -> bool:
+        """Say whether a flush would publish anything beyond the in-memory details.
+
+        True while table rows, open policy assignments, completed episode IDs
+        or replay references wait in memory; flush merges exactly these into
+        run_details.json and the tables. False means a flush would only write
+        the in-memory details, which the next flush writes anyway.
+        """
+        return bool(
+            self._pending
+            or self._pending_replays
+            or self._assignment_open
+            or any(self._rows.values())
+        )
 
     def flush(self) -> None:
         """Make buffered rows, replay references and completion IDs durable together.

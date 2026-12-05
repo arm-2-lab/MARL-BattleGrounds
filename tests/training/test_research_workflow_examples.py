@@ -369,7 +369,7 @@ def test_qmix_example_runs_the_shared_public_workflow(
     assert config is not None and config.method == "qmix" and config.qmix is not None
     assert (config.num_envs, config.total_env_steps) == (4, 192)
     assert (config.qmix.rollout_length, config.qmix.min_buffer_size) == (8, 32)
-    assert config.checkpoint_interval_updates == 1600
+    assert config.checkpoint_interval_updates == 16000
     assert kwargs == {"output_dir": tmp_path, "resume_from": None}
     assert loaded == [actor]
 
@@ -423,7 +423,7 @@ def test_pqn_example_runs_the_shared_public_workflow(
     assert (config.num_envs, config.total_env_steps) == (4, 176)
     assert (config.pqn.rollout_length, config.pqn.memory_window) == (4, 2)
     assert config.curriculum and config.shaping
-    assert config.checkpoint_interval_updates == 1600
+    assert config.checkpoint_interval_updates == 16000
     assert config.validation_opponents is None and config.validation_panel is None
     assert kwargs == {"output_dir": tmp_path, "resume_from": None}
     assert loaded == [actor]

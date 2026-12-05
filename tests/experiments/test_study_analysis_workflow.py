@@ -219,7 +219,14 @@ def test_recipe_curves_draw_every_seed_and_known_recipe_means(
             )
             runs.append((path, group, f"seed-{index}"))
     figures: list[Any] = []
-    monkeypatch.setattr(plt, "close", figures.append)
+    build = analysis._offscreen_subplots
+
+    def recorded(*args: Any, **kwargs: Any) -> tuple[Any, Any]:  # noqa: ANN401 - Pass the builder's arguments through.
+        figure, axes = build(*args, **kwargs)
+        figures.append(figure)
+        return figure, axes
+
+    monkeypatch.setattr(analysis, "_offscreen_subplots", recorded)
     report = training.analyze(
         None, grouping=_grouping(runs), output_dir=tmp_path / "report"
     )
@@ -437,7 +444,7 @@ def test_gradient_norm_panel_handles_none_missing_keys_and_nonfinite(
     assert len(failed.lines) == 1 and failed.get_yscale() == "linear"
     plt.close(figure)
     paths = {
-        **analysis._qmix_figure([("New", new), ("Old", old)], tmp_path, plt),
-        **analysis._pqn_figure([("Old", old)], tmp_path, plt),
+        **analysis._qmix_figure([("New", new), ("Old", old)], tmp_path),
+        **analysis._pqn_figure([("Old", old)], tmp_path),
     }
     assert all(Path(path).stat().st_size > 0 for path in paths.values())

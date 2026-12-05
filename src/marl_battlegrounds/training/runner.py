@@ -22,13 +22,15 @@ import shutil
 import time
 import uuid
 from collections.abc import Callable, Generator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from marl_battlegrounds._task_settings import DEFAULT_SCORE_THRESHOLDS
 from marl_battlegrounds.baselines.config import (
@@ -87,6 +89,9 @@ if TYPE_CHECKING:
     )
     from marl_battlegrounds.evaluation.run_writer import RunWriter
     from marl_battlegrounds.training._content import PreparedTrainingContent
+    from marl_battlegrounds.training.analysis import (
+        _UpdateLogCache,  # pyright: ignore[reportPrivateUsage]
+    )
     from marl_battlegrounds.training.checkpoints import RestoredCheckpoint
     from marl_battlegrounds.training.collection import (
         TrainingCarry,
@@ -803,18 +808,49 @@ def _require_new_output(root: Path, *, locked: bool = False) -> None:
         )
 
 
+_freeze_after_collect: ContextVar[bool] = ContextVar(
+    "marl_training_freeze_after_collect", default=False
+)
+"""True inside a training call that should freeze after its first block cleanup.
+
+Set by ``_checkpoint_memory_scope``; cleared by
+``_Run._collect_checkpoint_garbage`` once it has frozen. False everywhere else,
+so ``_Run.execute`` reached outside a scope never freezes.
+"""
+
+
 @contextmanager
 def _checkpoint_memory_scope() -> Generator[None]:
     """Collect unused saved-array cycles before setup and after a training call.
+
+    Inside the scope, the first block cleanup after an accepted update collects
+    and then freezes every surviving object (``gc.freeze``), once, so later
+    collections skip the long-lived compiled programs and modules instead of
+    scanning them at every save. It freezes only when nothing was frozen at
+    entry; a caller's own live objects are then frozen with the run's until the
+    call returns. At exit, normal or failed, it unfreezes only when nothing was
+    frozen at entry (``gc.unfreeze`` releases every frozen object, so a caller's
+    own earlier freeze would be undone), then collects, so saved arrays left in
+    cycles are freed. A caller that froze objects before entry keeps them
+    frozen: the scope then neither freezes nor unfreezes. The freeze is
+    process-wide: two scopes running at once in one process share it, and the
+    first to exit unfreezes for both (later collections are slower; nothing
+    leaks). Code inside the scope that calls ``gc.freeze`` itself is unfrozen at
+    exit along with the run's objects.
 
     The inner runner has returned before normal exit cleanup. Failure cleanup
     preserves the exception and its traceback; arrays still owned by that
     traceback or by the caller remain live. This performs host cleanup only.
     """
+    frozen_at_entry = gc.get_freeze_count()
     gc.collect()
+    token = _freeze_after_collect.set(frozen_at_entry == 0)
     try:
         yield
     finally:
+        _freeze_after_collect.reset(token)
+        if frozen_at_entry == 0 and gc.get_freeze_count() > 0:
+            gc.unfreeze()
         gc.collect()
 
 
@@ -933,8 +969,9 @@ def train(
         Live Python callback state remains caller-owned and is not restored.
     on_update : callable or None, default=None
         Receive a copy of each saved training_updates.jsonl row between blocks,
-        after its normal file append. Includes run_id, env_steps and existing attempt
-        and update counters. No per-step call or extra device work is added.
+        after its normal file append. Includes run_id, env_steps and existing
+        attempt and update counters. No per-step call or extra device work is
+        added.
         Supply it again on resume; it is never saved in config JSON. Exceptions
         stop the run with that row intact and the last recovery checkpoint still
         available. Launcher-created callbacks carry code/kwargs receipts; ordinary
@@ -978,9 +1015,15 @@ def train(
     panel whose recorded depth differs from the run's is refused. A new panel
     is published only after the run folder is locked and checked again.
     Unused Python cycles holding saved arrays are collected before setup,
-    after saved states are replaced, and when this call exits. This host work
-    does not change learner calculations. Arrays held by the caller or a kept
-    error traceback remain live.
+    after saved states are replaced, and when this call exits. When nothing in
+    the process is frozen at the call's start, the first cleanup after a save
+    freezes every live object in the process (``gc.freeze``), other threads'
+    included, so later collections skip them; the call unfreezes and collects
+    before it returns, normal or failed. Two training calls running at once in
+    one process share that freeze, and the first to return ends it for both.
+    Objects the caller froze before the call stay frozen: the call then neither
+    freezes nor unfreezes. This host work does not change learner calculations.
+    Arrays held by the caller or a kept error traceback remain live.
     """
     from marl_battlegrounds._method_loading import (
         _method_loading_scope,  # pyright: ignore[reportPrivateUsage]
@@ -1091,8 +1134,9 @@ def extend_training(
         Live Python callback state remains caller-owned and is not restored.
     on_update : callable or None, default=None
         Receive a copy of each saved training_updates.jsonl row between blocks,
-        after its normal file append. Includes run_id, env_steps and existing attempt
-        and update counters. No per-step call or extra device work is added.
+        after its normal file append. Includes run_id, env_steps and existing
+        attempt and update counters. No per-step call or extra device work is
+        added.
         Supply it again on resume; it is never saved in config JSON. Exceptions
         stop the run with that row intact and the last recovery checkpoint still
         available. Launcher-created callbacks carry code/kwargs receipts; ordinary
@@ -1129,8 +1173,8 @@ def extend_training(
     Runs synchronously on the caller's selected device. Saves the parent
     identity and future declaration before taking another training step.
     Parent and child are one training lineage, not independent training seeds.
-    Uses the same saved-array cleanup as train. Caller-held arrays and kept
-    error tracebacks remain live.
+    Uses the same saved-array cleanup and process-wide freeze as train (see
+    train's Notes). Caller-held arrays and kept error tracebacks remain live.
     """
     if type(additional_env_steps) is not int or additional_env_steps <= 0:
         raise ValueError("additional_env_steps must be a positive integer")
@@ -1409,7 +1453,10 @@ def _train(
     setup_seconds: dict[str, float] = {}
     started_at = utc_now()
     from marl_battlegrounds.training import checkpoints, learner, validation
-    from marl_battlegrounds.training._compilation import execution_identity
+    from marl_battlegrounds.training._compilation import (
+        continuation_compiler_change,
+        execution_identity,
+    )
     from marl_battlegrounds.training._content import prepare_training_content
     from marl_battlegrounds.training.curriculum import make_training_schedule
 
@@ -1881,6 +1928,9 @@ def _train(
             compatibility = checkpoints.continuation_source_compatibility(
                 saved["metadata"]["source"], source
             )
+            compiler_change = continuation_compiler_change(
+                saved["metadata"].get("execution"), execution_identity_now
+            )
             collection = checkpoints._check_collection_compatibility(  # pyright: ignore[reportPrivateUsage]
                 saved, collection
             )
@@ -1902,6 +1952,7 @@ def _train(
                 qmix=config.qmix,
                 pqn=config.pqn,
                 _source_compatibility=compatibility,
+                _compiler_change=compiler_change,
             )
             setup_seconds["checkpoint_restore"] = time.monotonic() - setup_stage_started
             setup_stage_started = time.monotonic()
@@ -1990,6 +2041,7 @@ def _train(
                 )
             )
             declarations["continuation"]["source_compatibility"] = compatibility
+            declarations["continuation"]["compiler_options"] = compiler_change
             setup_seconds["continuation_preparation"] = (
                 time.monotonic() - setup_stage_started
             )
@@ -3431,17 +3483,48 @@ def _checked_export_provenance(
     return saved
 
 
+class _DispatchedBlock(NamedTuple):
+    """Hold one enqueued collection rollout and learner update before transfer.
+
+    Attributes
+    ----------
+    started : float
+        Monotonic clock timestamp captured right before dispatching collection.
+    collected : TrainingCarry
+        Post-collection ``TrainingCarry`` returned before learner update.
+    rollout : TrainingRollout
+        ``TrainingRollout`` consumed by the learner update.
+    collect_failed : Array or None
+        Device scalar boolean from ``_dispatch_compiled_rollout`` on the
+        pure-JAX async path, or ``None`` when ``collect_training_rollout``
+        already verified the carry synchronously.
+    next_state : LearnerState
+        Unchecked candidate learner state returned by ``self.updater``.
+    result : UpdateResult
+        Device update result structure awaiting host transfer.
+    """
+
+    started: float
+    collected: TrainingCarry
+    rollout: TrainingRollout
+    collect_failed: Array | None
+    next_state: LearnerState
+    result: UpdateResult
+
+
 class _Run:
     """Own one locked process attempt and its small host bookkeeping.
 
     The public train function validates setup/recovery first. This object holds
     one learner state and stable compiled updater; it never stores a rollout
-    after its update. Files and validation are performed between numerical calls.
-    A QMIX run keeps exact Python-integer block, update and sampled-use totals
-    in its host state instead of PPO's policy and value sample counts; a
-    PQN-VDN run keeps block, update and used-row totals the same way.
-    Checkpoint writes request one host cleanup after an accepted update replaces
-    the saved state and drops its temporary arrays.
+    after its update. Validation, checkpoint saves and host logging run between
+    numerical calls, while mid-run routine reports run on a single background
+    worker thread joined before every save, export, synchronous report or exit.
+    A QMIX run keeps exact Python-integer block, update and
+    sampled-use totals in its host state instead of PPO's policy and value
+    sample counts; a PQN-VDN run keeps block, update and used-row totals the
+    same way. Checkpoint writes request one host cleanup after an accepted
+    update replaces the saved state and drops its temporary arrays.
     """
 
     def __init__(
@@ -3467,7 +3550,7 @@ class _Run:
 
         import jax
 
-        from marl_battlegrounds.training._compilation import training_compiler_options
+        from marl_battlegrounds._compiler_options import outer_jit_compiler_options
         from marl_battlegrounds.training._continuation_schedules import (
             continuation_config,
             schedule_continuation,
@@ -3531,6 +3614,12 @@ class _Run:
         self.root, self.config = root, config
         self.collection, self.state = collection, state
         self._checkpoint_cleanup_pending = False
+        self._report_cache: _UpdateLogCache | None = None
+        self._report_executor: ThreadPoolExecutor | None = None
+        self._report_future: (
+            Future[tuple[dict[str, Any], _UpdateLogCache | None, float]] | None
+        ) = None
+        self._member_records: list[dict[str, Any]] | None = None
         self.metadata, self.writer, self.panel = metadata, writer, panel
         self.metadata["study_attempt"] = study_attempt_binding(root)
         self.runtime = runtime
@@ -3682,7 +3771,7 @@ class _Run:
                 "_Updater",
                 jax.jit(
                     partial(update_qmix_learner, qmix=self.qmix, **update_context),
-                    compiler_options=training_compiler_options(),
+                    compiler_options=outer_jit_compiler_options(),
                 ),
             )
         elif self.pqn is not None:
@@ -3698,7 +3787,7 @@ class _Run:
                         planned_learning_blocks=self.planned_learning_blocks,
                         **update_context,
                     ),
-                    compiler_options=training_compiler_options(),
+                    compiler_options=outer_jit_compiler_options(),
                 ),
             )
         else:
@@ -3711,7 +3800,7 @@ class _Run:
                         method=config.method,
                         **update_context,
                     ),
-                    compiler_options=training_compiler_options(),
+                    compiler_options=outer_jit_compiler_options(),
                 ),
             )
         self.validation_steps: set[int] = (
@@ -4179,11 +4268,17 @@ class _Run:
         Several writes share one cleanup; blocks with no pending cleanup skip it. Charge
         the host cost to save_seconds, not collection or learner time. Live
         arrays are retained, and no device work or cache reset is requested.
+        Inside ``_checkpoint_memory_scope``, the first cleanup that collects also
+        freezes the survivors once (see that scope); outside a scope it never
+        freezes.
         """
         if not self._checkpoint_cleanup_pending:
             return
         started = time.monotonic()
         gc.collect()
+        if _freeze_after_collect.get():
+            gc.freeze()
+            _freeze_after_collect.set(False)
         self.host["save_seconds"] += time.monotonic() - started
         self._checkpoint_cleanup_pending = False
 
@@ -4194,6 +4289,7 @@ class _Run:
             save_checkpoint,
         )
 
+        self._collect_background_report(wait=True)
         self.host["elapsed_seconds"] = (
             self.prior_elapsed + time.monotonic() - self.start
         )
@@ -4405,6 +4501,7 @@ class _Run:
         """
         if not bool(event.created):
             return
+        self._collect_background_report(wait=True)
         started = time.monotonic()
         import jax
 
@@ -4588,7 +4685,12 @@ class _Run:
         return summary
 
     def finish_pending(self) -> None:
-        """Finish the saved boundary's capture/validation without another decision."""
+        """Finish the saved boundary's capture/validation without another decision.
+
+        Mid-run routine reports run asynchronously on the single background
+        report worker thread; final routine reports run synchronously on the
+        main thread.
+        """
         actor = None
         if self.config.retain_all_actors:
             known = self.host["actors"].get(self.checkpoint_id)
@@ -4609,7 +4711,10 @@ class _Run:
             self.host["final_actor"] = str(actor)
         self.host["pending"] = None
         if pending.get("routine"):
-            self.report()
+            if self.host["env_steps"] < self.config.total_env_steps:
+                self._start_background_report()
+            else:
+                self.report()
 
     def validate_random(self, actor: Path) -> None:
         """Complete one fixed Random capture without changing learner or its keys.
@@ -4711,31 +4816,211 @@ class _Run:
             },
         )
 
-    def report(self) -> tuple[Path, ...]:
-        """Refresh shared reports from durable source records without new evaluation."""
-        from marl_battlegrounds.training.analysis import analyze
+    def _start_background_report(self) -> None:
+        """Schedule a mid-run report refresh off the training critical path.
 
+        Joins any earlier in-flight report first, then submits
+        ``_analyze_run_cached`` to a single worker thread using the current
+        immutable ``_report_cache``. The worker touches no ``_Run`` fields,
+        reads ``status.json``, ``run_details.json``, the committed checkpoint
+        prefix of ``training_updates.jsonl`` and durable validation records,
+        and writes the report files into ``self.root``. Results and errors are
+        collected on the main thread by ``_collect_background_report`` before
+        the next save, past-copy export, synchronous report, or run exit.
+        """
+        self._collect_background_report(wait=True)
+        if self._report_executor is None:
+            self._report_executor = ThreadPoolExecutor(
+                max_workers=1,
+                thread_name_prefix="marl-bgs-report",
+            )
+        root = self.root
+        cache = self._report_cache
+
+        def _work() -> tuple[dict[str, Any], _UpdateLogCache | None, float]:
+            """Render incremental run reports off the main training thread."""
+            from marl_battlegrounds.training.analysis import (
+                _analyze_run_cached,  # pyright: ignore[reportPrivateUsage]
+            )
+
+            started = time.monotonic()
+            result, next_cache = _analyze_run_cached(root, output_dir=root, cache=cache)
+            return result, next_cache, time.monotonic() - started
+
+        self._report_future = self._report_executor.submit(_work)
+
+    def _collect_background_report(
+        self,
+        *,
+        wait: bool,
+        suppress_error: bool = False,
+    ) -> None:
+        """Harvest a completed or awaited background report on the main thread.
+
+        Parameters
+        ----------
+        wait : bool
+            When False, return immediately unless the worker future has already
+            finished. When True, block until the worker finishes.
+        suppress_error : bool, default=False
+            When True (used during failure cleanup), record a background report
+            exception as ``background_report_failed`` instead of re-raising so
+            it does not mask the primary failure or interrupt.
+
+        Raises
+        ------
+        Exception
+            Re-raises any exception raised by the background report worker
+            when ``suppress_error`` is False.
+
+        Notes
+        -----
+        Updates ``self._report_cache``, stores the off-thread render time
+        ``worker_seconds`` in ``self.host["report_seconds"]`` (so
+        ``pending_seconds`` keeps an accurate estimate for the final
+        synchronous report), and emits a ``reports_written`` event carrying
+        ``seconds`` (main-thread wait), ``worker_seconds`` (off-thread render
+        time), and ``background=True``.
+        """
+        future = self._report_future
+        if future is None or (not wait and not future.done()):
+            return
+        wait_started = time.monotonic()
+        try:
+            _, next_cache, worker_seconds = future.result()
+        except Exception as report_error:
+            self._report_future = None
+            if suppress_error:
+                self.event("background_report_failed", error=str(report_error))
+                return
+            raise
+        self._report_future = None
+        wait_seconds = time.monotonic() - wait_started
+        self._report_cache = next_cache
+        self.host["report_seconds"] = worker_seconds
+        self.event(
+            "reports_written",
+            seconds=wait_seconds,
+            worker_seconds=worker_seconds,
+            background=True,
+        )
+
+    def _shutdown_background_report(self) -> None:
+        """Close the lazy report worker pool when this run attempt ends."""
+        executor = self._report_executor
+        self._report_executor = None
+        if executor is not None:
+            executor.shutdown(wait=True)
+
+    def _can_async_collect(self) -> bool:
+        """Return whether collection and update can enqueue without host syncs.
+
+        Returns
+        -------
+        bool
+            True when recording is disabled and all opponents and partners run
+            in compiled JAX.
+        """
+        return (
+            self.writer is None
+            and self.collection.host_opponent is None
+            and self.collection.host_partners is None
+        )
+
+    def _dispatch_block(
+        self,
+        state: Any,  # noqa: ANN401
+        length: int,
+    ) -> _DispatchedBlock:
+        """Enqueue one collection rollout and learner update for ``state``.
+
+        Parameters
+        ----------
+        state : PPOTrainState or QMIXTrainState or PQNTrainState
+            Accepted learner state whose carry starts the block. Its carry has
+            already passed ``_check_carry`` at setup
+            (``prepare_training_collection``), continuation or restore
+            (``_validate_training_continuation`` via the learner validators),
+            or the previous accepted block's ``collect_failed`` check.
+        length : int
+            Nonnegative number of environment rounds to collect.
+
+        Returns
+        -------
+        _DispatchedBlock
+            ``(started, collected, rollout, collect_failed, next_state,
+            result)``. ``started`` is captured right before dispatching
+            collection. On the compiled pure-JAX path, ``collect_failed`` is
+            the device boolean array from ``_dispatch_compiled_rollout`` and no
+            host synchronization occurs before the update; on recorded or
+            host-opponent paths, ``collect_failed`` is ``None`` because
+            ``collect_training_rollout`` already verified the carry
+            synchronously.
+
+        Raises
+        ------
+        ValueError
+            Raised synchronously on the recorded or host-opponent path when
+            ``collect_training_rollout`` rejects the carry, writer or length,
+            or when ``_dispatch_compiled_rollout`` rejects an invalid length.
+        """
+        from marl_battlegrounds.training.collection import (
+            _dispatch_compiled_rollout,  # pyright: ignore[reportPrivateUsage]
+            collect_training_rollout,
+        )
+
+        started = time.monotonic()
+        if self._can_async_collect():
+            collected, rollout, collect_failed = _dispatch_compiled_rollout(
+                self.collection,
+                state.carry,
+                length=length,
+            )
+        else:
+            collected, rollout = collect_training_rollout(
+                self.collection,
+                state.carry,
+                length=length,
+                writer=self.writer,
+            )
+            collect_failed = None
+        next_state, result = self.updater(state, collected, rollout)
+        return _DispatchedBlock(
+            started, collected, rollout, collect_failed, next_state, result
+        )
+
+    def report(self) -> tuple[Path, ...]:
+        """Refresh shared reports synchronously after joining any background worker."""
+        from marl_battlegrounds.training.analysis import (
+            _analyze_run_cached,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        self._collect_background_report(wait=True)
         self.set_status("reporting")
         started = time.monotonic()
-        result = analyze([self.root], output_dir=self.root)
+        result, self._report_cache = _analyze_run_cached(
+            self.root, output_dir=self.root, cache=self._report_cache
+        )
         self.host["report_seconds"] = time.monotonic() - started
         self.event("reports_written", seconds=self.host["report_seconds"])
         return tuple(Path(path) for path in result["artifacts"].values())
 
     def execute(self) -> TrainResult:
-        """Run exact-budget work and preserve failures for explicit resume."""
+        """Run exact-budget work and preserve failures for explicit resume.
+
+        Mid-run routine reports run on a single background worker thread joined
+        before every save, past-copy export, synchronous report and exit
+        (after recording failure state on error).
+        """
         import jax
         import numpy as np
 
         from marl_battlegrounds.training.analysis import (
+            _refresh_summary_cached,  # pyright: ignore[reportPrivateUsage]
             confirmation_candidates,
-            refresh_summary,
             select_checkpoint,
         )
-        from marl_battlegrounds.training.collection import (
-            collect_training_rollout,
-            training_summary,
-        )
+        from marl_battlegrounds.training.collection import training_summary
         from marl_battlegrounds.training.validation import (
             selection_validation_results,
             validation_root_comparison,
@@ -4765,17 +5050,24 @@ class _Run:
             interval = cast(int, self.config.checkpoint_interval_updates)
             while self.host["env_steps"] < self.config.total_env_steps:
                 self._choose_next_games()
-                started = time.monotonic()
-                collected, rollout = collect_training_rollout(
-                    self.collection,
-                    self.state.carry,
-                    length=self.block_length(),
-                    writer=self.writer,
-                )
-                # The required update-result transfer is the only learner sync.
-                next_state, result = self.updater(self.state, collected, rollout)
-                host_result = jax.device_get(result)
+                block = self._dispatch_block(self.state, self.block_length())
+                started = block.started
+                # Transfer the collection failure flag and update result together.
+                if block.collect_failed is None:
+                    host_collect_failed, host_result = (
+                        False,
+                        jax.device_get(block.result),
+                    )
+                else:
+                    host_collect_failed, host_result = jax.device_get(
+                        (block.collect_failed, block.result)
+                    )
                 seconds = time.monotonic() - started
+                if bool(host_collect_failed):
+                    raise ValueError(
+                        "Training collection has a lifecycle, tracking or "
+                        "opponent error"
+                    )
                 accepted = (
                     host_result.performed
                     if is_ppo_method(self.config.method)
@@ -4791,7 +5083,9 @@ class _Run:
                         "Learner update failed: "
                         f"reason {int(host_result.failure_reason)}"
                     )
-                self.state = next_state
+                self.state = block.next_state
+                # Free the block's device intermediates before saving or the next block.
+                del block
                 summary, metrics = host_result.summary, host_result.metrics
                 updates_before = self.host["completed_updates"]
                 self.host["env_steps"] += int(summary.real_transitions)
@@ -4822,6 +5116,11 @@ class _Run:
                     )
                     self.host[name] = (previous + incoming).tolist()
                 self._count_member_results(summary)
+                snapshot_created = bool(
+                    host_result.snapshot is not None and host_result.snapshot.created
+                )
+                if snapshot_created:
+                    self._member_records = None
                 self._export_past(host_result.snapshot)
                 self.host["training_seconds"] += seconds
                 if self.speed_estimate is not None:
@@ -4836,9 +5135,8 @@ class _Run:
                         else self._pqn_row(host_result, seconds)
                     )
                     self._write_update(row, summary)
-                    # Free the block's device arrays before saving or validating.
-                    del rollout, collected, result, next_state
                     self._collect_checkpoint_garbage()
+                    self._collect_background_report(wait=False)
                     self._after_block(
                         row,
                         summary,
@@ -4948,22 +5246,16 @@ class _Run:
                         }
                     )
                 self._write_update(row, summary)
-                del rollout, collected, result, next_state
                 self._collect_checkpoint_garbage()
+                self._collect_background_report(wait=False)
                 steps = self.host["env_steps"]
-                capture = (
-                    steps in self.validation_steps
-                    or steps in self.config.checkpoint_env_steps
-                    or steps == self.config.total_env_steps
-                )
+                capture, will_save = self._block_save_decision(updates_before, interval)
                 if capture:
                     self.host["pending"] = {
                         "routine": steps in self.validation_steps,
                         "random": steps in self.random_steps,
                     }
-                if capture or _crosses_interval(
-                    updates_before, self.host["completed_updates"], interval
-                ):
+                if will_save:
                     self.save()
                     self.finish_pending()
                 self.set_status(
@@ -5121,7 +5413,9 @@ class _Run:
                     path.relative_to(self.root).as_posix() for path in paths
                 ],
             )
-            refresh_summary([self.root], output_dir=self.root)
+            _, self._report_cache = _refresh_summary_cached(
+                self.root, output_dir=self.root, cache=self._report_cache
+            )
             self.event("attempt_complete", memory=memory)
             return TrainResult(
                 self.root,
@@ -5149,11 +5443,16 @@ class _Run:
                 exit_code=130 if isinstance(error, KeyboardInterrupt) else 1,
                 memory=memory,
             )
+            self._collect_background_report(wait=True, suppress_error=True)
             try:
-                refresh_summary([self.root], output_dir=self.root)
+                _, self._report_cache = _refresh_summary_cached(
+                    self.root, output_dir=self.root, cache=self._report_cache
+                )
             except Exception as report_error:
                 self.event("failure_summary_unavailable", error=str(report_error))
             raise
+        finally:
+            self._shutdown_background_report()
 
     def _count_qmix_block(self, result: Any) -> None:  # noqa: ANN401
         """Add one accepted QMIX block to the exact host totals.
@@ -5507,7 +5806,11 @@ class _Run:
                 mean_point_margin=(points[0] - points[1]) / games if games else None,
             )
 
-        records = opponent_member_records(self.collection, self.state.carry)
+        if self._member_records is None:
+            self._member_records = opponent_member_records(
+                self.collection, self.state.carry
+            )
+        records = self._member_records
         result: list[dict[str, Any]] = []
         for index, member in enumerate(records):
             last = self.host["last_member_completed"][index]
@@ -5593,6 +5896,37 @@ class _Run:
             ),
         )
         self.state = self.state._replace(carry=carry)
+
+    def _block_save_decision(
+        self, updates_before: int, interval: int
+    ) -> tuple[bool, bool]:
+        """Return ``(capture, will_save)`` for the current accepted block.
+
+        Parameters
+        ----------
+        updates_before : int
+            Cumulative ``completed_updates`` before the current block ran.
+        interval : int
+            Resolved ``checkpoint_interval_updates`` for this run.
+
+        Returns
+        -------
+        tuple of (bool, bool)
+            ``(capture, will_save)`` where ``capture`` is True at a validation
+            step, explicit ``checkpoint_env_steps`` boundary, or the final
+            budget step, and ``will_save`` is True whenever ``capture`` is True
+            or ``completed_updates`` crossed a multiple of ``interval``.
+        """
+        steps = self.host["env_steps"]
+        capture = (
+            steps in self.validation_steps
+            or steps in self.config.checkpoint_env_steps
+            or steps == self.config.total_env_steps
+        )
+        will_save = capture or _crosses_interval(
+            updates_before, self.host["completed_updates"], interval
+        )
+        return capture, will_save
 
     def _write_update(self, row: dict[str, Any], summary: Any) -> None:  # noqa: ANN401
         """Save one finite update row, then call the optional researcher logger.
@@ -5684,19 +6018,13 @@ class _Run:
         files.
         """
         steps = self.host["env_steps"]
-        capture = (
-            steps in self.validation_steps
-            or steps in self.config.checkpoint_env_steps
-            or steps == self.config.total_env_steps
-        )
+        capture, will_save = self._block_save_decision(updates_before, interval)
         if capture:
             self.host["pending"] = {
                 "routine": steps in self.validation_steps,
                 "random": steps in self.random_steps,
             }
-        if capture or _crosses_interval(
-            updates_before, self.host["completed_updates"], interval
-        ):
+        if will_save:
             self.save()
             self.finish_pending()
         self.set_status(

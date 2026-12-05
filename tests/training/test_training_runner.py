@@ -21,17 +21,20 @@ a tampered export is rejected as a different identity, the resumed run reports
 the frame, and the saved config round-trips with and without the nested key; a
 config without the key takes the constructor default "left" for a new run, while
 saved_training_config still reads it as "world".
+A real run keeps the caller's garbage-collector freeze: objects frozen
+before it stay frozen (reference counting may still free a few) and it
+adds none; with nothing frozen before, nothing is frozen after.
 All four PPO methods use the same recording recovery checks. Method settings
 round-trip through JSON and keep their recurrent or feedforward batch rules.
 Changing an exported model tag while preserving its actor weights is rejected
 before recording or log recovery changes the saved files.
-QMIX settings replace PPO settings: a QMIX config resolves qmix and a 1600-step
-save interval (PPO keeps 25), saves no ppo block while PPO saves no qmix block,
+QMIX settings replace PPO settings: a QMIX config resolves qmix and a 16000-step
+save interval (PPO keeps 400), saves no ppo block while PPO saves no qmix block,
 round-trips through JSON, and rejects nondefault PPO settings, QMIX settings
 under PPO, a budget below the replay minimum, an exploration clock that would
 overflow int32 and a malformed block. A save
 happens when a block's optimizer steps cross a multiple of the interval.
-PQN-VDN settings replace PPO settings the same way (a pqn block, a 1600-step
+PQN-VDN settings replace PPO settings the same way (a pqn block, a 16000-step
 interval, JSON round trip, and refusal of other methods' blocks, a budget
 without a learning block and a batch its minibatches do not divide); its
 extra save points must lie on its offset boundaries (8,320 transitions is
@@ -57,15 +60,24 @@ Partner-only matchmaking leaves legacy opponents alone. Matchmaking receives
 copies of member records, so editing callback input cannot change saved identity.
 An eleven-member software pool covers eight distinct actors and all three bots,
 path relocation, recovery, continued training and wrong-input rejection before
-any run file changes. It is not the scientific pool or a learning experiment.
+any run file changes. Mid-run routine reports render off the training critical
+path on a background worker thread, produce final report artifacts identical to
+standalone analysis, propagate worker exceptions on the main thread and shut
+down the worker pool cleanly. Compiled pure-JAX blocks enqueue collection and
+learner update without an intervening host sync, cache opponent member records
+between captures, match synchronous execution bit-for-bit and reject a planted
+collection error before accepting that block. It is not the scientific
+pool or a learning experiment.
 """
 
 # Failure injection inspects the private host coordinator, not a public API.
 # pyright: reportPrivateUsage=false
 
+import gc
 import json
 import math
 import shutil
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -145,7 +157,14 @@ def test_public_run_resume_and_final_pending_work(
         recording=recording,
         verbose=False,
     )
+    # Under pytest, conftest.py freezes after collection, so this real run sees a
+    # caller-frozen heap and checks only that branch; the fake-gc tests in
+    # test_training_gc_freeze.py guard the scope's own freeze and unfreeze.
+    frozen_before = gc.get_freeze_count()
     baseline = runner.train(config, output_dir=tmp_path / "baseline")
+    frozen_after = gc.get_freeze_count()  # frees can only lower the count
+    assert (frozen_after > 0) == (frozen_before > 0)
+    assert frozen_after <= frozen_before
     from marl_battlegrounds.training._compilation import execution_identity
 
     details = json.loads((baseline.run_dir / "run_details.json").read_text())
@@ -649,12 +668,12 @@ def test_qmix_settings_replace_ppo_and_resolve_their_own_save_interval() -> None
     from marl_battlegrounds.training.runner import _crosses_interval
 
     ppo_config = TrainConfig()
-    assert ppo_config.qmix is None and ppo_config.checkpoint_interval_updates == 25
+    assert ppo_config.qmix is None and ppo_config.checkpoint_interval_updates == 400
     ppo_saved = config_to_dict(ppo_config)
-    assert "qmix" not in ppo_saved and ppo_saved["checkpoint_interval_updates"] == 25
+    assert "qmix" not in ppo_saved and ppo_saved["checkpoint_interval_updates"] == 400
     qmix_config = TrainConfig(method="qmix")
     assert qmix_config.qmix == DEFAULT_QMIX_CONFIG
-    assert qmix_config.checkpoint_interval_updates == 1600
+    assert qmix_config.checkpoint_interval_updates == 16000
     saved = config_to_dict(qmix_config)
     assert "ppo" not in saved and saved["qmix"]["buffer_size"] == 1000
     assert config_from_dict(json.loads(json.dumps(saved))) == qmix_config
@@ -690,7 +709,7 @@ def test_pqn_settings_replace_ppo_and_follow_offset_capture_points() -> None:
 
     config = TrainConfig(method="pqn_vdn")
     assert config.pqn == DEFAULT_PQN_CONFIG
-    assert config.checkpoint_interval_updates == 1600
+    assert config.checkpoint_interval_updates == 16000
     saved = config_to_dict(config)
     assert "ppo" not in saved and "qmix" not in saved
     assert saved["pqn"]["memory_window"] == 4
@@ -2054,3 +2073,373 @@ def test_exposure_snapshot_save_failure_recovery_keeps_failed_attempt(
     runner.train(resume_from=saved_again)
     assert owners[-1].host["past_copies_start_capture_id"] == 1
     assert owners[-1].host["past_copies"] == {}
+
+
+def test_mid_run_routine_reports_run_off_critical_path_and_match_standalone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import marl_battlegrounds.training as training
+    import marl_battlegrounds.training.analysis as analysis_module
+    from marl_battlegrounds.baselines.ppo import PPOConfig
+    from marl_battlegrounds.training import checkpoints, runner
+
+    called_threads: list[tuple[int, str]] = []
+    original_cached = analysis_module._analyze_run_cached
+    owners: list[runner._Run] = []
+    original_execute = runner._Run.execute
+
+    def tracked_execute(self: runner._Run) -> training.TrainResult:
+        owners.append(self)
+        self.validation_steps = {8, 16}
+        return original_execute(self)
+
+    def tracked_cached(
+        run_dir: Path,
+        *,
+        output_dir: Path,
+        cache: Any = None,  # noqa: ANN401
+    ) -> tuple[dict[str, Any], Any]:
+        called_threads.append((len(called_threads), threading.current_thread().name))
+        return original_cached(run_dir, output_dir=output_dir, cache=cache)
+
+    def fake_validate(self: runner._Run, actor: Path, purpose: str) -> dict[str, Any]:
+        del actor, purpose
+        return {"task_id": f"task-{self.host['env_steps']}", "score": 0.5, "games": 0}
+
+    monkeypatch.setattr(runner._Run, "execute", tracked_execute)
+    monkeypatch.setattr(runner._Run, "validate", fake_validate)
+    monkeypatch.setattr(analysis_module, "_analyze_run_cached", tracked_cached)
+
+    config = TrainConfig(
+        keep_past=0,
+        num_envs=4,
+        total_env_steps=16,
+        seed=808,
+        ppo=PPOConfig(rollout_length=2, epochs=1),
+        checkpoint_interval_updates=2,
+        validation_fractions=(0.5, 1.0),
+        routine_seed_pairs=1,
+        confirmation_seed_pairs=1,
+        metrics="none",
+        verbose=False,
+    )
+    run_dir = tmp_path / "run"
+    result = runner.train(config, output_dir=run_dir)
+    assert owners and owners[-1]._report_executor is None
+    assert owners[-1]._report_future is None
+    assert len(called_threads) >= 3
+    # First call is the mid-run step-8 routine report, off the main thread.
+    assert called_threads[0][1].startswith("marl-bgs-report")
+    # Final routine report and finalization report run synchronously on MainThread.
+    assert called_threads[-1][1] == threading.main_thread().name
+    assert called_threads[-2][1] == threading.main_thread().name
+
+    reference_dir = tmp_path / "reference"
+    analysis_module.analyze([result.run_dir], output_dir=reference_dir)
+    for name in (
+        "learning_curve.csv",
+        "validation_cells.csv",
+        "exposure_history.csv",
+        "learning_curves.png",
+        "run_summary.md",
+    ):
+        assert (result.run_dir / name).read_bytes() == (
+            reference_dir / name
+        ).read_bytes(), f"Mismatch in {name}"
+
+    # A planted error in the background worker must surface on the main thread
+    # before step 16 saves; MainThread calls keep working so only the worker fails.
+    def failing_cached(
+        run_dir: Path,
+        *,
+        output_dir: Path,
+        cache: Any = None,  # noqa: ANN401
+    ) -> tuple[dict[str, Any], Any]:
+        if threading.current_thread() is not threading.main_thread():
+            raise RuntimeError("planted background report failure")
+        return original_cached(run_dir, output_dir=output_dir, cache=cache)
+
+    failing_dir = tmp_path / "failing"
+    monkeypatch.setattr(analysis_module, "_analyze_run_cached", failing_cached)
+    with pytest.raises(RuntimeError, match="planted background report failure"):
+        runner.train(config, output_dir=failing_dir)
+    assert owners[-1]._report_executor is None
+    assert owners[-1]._report_future is None
+    latest = json.loads((failing_dir / "latest_checkpoint.json").read_text())
+    latest_details = checkpoints.read_checkpoint_description(
+        failing_dir / latest["relative_path"]
+    )
+    assert latest_details["counters"]["env_steps"] == 8
+
+    events = [
+        json.loads(line)
+        for line in (result.run_dir / "run_events.jsonl").read_text().splitlines()
+        if json.loads(line).get("event") == "reports_written"
+    ]
+    assert any(
+        event.get("background") is True and "worker_seconds" in event
+        for event in events
+    )
+
+
+def _strip_run_volatile(value: Any, run_dir: Path) -> Any:  # noqa: ANN401
+    from typing import cast
+
+    prefix = str(run_dir)
+    if isinstance(value, str):
+        return value.replace(prefix, "<RUN>")
+    if isinstance(value, list):
+        items = cast(list[Any], value)
+        return [_strip_run_volatile(item, run_dir) for item in items]
+    if isinstance(value, dict):
+        mapping = cast(dict[str, Any], value)
+        skip = {
+            "attempt_id",
+            "run_id",
+            "seconds",
+            "timestamp",
+            "started_at",
+            "completed_at",
+            "created_at",
+            "updated_at",
+            "recording_token",
+            "event_id",
+            "checkpoint_id",
+            "task_id",
+            "pass_paths",
+            "artifact_id",
+            "path",
+        }
+        return {
+            key: _strip_run_volatile(item, run_dir)
+            for key, item in mapping.items()
+            if key not in skip and not key.endswith("_seconds")
+        }
+    return value
+
+
+@pytest.mark.parametrize("case", ("plain", "matchmaking", "reward_parts", "keep_past"))
+def test_async_collection_matches_sync_and_rejects_planted_failure(
+    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import jax.numpy as jnp
+
+    import marl_battlegrounds.training.collection as collection_module
+    from marl_battlegrounds.baselines.ppo import PPOConfig
+    from marl_battlegrounds.training import checkpoints, runner
+
+    extra: dict[str, Any] = {}
+    num_envs = 4
+    rollout_length = 2
+    total_env_steps = 24
+    if case == "matchmaking":
+        extra["opponents"] = {"self": 0.5, "tdm-alpha": 0.5}
+    elif case == "reward_parts":
+        extra["reward"] = (
+            "marl_battlegrounds.training.reward_recipes:combat_support_reward"
+        )
+    elif case == "keep_past":
+        # 6 blocks of 104 ticks (624 ticks total) on 2 tiny 1v1 games: block 1
+        # captures snapshot 0 (clearing cached member records), tick 300 starts
+        # games against snapshot 0, and tick 600 completes them in block 6.
+        num_envs = 2
+        rollout_length = 104
+        total_env_steps = 1248
+        extra["keep_past"] = 2
+        extra["history_capture_env_steps"] = (208,)
+        extra["opponents"] = {"past": 1.0}
+        extra["curriculum"] = [{"share": 1.0, "maps": [0], "team_size": 1}]
+
+    config = TrainConfig(
+        keep_past=extra.pop("keep_past", 0),
+        num_envs=num_envs,
+        total_env_steps=total_env_steps,
+        seed=909,
+        ppo=PPOConfig(
+            rollout_length=rollout_length,
+            epochs=1,
+            minibatches=1 if case == "keep_past" else 2,
+            groups=1 if case == "keep_past" else 2,
+        ),
+        checkpoint_interval_updates=10,
+        validation_opponents=("tdm-alpha",),
+        validation_fractions=(1.0,),
+        routine_seed_pairs=1,
+        confirmation_seed_pairs=1,
+        metrics="none",
+        verbose=False,
+        **extra,
+    )
+
+    def make_matchmaking(steps_log: list[int]) -> Any:  # noqa: ANN401
+        if case != "matchmaking":
+            return None
+
+        def rule(stats: dict[str, Any], env_steps: int) -> dict[str, Any]:
+            del stats
+            steps_log.append(env_steps)
+            weight = 0.75 if (env_steps // 8) % 2 == 0 else 0.25
+            return {"opponents": {"self": weight, "tdm-alpha": 1.0 - weight}}
+
+        return rule
+
+    member_stat_record_calls = 0
+    write_record_calls = 0
+    in_member_stats = 0
+    in_write = 0
+    original_write = runner._Run._write_update
+    original_member_stats = runner._Run._member_statistics
+    original_records = collection_module.opponent_member_records
+
+    def tracked_write(
+        self: runner._Run,
+        row: dict[str, Any],
+        summary: Any,  # noqa: ANN401
+    ) -> None:
+        nonlocal in_write
+        in_write += 1
+        try:
+            original_write(self, row, summary)
+        finally:
+            in_write -= 1
+
+    def tracked_member_stats(
+        self: runner._Run, *, completed_only: bool = False
+    ) -> list[dict[str, Any]]:
+        nonlocal in_member_stats
+        in_member_stats += 1
+        try:
+            return original_member_stats(self, completed_only=completed_only)
+        finally:
+            in_member_stats -= 1
+
+    def tracked_records(
+        collection: Any,  # noqa: ANN401
+        carry: Any,  # noqa: ANN401
+    ) -> list[dict[str, Any]]:
+        nonlocal member_stat_record_calls, write_record_calls
+        if in_member_stats:
+            member_stat_record_calls += 1
+        if in_write:
+            write_record_calls += 1
+        return original_records(collection, carry)
+
+    async_steps: list[int] = []
+    with monkeypatch.context() as tracked:
+        tracked.setattr(runner._Run, "_write_update", tracked_write)
+        tracked.setattr(runner._Run, "_member_statistics", tracked_member_stats)
+        tracked.setattr(collection_module, "opponent_member_records", tracked_records)
+        async_result = runner.train(
+            config,
+            output_dir=tmp_path / "async",
+            matchmaking=make_matchmaking(async_steps),
+        )
+
+    if case == "plain":
+        # Lazy cache fills once in _member_statistics; _write_update reuses it.
+        assert member_stat_record_calls == 1
+        assert write_record_calls == 0
+
+    def sync_mode(self: runner._Run) -> bool:
+        del self
+        return False
+
+    def uncached_member_stats(
+        self: runner._Run, *, completed_only: bool = False
+    ) -> list[dict[str, Any]]:
+        self._member_records = None
+        return original_member_stats(self, completed_only=completed_only)
+
+    sync_steps: list[int] = []
+    with monkeypatch.context() as sync_only:
+        sync_only.setattr(runner._Run, "_can_async_collect", sync_mode)
+        if case == "keep_past":
+            sync_only.setattr(runner._Run, "_member_statistics", uncached_member_stats)
+        sync_result = runner.train(
+            config,
+            output_dir=tmp_path / "sync",
+            matchmaking=make_matchmaking(sync_steps),
+        )
+
+    if case == "matchmaking":
+        assert async_steps == sync_steps == [0, 8, 16]
+
+    assert (
+        checkpoints.artifact_identity(async_result.final_actor)["actor_digest"]
+        == checkpoints.artifact_identity(sync_result.final_actor)["actor_digest"]
+    )
+    async_rows = [
+        _strip_run_volatile(json.loads(line), async_result.run_dir)
+        for line in (async_result.run_dir / "training_updates.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    sync_rows = [
+        _strip_run_volatile(json.loads(line), sync_result.run_dir)
+        for line in (sync_result.run_dir / "training_updates.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    expected_blocks = total_env_steps // (num_envs * rollout_length)
+    assert len(async_rows) == len(sync_rows) == expected_blocks
+    assert async_rows == sync_rows
+
+    if case == "keep_past":
+        past_completed = [
+            member["cumulative"]["completed_games"]
+            for row in async_rows
+            for member in row["opponent_results"]
+            if member.get("kind") == "past"
+        ]
+        assert past_completed and max(past_completed) > 0
+
+    assert _strip_run_volatile(
+        json.loads((async_result.run_dir / "exposure.json").read_text()),
+        async_result.run_dir,
+    ) == _strip_run_volatile(
+        json.loads((sync_result.run_dir / "exposure.json").read_text()),
+        sync_result.run_dir,
+    )
+    assert _strip_run_volatile(
+        json.loads((async_result.run_dir / "validation_results.json").read_text()),
+        async_result.run_dir,
+    ) == _strip_run_volatile(
+        json.loads((sync_result.run_dir / "validation_results.json").read_text()),
+        sync_result.run_dir,
+    )
+
+    if case != "plain":
+        return
+
+    # A planted collection error on the second block must stop before accept.
+    original_async = collection_module._dispatch_compiled_rollout
+    dispatch_count = 0
+
+    def failing_second_rollout(
+        collection: Any,  # noqa: ANN401
+        carry: Any,  # noqa: ANN401
+        *,
+        length: int = 128,
+    ) -> tuple[Any, Any, Any]:
+        nonlocal dispatch_count
+        dispatch_count += 1
+        next_carry, rollout, failed = original_async(collection, carry, length=length)
+        if dispatch_count == 2:
+            return next_carry, rollout, jnp.bool_(True)
+        return next_carry, rollout, failed
+
+    with monkeypatch.context() as planted:
+        planted.setattr(
+            collection_module, "_dispatch_compiled_rollout", failing_second_rollout
+        )
+        failed_dir = tmp_path / "planted-fail"
+        with pytest.raises(
+            ValueError,
+            match="Training collection has a lifecycle, tracking or opponent error",
+        ):
+            runner.train(config, output_dir=failed_dir)
+    rows = (failed_dir / "training_updates.jsonl").read_text().splitlines()
+    assert len(rows) == 1
+    status = json.loads((failed_dir / "status.json").read_text())
+    assert status["status"] == "failed"
+    assert status["completed_updates"] == 1

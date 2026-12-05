@@ -2,7 +2,10 @@
 
 These host writer tests use one real environment transition as a shape/meaning
 fixture. Synthetic action epochs then isolate trace bounds, gaps, rejected joins,
-source claims and failure-before-publication without running long games.
+source claims and failure-before-publication without running long games. A
+running game's unchanged config is hashed once across write calls, keyed by its
+tree, dtypes, shapes and bytes, so configs that differ only in a dtype, or only in
+a value, keep their own identities.
 """
 
 import csv
@@ -700,3 +703,43 @@ def test_scalar_trace_rejects_extra_rows_in_any_field(
         with pytest.raises(ValueError, match="exactly one batch row"):
             writer.write(first_info, policy_trace=trace)
         assert not list(writer.run_dir.glob("*.csv"))
+
+
+def test_a_running_games_config_is_hashed_once_and_keyed_by_dtype(
+    tmp_path: Path, first_info: EpisodeInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from marl_battlegrounds.evaluation import run_writer
+
+    calls: list[EnvConfig] = []
+    original = run_writer.configuration_identity
+
+    def counted(config: EnvConfig) -> tuple[str, dict[str, object]]:
+        calls.append(config)
+        return original(config)
+
+    def batch(leaf: object) -> np.ndarray[Any, Any]:
+        return np.asarray(leaf)[None]
+
+    def rows(depth: jax.Array) -> EpisodeInfo:
+        config = first_info.config._replace(team_deathmatch_red_zone_depth=depth)
+        return first_info._replace(config=jax.tree.map(batch, config))
+
+    def bytes_without_dtypes(
+        evidence: tuple[EnvConfig, str, dict[str, object]],
+    ) -> tuple[object, list[tuple[tuple[int, ...], bytes]]]:
+        leaves = [np.asarray(leaf) for leaf in jax.tree.leaves(evidence[0])]
+        structure = cast(object, jax.tree.structure(evidence[0]))
+        return structure, [(a.shape, a.tobytes()) for a in leaves]
+
+    monkeypatch.setattr(run_writer, "configuration_identity", counted)
+    with RunWriter(tmp_path) as writer:
+        evidence = writer._config_evidence  # pyright: ignore[reportPrivateUsage]
+        chunks = [evidence(rows(jnp.float32(0.0)), 0, {}) for _ in range(3)]
+        assert len(calls) == 1
+        retyped = evidence(rows(jnp.int32(0)), 0, {})
+        deeper = evidence(rows(jnp.float32(1.0)), 0, {})
+    assert len(calls) == 3
+    assert deeper[1:] == original(deeper[0]) and deeper[1] != chunks[0][1]
+    assert chunks[0][1:] == chunks[2][1:] == original(chunks[2][0])
+    assert retyped[1:] == original(retyped[0]) and retyped[1] != chunks[0][1]
+    assert bytes_without_dtypes(retyped) == bytes_without_dtypes(chunks[0])

@@ -11,7 +11,9 @@ system roster repeats a class, which one actor per slot accepts. TarMAC's
 defaults are recurrent MAPPO's with its own method name, saved without a
 messages key; "mean" is saved and read back, TarMAC refuses grouped actors and
 every other method refuses a messages choice. Numerical module aliases are
-checked separately, since those modules require training.
+checked separately, since those modules require training. The default
+recovery-save interval later rose from 25 to 400 PPO updates and from 1600 to
+16000 optimizer steps for QMIX and PQN-VDN; the fixture keeps the old values.
 TrainConfig.task defaults to "tdm" and is left out of the saved config when it
 is "tdm", so saved bytes stay unchanged; a saved config without it reads back
 as "tdm"; a name that make() does not accept is refused with the accepted
@@ -105,8 +107,13 @@ def test_all_configuration_defaults_match_before_extraction(method: str) -> None
     fixture = Path(__file__).parents[1] / "fixtures" / "training_config_defaults.json"
     expected = json.loads(fixture.read_text())[method]
     actual = config_to_dict(config_from_dict({"method": method}))
-    # Preserve the original fixture; this later opt-in leaves old fields intact.
-    expected = {**expected, "retain_all_actors": False}
+    # Preserve the original fixture; a later opt-in and the later save interval
+    # leave every other field intact.
+    expected = {
+        **expected,
+        "retain_all_actors": False,
+        "checkpoint_interval_updates": 16000 if method in ("qmix", "pqn_vdn") else 400,
+    }
     assert actual == expected
     assert config_to_dict(config_from_dict(actual)) == expected
 

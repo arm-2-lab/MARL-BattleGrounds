@@ -387,16 +387,22 @@ class TrainConfig:
         optimizer steps for QMIX and PQN-VDN. A save happens whenever
         completed_updates crosses a multiple of it (a QMIX block adds epochs
         steps, so 24 to 28 crosses 25; a PQN-VDN block adds epochs *
-        num_minibatches steps, and initial chunks add none). None means 25
-        for PPO and 1600 for QMIX and PQN-VDN (at the defaults: 102,400
-        transitions at 32 games for QMIX, 25 learning blocks for PQN-VDN);
-        QMIX checkpoints carry the replay (about 1 GB at 32 games);
-        the resolved number is what is saved. Initialization, capture points
-        and the final boundary always save. The number is resolved when the
+        num_minibatches steps, and initial chunks add none). None means 400
+        for PPO and 16000 for QMIX and PQN-VDN (at the defaults: 1,024,000
+        transitions at 32 games for QMIX, 250 learning blocks for PQN-VDN).
+        A crash or a stop loses the work done since the last save, and each
+        save costs host time (QMIX checkpoints carry the replay, about 1 GB
+        at 32 games), so a smaller number loses less work but makes a run
+        take longer. With ``retain_all_actors`` every save also exports an
+        actor, so this number also sets how often a run exports one; the
+        tournament rules ask for an export at least every 5 million training
+        steps. The resolved number is what is saved, so a resume keeps its
+        run's interval. Initialization, capture points and the final boundary
+        always save. The number is resolved when the
         config is built, so ``dataclasses.replace(ppo_config, method="qmix")``
-        or ``method="pqn_vdn"`` keeps PPO's 25; pass
+        or ``method="pqn_vdn"`` keeps PPO's 400; pass
         ``checkpoint_interval_updates=None`` in that replace call to get the
-        1600 default.
+        16000 default.
     checkpoint_env_steps : tuple[int, ...], default=()
         Additional exact actor capture points, each exactly at a collection
         boundary in transitions (the same boundaries as validation_fractions:
@@ -481,7 +487,7 @@ class TrainConfig:
         Resolves qmix=None to DEFAULT_QMIX_CONFIG for QMIX runs, pqn=None to
         DEFAULT_PQN_CONFIG for PQN-VDN runs, the untouched default ppo to
         PPOConfig(parameter_sharing="class") for HAPPO runs and
-        checkpoint_interval_updates=None to 25 (PPO) or 1600 (QMIX and
+        checkpoint_interval_updates=None to 400 (PPO) or 16000 (QMIX and
         PQN-VDN). red_zone_depth is checked by
         the shared host copy of Core's scalar rules
         (``_validate_red_zone_depth``); map widths are checked later,
@@ -531,7 +537,7 @@ class TrainConfig:
             object.__setattr__(
                 self,
                 "checkpoint_interval_updates",
-                25 if is_ppo_method(method) else 1600,
+                400 if is_ppo_method(method) else 16000,
             )
         if type(self.seed) is not int:
             raise TypeError("seed must be a Python integer, not bool")

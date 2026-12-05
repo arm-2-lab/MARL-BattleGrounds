@@ -6,7 +6,10 @@
 # only; it cannot qualify publication. Requires a working NVIDIA driver,
 # nvidia-smi and the prepared CUDA uv environment. A single GPU UUID in
 # CUDA_VISIBLE_DEVICES also limits the status query to that card. The script disables JAX memory
-# preallocation, verifies synchronized GPU matrix work, then runs 32-lane tests.
+# preallocation, verifies synchronized GPU matrix work, prints whether the solver
+# kernel runs on these cards with their compute capabilities and CUDA compiler
+# versions (off means the plain solver runs), then runs 32-lane tests
+# and compares the solver kernel with the plain solver bit for bit.
 # It rechecks the committed source identity and cleanliness before qualification.
 # This is a correctness check, not a throughput benchmark. It never commits.
 set -euo pipefail
@@ -128,13 +131,19 @@ else
   nvidia-smi
 fi
 uv run --no-sync python - <<'PY'
-"""Verify CUDA is the only active backend and complete one checked GPU workload."""
+"""Verify CUDA is the only active backend, say whether the solver kernel runs and
+complete one checked GPU workload."""
 
 from __future__ import annotations
 
+from importlib import metadata
+
 import jax
 import jax.numpy as jnp
+from jax._src import lib as jax_lib
 from jax.extend import backend as backend_api
+
+from marl_battlegrounds.core import _solver_kernel as kernels
 
 default_backend_name = jax.default_backend()
 registered_backends = backend_api.backends()
@@ -164,6 +173,25 @@ if any(device.platform != "gpu" for device in cuda_devices):
     raise RuntimeError("Every concrete CUDA device must report JAX platform 'gpu'")
 if "cuda" not in str(cuda_backend.platform_version).lower():
     raise RuntimeError("The selected GPU backend does not identify itself as CUDA")
+
+compilers = {}
+for name in ("nvidia-cuda-nvcc", "nvidia-nvjitlink"):
+    try:
+        compilers[name] = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        compilers[name] = "missing"
+print("compute capabilities", sorted({d.compute_capability for d in cuda_devices}))
+print("CUDA compilers", compilers)
+# lib.cuda_path is the compilers' folder XLA and Mosaic use.
+print("CUDA compiler folder", jax_lib.cuda_path)
+if kernels.kernel_cards():
+    print("solver kernel on")
+else:
+    print(
+        "solver kernel off, so the plain solver runs (correct, but slower); it needs "
+        f"every card at compute capability {kernels.MIN_COMPUTE_CAPABILITY}.0 or newer "
+        "and Mosaic GPU's bindings from a JAX CUDA plugin"
+    )
 
 
 @jax.jit
@@ -208,6 +236,15 @@ uv run --no-sync pytest \
   tests/environment/test_gpu_workflows.py::test_selected_replay_evaluation_needs_no_metrics_or_files \
   -q \
   --maxfail=1
+
+# The solver kernel against the plain solver, at 33 to 1024 games. The processor
+# backend is on, so a call placed there must lower without the kernel. The second
+# pass uses evaluation's deterministic setting, under which the plain solver's
+# program must still give the kernel's bits.
+for deterministic in "" "--xla_gpu_deterministic_ops=true"; do
+  JAX_PLATFORMS=cuda,cpu XLA_FLAGS="${XLA_FLAGS:-} ${deterministic}" \
+    uv run --no-sync pytest tests/core/test_gpu_solver_kernel.py -q --maxfail=1
+done
 
 if [[ "${mode}" == qualification ]]; then
   if ! repository_is_clean; then

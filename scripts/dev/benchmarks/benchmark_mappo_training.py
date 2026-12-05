@@ -71,6 +71,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.baselines.ppo import (
     PPOBatch,
     PPOConfig,
@@ -84,7 +85,6 @@ from marl_battlegrounds.evaluation.recording_identity import (
 )
 from marl_battlegrounds.training._compilation import (
     execution_identity,
-    training_compiler_options,
 )
 from marl_battlegrounds.training._run_io import (
     ProgressReporter,
@@ -140,7 +140,7 @@ def _compile(
     Neither helper changes JAX's global settings or the supplied numerical inputs.
     """
     return _compile_measured(
-        function, value, compiler_options=training_compiler_options()
+        function, value, compiler_options=outer_jit_compiler_options()
     )
 
 
@@ -620,7 +620,7 @@ def _compiler_comparison(
     if traces != [1, 1]:
         raise AssertionError(f"Fixed-input compiler comparison retraced: {traces}")
     return {
-        "policy_options": training_compiler_options(),
+        "policy_options": outer_jit_compiler_options(),
         "comparison_options": None,
         "execution_order": orders,
         "warm_seconds": samples,

@@ -1052,10 +1052,12 @@ class _Composition:
     A host composition transfers only each host child's permitted inputs; JAX
     children keep a compiled batched path. In a pool, a JAX member that acts
     game by game (a Policy adapter or a built-in actor declared
-    lane-independent) runs only on its own games: _compact_jax_apply gathers
-    their rows, applies the member and writes the rows back into the member's
-    unchanged memory layout. Other members get the full batch with their
-    games marked valid. Member memory is never repacked between calls.
+    lane-independent) runs only on its own games: _partition_pool_games
+    partitions the batch once and _compact_jax_pool_member gathers each active
+    member's rows, applies it and scatters its actions, policy IDs and memory
+    rows directly into the shared outputs and unchanged memory layout. Other
+    members get the full batch with their games marked valid. Member memory is
+    never repacked between calls.
     """
 
     members: tuple[_SystemExecution, ...]
@@ -1200,14 +1202,17 @@ class _Composition:
         """Reuse child execution and combine only each child's owned actions.
 
         Each member takes one of three routes. A host member goes through
-        _host_apply. A JAX member of a pool goes through _compact_jax_apply
-        when three static facts hold: _row_safe accepts it, learner outputs
-        are dropped (keep_learning_outputs False) and the caller gives this
-        pool whole teams (owns_whole_team True). That route runs the member
-        on its own games only. Every other JAX member gets the full batch
-        through _composed_jax_apply, which skips unowned Policy columns.
-        Each member keeps its own keys, memory layout and output shapes, and
-        only its owned slots in valid games are merged into the team result.
+        _host_apply. A JAX member of a pool goes through _partition_pool_games
+        and _compact_jax_pool_member when three static facts hold: _row_safe
+        accepts it, learner outputs are dropped (keep_learning_outputs False)
+        and the caller gives this pool whole teams (owns_whole_team True). That
+        route partitions valid games once by member choice, skips idle members
+        without folding keys or merging buffers, runs each active member on its
+        own games only, and scatters results directly into the shared action
+        and policy-ID accumulators. Every other JAX member gets the full batch
+        through _composed_jax_apply, which skips unowned Policy columns. Each
+        member keeps its own keys, memory layout and output shapes, and only
+        its owned slots in valid games are merged into the team result.
 
         owns_whole_team is a static speed hint, never a correctness rule: True
         says each game's incoming controlled slots are the whole active team,
@@ -1224,9 +1229,78 @@ class _Composition:
         ids = jnp.full(inputs.active_mask.shape, -1, jnp.int32)
         memories: list[PolicyTree] = []
         learning: list[PolicyTree] = []
-        for index, (execution, owned) in enumerate(
-            zip(self.members, self.masks(variables, inputs, memory.choice), strict=True)
+        whole_teams = self.pooled and owns_whole_team
+        size = inputs.valid.shape[0]
+        row_safe_flags = (
+            tuple(
+                _row_safe(execution, member_memory, size)
+                for execution, member_memory in zip(
+                    self.members, memory.members, strict=True
+                )
+            )
+            if whole_teams and not keep_learning_outputs
+            else (False,) * len(self.members)
+        )
+        use_partition = any(row_safe_flags)
+        owned_team: Array | None = None
+        padded_games: Array | None = None
+        starts: Array | None = None
+        counts: Array | None = None
+        member_masks: tuple[Array, ...] | None = None
+        if use_partition:
+            owned_team = _controlled(inputs)
+            padded_games, starts, counts = _partition_pool_games(
+                inputs.valid, owned_team, memory.choice, len(self.members)
+            )
+        else:
+            member_masks = self.masks(variables, inputs, memory.choice)
+        concrete_valid = not isinstance(inputs.valid, Tracer)
+        for index, (execution, is_row_safe) in enumerate(
+            zip(self.members, row_safe_flags, strict=True)
         ):
+            if is_row_safe:
+                assert (
+                    owned_team is not None
+                    and padded_games is not None
+                    and starts is not None
+                    and counts is not None
+                )
+                if concrete_valid:
+                    owned = owned_team & (memory.choice == index)[:, None]
+                    _validate_adapter_roster(
+                        execution,
+                        inputs.active_mask,
+                        controlled=owned,
+                        valid=inputs.valid & jnp.any(owned, axis=1),
+                    )
+                actions, ids, next_memory = cast(
+                    tuple[ActorAction, Array, PolicyTree],
+                    _compact_jax_pool_member(
+                        execution,
+                        variables.members[index],
+                        variables.templates[index],
+                        memory.members[index],
+                        inputs,
+                        owned_team,
+                        keys,
+                        actor_keys,
+                        padded_games,
+                        starts[index],
+                        counts[index],
+                        actions,
+                        ids,
+                        index,
+                        self.offsets[index],
+                        self.fallback_ids[index],
+                    ),
+                )
+                memories.append(next_memory)
+                continue
+            owned = (
+                owned_team & (memory.choice == index)[:, None]
+                if owned_team is not None
+                else cast(tuple[Array, ...], member_masks)[index]
+            )
             child = inputs._replace(
                 controlled_mask=owned, valid=inputs.valid & jnp.any(owned, axis=1)
             )
@@ -1234,25 +1308,7 @@ class _Composition:
                 execution, child.active_mask, controlled=owned, valid=child.valid
             )
             child_keys = _member_keys(keys, index)
-            whole_teams = self.pooled and owns_whole_team
-            if (
-                whole_teams
-                and not keep_learning_outputs
-                and _row_safe(execution, memory.members[index], inputs.valid.shape[0])
-            ):
-                output = cast(
-                    SystemOutput,
-                    _compact_jax_apply(
-                        execution,
-                        variables.members[index],
-                        variables.templates[index],
-                        memory.members[index],
-                        child,
-                        child_keys,
-                        actor_keys,
-                    ),
-                )
-            elif execution.execution == "host":
+            if execution.execution == "host":
                 output = _host_apply(
                     execution,
                     variables.members[index],
@@ -1332,16 +1388,29 @@ def _declare_lane_independent[Apply: SystemApply](  # pyright: ignore[reportUnus
     Notes
     -----
     Host-only and idempotent. Only built-in learner actor factories use it.
-    The marker stores the hook itself, and _row_safe accepts it only on that
-    same object. A wrapper made with functools.wraps or jax.jit copies the
-    attribute but is a different object, so it keeps the full batch. Pools
-    may then run a marked member on its own games alone (see
-    _compact_jax_apply); its learner outputs are never kept on that route.
-    An unmarked generic System keeps the full batch, because the System
-    contract lets a method look across games.
+    The marker stores the hook itself, and _is_lane_independent accepts it
+    only on that same object. A wrapper made with functools.wraps or jax.jit
+    copies the attribute but is a different object, so it keeps the full
+    batch; a wrapper that keeps the contract must declare itself. Two places
+    read the marker through _is_lane_independent: pools may run a marked
+    member on its own games alone (_row_safe, _compact_jax_pool_member), its
+    learner outputs never kept on that route; and a training opponent bank
+    may apply a marked actor to every past copy's games at once
+    (training/opponents.py). An unmarked generic System keeps the full batch,
+    because the System contract lets a method look across games.
     """
     setattr(apply, _LANE_INDEPENDENT, apply)
     return apply
+
+
+def _is_lane_independent(apply: object) -> bool:
+    """Say whether this very apply hook was declared lane-independent.
+
+    True only when _declare_lane_independent marked this same object; a copy
+    of the attribute on a wrapper does not count. Host-only; reads one
+    attribute.
+    """
+    return getattr(apply, _LANE_INDEPENDENT, None) is apply
 
 
 def _row_safe(execution: _SystemExecution, memory: PolicyTree, size: int) -> bool:
@@ -1369,10 +1438,7 @@ def _row_safe(execution: _SystemExecution, memory: PolicyTree, size: int) -> boo
         return False
     if execution.policies:
         return True
-    if (
-        execution.reset is not None
-        or getattr(execution.apply, _LANE_INDEPENDENT, None) is not execution.apply
-    ):
+    if execution.reset is not None or not _is_lane_independent(execution.apply):
         return False
     return all(
         tuple(getattr(leaf, "shape", ()))[:1] == (size,)
@@ -1453,74 +1519,145 @@ def _pool_chunk_capacity(size: int) -> int:
     return max(1, -(-size // 16))
 
 
-@partial(jax.jit, static_argnums=0)
-def _compact_jax_apply(
+def _partition_pool_games(
+    valid: Array, owned_team: Array, choice: Array, num_members: int
+) -> tuple[Array, Array, Array]:
+    """Partition valid pool games by member index once in ascending game order.
+
+    Parameters
+    ----------
+    valid : Array
+        Boolean ``(B,)`` incoming valid-game flags for the pool.
+    owned_team : Array
+        Boolean ``(B, 5)`` active controlled team slots for the pool.
+    choice : Array
+        Int32 ``(B,)`` pool member index assigned to each game.
+    num_members : int
+        Static number of members ``M`` in the pool.
+
+    Returns
+    -------
+    tuple[Array, Array, Array]
+        ``(padded_games, starts, counts)`` where ``padded_games`` is int32
+        ``(B + capacity,)`` holding games stably sorted by ``choice`` (padded
+        with sentinel ``B``), ``starts`` is int32 ``(M,)`` starting offsets in
+        ``padded_games``, and ``counts`` is int32 ``(M,)`` valid game counts
+        per member.
+
+    Notes
+    -----
+    Replaces per-member ``jnp.nonzero`` and ``jnp.sum`` scans with one stable
+    sort and one ``bincount`` over the whole pool, preserving the exact ascending
+    game order of each member's rows. Pure JAX; inputs are unchanged.
+    """
+    size = valid.shape[0]
+    capacity = _pool_chunk_capacity(size)
+    team_valid = valid & jnp.any(owned_team, axis=1)
+    valid_member = team_valid & (choice >= 0) & (choice < num_members)
+    active_choice = jnp.where(valid_member, choice, num_members)
+    sorted_games = jnp.argsort(active_choice, stable=True).astype(jnp.int32)
+    padded_games = jnp.concatenate(
+        [sorted_games, jnp.full((capacity,), size, jnp.int32)]
+    )
+    counts = jnp.bincount(active_choice, length=num_members + 1)[:num_members].astype(
+        jnp.int32
+    )
+    starts = (jnp.cumsum(counts) - counts).astype(jnp.int32)
+    return padded_games, starts, counts
+
+
+@partial(jax.jit, static_argnums=(0, 13, 14, 15))
+def _compact_jax_pool_member(
     execution: _SystemExecution,
     variables: PolicyTree,
     template: PolicyTree,
     memory: PolicyTree,
     inputs: SystemInput,
+    owned_team: Array,
     keys: Array,
     actor_keys: Array,
-) -> SystemOutput:
-    """Run a row-safe pool member only on its own games, in fixed-size groups.
+    padded_games: Array,
+    start: Array,
+    count: Array,
+    actions: ActorAction,
+    ids: Array,
+    member_index: int,
+    offset: int,
+    fallback_id: int,
+) -> tuple[ActorAction, Array, PolicyTree]:
+    """Run one row-safe pool member on its games directly into shared outputs.
 
     Parameters
     ----------
     execution : _SystemExecution
-        Static call structure; _row_safe must be True for it.
+        Static call structure; ``_row_safe`` must be True.
     variables, template, memory : PolicyTree
-        The member's parameters, adapter template and full (B, ...) memory.
+        Member parameters, adapter template and full ``(B, ...)`` memory.
     inputs : SystemInput
-        Full-batch inputs whose valid marks the member's own games and whose
-        controlled_mask marks its owned slots.
+        Full-batch pool inputs.
+    owned_team : Array
+        Boolean ``(B, 5)`` pool-owned active slots.
     keys : Array
-        The member's (B,) game keys, already folded for its member index.
+        ``(B,)`` pool-level game keys before per-member domain folding.
     actor_keys : Array
-        (B, 5) typed or (B, 5, 2) legacy physical-slot keys shared by members.
+        ``(B, 5)`` physical-slot keys shared by members.
+    padded_games : Array
+        Int32 ``(B + capacity,)`` stably sorted game indices from
+        ``_partition_pool_games``, padded with sentinel ``B``.
+    start, count : Array
+        Int32 scalars giving this member's slice start and game count in
+        ``padded_games``.
+    actions : ActorAction
+        Shared full-batch ``(B, 5)`` int32 action accumulator updated in place
+        at this member's game indices.
+    ids : Array
+        Shared full-batch ``(B, 5)`` int32 policy-ID accumulator updated at
+        this member's game indices.
+    member_index, offset, fallback_id : int
+        Static member index (for ``_member_keys`` folding), policy-ID offset
+        and fallback ID.
 
     Returns
     -------
-    SystemOutput
-        Full-batch int32 actions and policy IDs: the member's results on its
-        games, zero actions and ID -1 elsewhere. Next memory equals the input
-        memory except on the member's games. Learner outputs are always ();
-        callers use this route only when learner outputs are dropped.
+    tuple[ActorAction, Array, PolicyTree]
+        Updated ``(actions, ids, next_memory)``. When ``count == 0``, the group
+        loop runs zero iterations and returns all three unchanged without
+        folding keys, allocating zero buffers, or merging full-batch arrays.
 
     Notes
     -----
-    The member's valid games are gathered in game order into groups of
-    _pool_chunk_capacity(B) rows; padding rows read game B - 1, are marked
-    invalid and are never written back. Each group calls the shared
-    _jax_apply with that group's inputs, memory rows, game keys and slot keys,
-    then writes its rows back. One compiled loop body serves every group, so
-    the member is compiled once; a member with no games runs no group. The
-    loop's length depends on the game count, so it does not support
-    reverse-mode gradients, which is why callers use it only with dropped
-    learner outputs. A member that owns most games runs up to 16 groups one
-    after another, a small extra cost for cheap members. Policy adapters use
-    their whole-team route, which callers guarantee by using this route only
-    for pools that control whole teams. A game's result equals its row in
-    the full-batch call up to rounding of batched arithmetic. No host
-    transfer or callback is added.
+    Folds ``_member_keys`` only on the gathered ``(capacity,)`` rows and
+    scatters masked actions and offset policy IDs directly into the shared
+    accumulators, eliminating per-member zero buffers and full-batch merges.
+    Pure JAX; inputs are unchanged.
     """
     size = inputs.valid.shape[0]
     capacity = _pool_chunk_capacity(size)
-    groups = -(-size // capacity)
-    order = jnp.nonzero(inputs.valid, size=groups * capacity, fill_value=size)[0]
-    count = jnp.sum(inputs.valid, dtype=jnp.int32)
     no_reset = jnp.zeros((capacity,), jnp.bool_)
+    offsets = jnp.arange(capacity, dtype=jnp.int32)
 
-    def call(index: Array) -> SystemOutput:
-        """Apply the member to one group of gathered games."""
+    def group(
+        number: Array, carry: tuple[ActorAction, Array, PolicyTree]
+    ) -> tuple[ActorAction, Array, PolicyTree]:
+        """Run one member group and scatter directly into shared buffers."""
+        acc_actions, acc_ids, acc_memory = carry
+        group_offset = number * capacity
+        raw_index = jax.lax.dynamic_slice_in_dim(
+            padded_games, start + group_offset, capacity
+        )
+        in_member = (group_offset + offsets) < count
+        index = jnp.where(in_member, raw_index, size)
+        row_owned = jnp.where(
+            in_member[:, None], _gather_rows(owned_team, index, size), False
+        )
         rows = cast(SystemInput, _gather_rows(inputs, index, size))
-        rows = rows._replace(valid=rows.valid & (index < size))
-        row_keys = _gather_rows(keys, index, size)
-        return _jax_apply(
+        rows = rows._replace(controlled_mask=row_owned, valid=in_member)
+        row_keys = _member_keys(_gather_rows(keys, index, size), member_index)
+        output = _jax_apply(
             execution,
             variables,
             template,
-            _gather_rows(memory, index, size),
+            _gather_rows(acc_memory, index, size),
             rows,
             row_keys,
             row_keys,
@@ -1528,37 +1665,33 @@ def _compact_jax_apply(
             actor_keys=_gather_rows(actor_keys, index, size),
             keep_learning_outputs=False,
         )
-
-    zero = jnp.zeros((size, 5), jnp.int32)
-    start = SystemOutput(
-        ActorAction(zero, zero, zero),
-        memory,
-        policy_ids=jnp.full((size, 5), -1, jnp.int32),
-    )
-
-    def group(number: Array, done: SystemOutput) -> SystemOutput:
-        """Run one group and write its rows into the full-batch result."""
-        index = jax.lax.dynamic_slice_in_dim(order, number * capacity, capacity)
-        output = call(index)
         reported = (
             jnp.full((capacity, 5), -1, jnp.int32)
             if output.policy_ids is None
             else jnp.asarray(output.policy_ids, jnp.int32)
         )
-        return SystemOutput(
+        child_ids = jnp.where(reported >= 0, reported + offset, fallback_id)
+        masked_actions = ActorAction(
+            *(
+                jnp.where(row_owned, jnp.asarray(new, jnp.int32), 0)
+                for new in output.actions
+            )
+        )
+        masked_ids = jnp.where(row_owned, child_ids, -1)
+        return (
             ActorAction(
                 *(
-                    _scatter_rows(old, jnp.asarray(new, jnp.int32), index)
-                    for old, new in zip(done.actions, output.actions, strict=True)
+                    _scatter_rows(old, new, index)
+                    for old, new in zip(acc_actions, masked_actions, strict=True)
                 )
             ),
-            _scatter_rows(done.next_memory, output.next_memory, index),
-            policy_ids=_scatter_rows(done.policy_ids, reported, index),
+            _scatter_rows(acc_ids, masked_ids, index),
+            _scatter_rows(acc_memory, output.next_memory, index),
         )
 
     return cast(
-        SystemOutput,
-        jax.lax.fori_loop(0, -(-count // capacity), group, start),
+        tuple[ActorAction, Array, PolicyTree],
+        jax.lax.fori_loop(0, -(-count // capacity), group, (actions, ids, memory)),
     )
 
 

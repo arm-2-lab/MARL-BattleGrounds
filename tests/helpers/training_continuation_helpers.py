@@ -16,8 +16,8 @@ import jax
 import pytest
 from tests.helpers.training_learner_helpers import equal
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.training import checkpoints, runner
-from marl_battlegrounds.training._compilation import training_compiler_options
 from marl_battlegrounds.training._continuation_schedules import (
     continuation_collection,
     continuation_state,
@@ -116,7 +116,7 @@ def compare_direct_child(
         )
     compiled = cast(
         Callable[[Any, Any, Any], tuple[Any, Any]],
-        jax.jit(update, compiler_options=training_compiler_options()),
+        jax.jit(update, compiler_options=outer_jit_compiler_options()),
     )
     real_rounds = 0
     scans: dict[int, Any] = {}
@@ -135,7 +135,7 @@ def compare_direct_child(
             if length not in scans:
                 scans[length] = jax.jit(
                     partial(scan_training_rollout, expected_collection, length=length),
-                    compiler_options=training_compiler_options(),
+                    compiler_options=outer_jit_compiler_options(),
                 )
             carried, rollout = scans[length](expected.carry)
         else:

@@ -15,7 +15,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import Mock
 
 import jax
@@ -55,6 +55,10 @@ def _owner(tmp_path: Path) -> Any:  # noqa: ANN401
     owner.root = tmp_path
     owner.host = {"save_seconds": 0.0}
     owner._checkpoint_cleanup_pending = False
+    owner._report_cache = None
+    owner._report_executor = None
+    owner._report_future = None
+    owner._member_records = None
     return owner
 
 
@@ -243,13 +247,14 @@ def test_reused_exports_do_not_mark_new_cleanup(
 def test_update_branches_drop_old_owners_before_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str, resumed: bool
 ) -> None:
-    from marl_battlegrounds.training import analysis, collection
+    from marl_battlegrounds.training import analysis
 
     owner = _owner(tmp_path)
     owner.config = SimpleNamespace(
         method=method,
         total_env_steps=2,
         checkpoint_interval_updates=10,
+        checkpoint_env_steps=(),
         ppo=SimpleNamespace(value_normalization=True),
     )
     owner.qmix = object() if method == "qmix" else None
@@ -271,7 +276,13 @@ def test_update_branches_drop_old_owners_before_cleanup(
     owner.writer = owner.speed_estimate = None
     owner.checkpoint = tmp_path / "checkpoint" if resumed else None
     owner.validation_steps = owner.random_steps = ()
-    owner.collection = object()
+    owner.collection = SimpleNamespace(
+        host_opponent=None,
+        host_partners=None,
+        reward_component_keys=(),
+    )
+    owner.matchmaking = None
+    owner._member_records = ()
     owner.state = _Box()
     owner.state.carry = object()
     references = {"old_state": weakref.ref(owner.state)}
@@ -307,25 +318,36 @@ def test_update_branches_drop_old_owners_before_cleanup(
         metrics=metrics,
         snapshot=None,
     )
+    dispatches = 0
 
-    def collect(*args: object, **kwargs: object) -> tuple[_Box, _Box]:
-        collected, rollout = _Box(), _Box()
-        references.update(
-            collected=weakref.ref(collected), rollout=weakref.ref(rollout)
+    def dispatch_block(state: object, length: int) -> runner._DispatchedBlock:
+        nonlocal dispatches
+        del state, length
+        dispatches += 1
+        collected, rollout, next_state, result = _Box(), _Box(), _Box(), _Box()
+        next_state.carry = object()
+        if dispatches == 1:
+            references.update(
+                collected=weakref.ref(collected),
+                rollout=weakref.ref(rollout),
+                current=weakref.ref(next_state),
+                result=weakref.ref(result),
+            )
+        return runner._DispatchedBlock(
+            0.0,
+            cast(Any, collected),
+            cast(Any, rollout),
+            cast(Any, False),
+            cast(Any, next_state),
+            cast(Any, result),
         )
-        return collected, rollout
 
-    def update(*args: object) -> tuple[_Box, _Box]:
-        state, result = _Box(), _Box()
-        state.carry = object()
-        references.update(current=weakref.ref(state), result=weakref.ref(result))
-        return state, result
-
-    def host_transfer(value: object) -> SimpleNamespace:
+    def host_transfer(value: object) -> object:
+        if isinstance(value, tuple):
+            return False, host_result
         return host_result
 
-    owner.updater = update
-    monkeypatch.setattr(collection, "collect_training_rollout", collect)
+    owner._dispatch_block = dispatch_block
     monkeypatch.setattr(jax, "device_get", host_transfer)
     monkeypatch.setattr(runner, "_memory_snapshot", Mock(return_value={}))
     monkeypatch.setattr(analysis, "refresh_summary", _noop)

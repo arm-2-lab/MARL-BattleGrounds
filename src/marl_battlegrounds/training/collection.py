@@ -27,6 +27,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds._method_loading import (
     _reference_identity,  # pyright: ignore[reportPrivateUsage]
     _reference_kind,  # pyright: ignore[reportPrivateUsage]
@@ -45,6 +46,7 @@ from marl_battlegrounds.collection import _check_collection_writer, collect_roll
 from marl_battlegrounds.core.types import (
     Action,
     ActionMask,
+    Observation,
     PreviousTimestepActionObservation,
 )
 from marl_battlegrounds.environment import (
@@ -92,7 +94,6 @@ from marl_battlegrounds.evaluation.system_evaluation import (
 )
 from marl_battlegrounds.policies.actor import ActorAction
 from marl_battlegrounds.policies.input import Observations
-from marl_battlegrounds.training._compilation import training_compiler_options
 from marl_battlegrounds.training._content import (
     PreparedTrainingContent,
     TrainingContentBinding,
@@ -213,10 +214,12 @@ class ActorVariablesAtStep(Protocol):
 class TrainingCarry(NamedTuple):
     """Carry one complete numerical collection boundary without a learner.
 
-    env/observations/state match the true last successor, before a pending reset.
-    root_key is Threefry. memory holds separate teams; tracking owns the only
-    source bank. source_indices (B,) and source_class_ids (B,10) describe live
-    games. schedule and progress count rounds; history owns all actor variables.
+    env/observations/state match the true last successor, before a pending reset:
+    every carry a public function returns holds the observations and action
+    mask built from its own state. root_key is Threefry. memory holds separate
+    teams; tracking owns the only source bank. source_indices (B,) and
+    source_class_ids (B,10) describe live games. schedule and progress count
+    rounds; history owns all actor variables.
     discount/coefficient are validated scalar float32 values. pinned_opponent
     is () unless a named System is pinned: then (variables, memory template)
     for a JAX method, or (this step's host actions, ()) for a host method,
@@ -738,6 +741,14 @@ def _failed(carry: TrainingCarry) -> Array:
     )
 
 
+# _check_carry's host test as one compiled program; run eagerly, _failed is
+# about 60 one-operation programs per check.
+_compiled_failed = cast(
+    "Callable[[TrainingCarry], Array]",
+    jax.jit(_failed, compiler_options=outer_jit_compiler_options()),
+)
+
+
 def _uncommitted(leaf: Tree) -> Tree:
     """Return a device-committed array as an uncommitted copy; keep other leaves.
 
@@ -765,8 +776,14 @@ def _uncommitted(leaf: Tree) -> Tree:
 
 
 def _check_carry(carry: TrainingCarry) -> None:
-    """Reject a failed numerical boundary on the host before reporting success."""
-    if bool(np.asarray(_failed(carry))):
+    """Reject a failed numerical boundary on the host before reporting success.
+
+    Runs ``_failed`` as one compiled program and reads its single bool, so it
+    waits for all queued work that produces the carry. Raises ValueError when
+    any game has a lifecycle error, the tracker has an error flag, or the
+    opponent history is invalid. Host-only; it changes nothing.
+    """
+    if bool(np.asarray(_compiled_failed(carry))):
         raise ValueError(
             "Training collection has a lifecycle, tracking or opponent error"
         )
@@ -2726,7 +2743,10 @@ def _real_step(
     A variables hook, when present, sets the shared current variables used for
     this one decision only; the returned carry keeps the stored variables. A
     carry_steps counter, when present, is read for this tick's reward and
-    advanced from the carrier slots before and after the tick.
+    advanced from the carrier slots before and after the tick. The returned
+    carry holds the stepped state with the observations and action mask this
+    round acted on; the next _prepare_round or _observe_final_state rebuilds
+    them, so the step's own build is never used.
     """
     before = carry.state
     acting = carry
@@ -2742,7 +2762,7 @@ def _real_step(
     actions, memory, learning, tracking, result, handed = _apply(
         acting, collection.actor, collection.opponent, collection.current_action_oracle
     )
-    observations, state, rewards, _, info = result
+    _, state, rewards, _, info = result
     progress, tracking, info = _advance_training_schedule(
         carry.progress, tracking, before, state, info, schedule=carry.schedule
     )
@@ -2914,8 +2934,9 @@ def _real_step(
     trace = memory.policy_trace._replace(policy_ids=policy_ids)
     memory = memory._replace(policy_trace=trace)
     return carry._replace(
-        observations=observations,
-        state=state,
+        state=state._replace(
+            observation=before.observation, action_mask=before.action_mask
+        ),
         memory=memory,
         tracking=tracking,
         progress=progress,
@@ -2961,14 +2982,42 @@ def advance_training_step(
 def _advance_training_step(
     collection: TrainingCollection, carry: TrainingCarry
 ) -> tuple[TrainingCarry, tuple[TrainingTransition, EpisodeInfo, PolicyTrace]]:
-    """Take one real round; the shared body of every collection route.
+    """Take one real round; the body of the public step and the recorded route.
 
-    Same contract as advance_training_step, without the host refusal: the host
-    loop calls it after putting the host method's actions in the carry.
+    Same contract as advance_training_step, without the host refusal. The
+    returned carry holds the observations of its own state.
+    """
+    initial = carry
+    carry, outputs = _play_round(collection, _prepare_round(collection, carry))
+    return _observe_final_state(initial, carry), outputs
+
+
+def _prepare_round(
+    collection: TrainingCollection, carry: TrainingCarry
+) -> TrainingCarry:
+    """Mark an exhausted budget, reset finished games, then build the inputs.
+
+    Parameters
+    ----------
+    collection : TrainingCollection
+        Static settings; reset_pending reads its pinned opponent share.
+    carry : TrainingCarry
+        The carry at the start of a round. Its observations may be those of an
+        earlier state, as _real_step leaves them.
+
+    Returns
+    -------
+    TrainingCarry
+        With budget flag 2 set if no real round remains. A carry that has
+        failed, by that flag or earlier, is otherwise returned unchanged.
+        Otherwise finished games are reset and every game's observations and
+        action mask are built from the resulting state, in the carry and in
+        its state. The actors, the transition row and the host methods read
+        this build.
     """
 
-    def proceed(values: TrainingCarry) -> Tree:
-        """Reset pending lanes, then guard again before any policy work."""
+    def ready(values: TrainingCarry) -> TrainingCarry:
+        """Reset finished games, then build every game's inputs once."""
         values = cast(
             TrainingCarry,
             jax.lax.cond(
@@ -2978,15 +3027,11 @@ def _advance_training_step(
                 values,
             ),
         )
-        return cast(
-            Tree,
-            jax.lax.cond(
-                _failed(values),
-                partial(_failure_result, collection),
-                partial(_real_step, collection),
-                values,
-            ),
-        )
+        # This build replaces the reset's, which then reaches no output, so jit
+        # lowering removes it. It runs after a failed reset too, so the reset's
+        # build is dead on every path.
+        observations, state = values.env._observe(values.state)  # pyright: ignore[reportPrivateUsage]
+        return values._replace(observations=observations, state=state)
 
     budget_error = carry.progress.rounds >= carry.schedule.total_rounds
     carry = carry._replace(
@@ -2996,11 +3041,86 @@ def _advance_training_step(
             | jnp.where(budget_error, 2, 0).astype(jnp.int32),
         )
     )
+    return cast(TrainingCarry, jax.lax.cond(_failed(carry), _retain, ready, carry))
+
+
+def _play_round(
+    collection: TrainingCollection, carry: TrainingCarry
+) -> tuple[TrainingCarry, tuple[TrainingTransition, EpisodeInfo, PolicyTrace]]:
+    """Act and step on a prepared carry, or return the sticky failure result.
+
+    Parameters
+    ----------
+    collection : TrainingCollection
+        Static settings for actors, opponents and accounting.
+    carry : TrainingCarry
+        A carry from _prepare_round, with the host methods' actions added on
+        the host route.
+
+    Returns
+    -------
+    tuple
+        The successor carry and (transition, producing info, trace), as
+        advance_training_step returns them. A failed carry gives
+        _failure_result's error-only diagnostics. The successor's observations
+        are still those the round acted on; _observe_final_state or the next
+        _prepare_round rebuilds them.
+    """
     return cast(
         tuple[TrainingCarry, tuple[TrainingTransition, EpisodeInfo, PolicyTrace]],
         jax.lax.cond(
-            _failed(carry), partial(_failure_result, collection), proceed, carry
+            _failed(carry),
+            partial(_failure_result, collection),
+            partial(_real_step, collection),
+            carry,
         ),
+    )
+
+
+def _observe_final_state(initial: TrainingCarry, carry: TrainingCarry) -> TrainingCarry:
+    """Build the observations of the state a collection call returns.
+
+    Parameters
+    ----------
+    initial : TrainingCarry
+        The carry the call started from.
+    carry : TrainingCarry
+        The carry after the call's rounds.
+
+    Returns
+    -------
+    TrainingCarry
+        If initial had budget left and had not failed, carry with its
+        observations and its state's observation and action mask built from
+        its state. Otherwise carry unchanged, so an exhausted budget and a
+        frozen failure return what they were given. Callers skip this for a
+        zero-length call.
+    """
+
+    def build(state: EnvironmentState) -> tuple[Observation, ActionMask]:
+        """Build every game's observation and mask from the final state."""
+        built = carry.env._observe(state)[1]  # pyright: ignore[reportPrivateUsage]
+        return built.observation, built.action_mask
+
+    def keep(state: EnvironmentState) -> tuple[Observation, ActionMask]:
+        """Return the stored observation and mask unchanged."""
+        return state.observation, state.action_mask
+
+    # The counted rounds cannot decide this: a round whose accounting fails
+    # steps the state without being counted. The state can change exactly
+    # when the call's first round is real, so that is the test. Only the
+    # observation and mask leave the condition: a condition that returned the
+    # whole carry would copy every leaf.
+    first_round_real = (
+        initial.progress.rounds < initial.schedule.total_rounds
+    ) & ~_failed(initial)
+    observation, action_mask = cast(
+        tuple[Observation, ActionMask],
+        jax.lax.cond(first_round_real, build, keep, carry.state),
+    )
+    return carry._replace(
+        observations=carry.observations._replace(observation=observation),
+        state=carry.state._replace(observation=observation, action_mask=action_mask),
     )
 
 
@@ -3038,8 +3158,9 @@ def scan_training_rollout(
     length is a static nonnegative Python integer. Keep collection fixed and
     carry dynamic under jit. Each real round advances all B lanes once. Padding
     advances nothing and admits only the neutral computational action. Zero
-    length returns unchanged carry and a zero-length tree. A sticky failure
-    freezes later work; inspect it on the host before using any returned data.
+    length returns unchanged carry and a zero-length tree. The returned carry
+    holds the observations of its own state. A sticky failure freezes later
+    work; inspect it on the host before using any returned data.
     There is no writer, actor replay, optimizer, hidden synchronization or I/O.
     A collection whose pinned opponent is a host method raises ValueError at
     trace time; collect_training_rollout runs it through the host route.
@@ -3055,7 +3176,7 @@ def scan_training_rollout(
 
         def real(x: TrainingCarry) -> tuple[TrainingCarry, TrainingTransition]:
             """Retain only compact learning rows from a real public decision."""
-            after, (row, _, _) = _advance_training_step(collection, x)
+            after, (row, _, _) = _play_round(collection, _prepare_round(collection, x))
             return after, row
 
         def pad(x: TrainingCarry) -> tuple[TrainingCarry, TrainingTransition]:
@@ -3074,6 +3195,8 @@ def scan_training_rollout(
         )
 
     carry, rows = jax.lax.scan(step, carry, None, length=length)
+    if length:  # A zero-length call runs nothing and returns its carry as given.
+        carry = _observe_final_state(initial, carry)
     return carry, _package(collection, initial, carry, rows)
 
 
@@ -3086,7 +3209,7 @@ def _compiled_rollout(collection: TrainingCollection, length: int) -> Tree:
     """
     return jax.jit(
         partial(scan_training_rollout, collection, length=length),
-        compiler_options=training_compiler_options(),
+        compiler_options=outer_jit_compiler_options(),
     )
 
 
@@ -3165,7 +3288,7 @@ def collect_training_rollout(
             writer=writer,
             source_configs=carry.tracking.source_configs,
             output_steps=length,
-            compiler_options=training_compiler_options(),
+            compiler_options=outer_jit_compiler_options(),
         )
         # The generic collector owns zero storage, not learner mask semantics.
         padding = _padding(collection, initial)
@@ -3184,6 +3307,61 @@ def collect_training_rollout(
         rollout = _package(collection, initial, carry, rows)
     _check_carry(carry)
     return carry, rollout
+
+
+def _dispatch_compiled_rollout(  # pyright: ignore[reportUnusedFunction]
+    collection: TrainingCollection,
+    carry: TrainingCarry,
+    *,
+    length: int = 128,
+) -> tuple[TrainingCarry, TrainingRollout, Array]:
+    """Dispatch one unrecorded pure-JAX rollout and its failure flag without syncing.
+
+    Parameters
+    ----------
+    collection : TrainingCollection
+        Compiled collection descriptor with recording disabled and no host
+        opponent or host partner callbacks.
+    carry : TrainingCarry
+        Validated training carry from setup, restore, continuation, or the
+        previous accepted block.
+    length : int, default=128
+        Nonnegative number of environment rounds to collect.
+
+    Returns
+    -------
+    tuple[TrainingCarry, TrainingRollout, Array]
+        Next carry, compact rollout and scalar boolean device flag from
+        ``_compiled_failed(next_carry)``. The caller must transfer and check
+        the boolean flag (raising ``ValueError`` if True) before accepting any
+        state, counter, log row or checkpoint derived from this block.
+
+    Raises
+    ------
+    ValueError
+        ``length`` is invalid, recording is enabled, or a host opponent or
+        partner requires host-driven stepping.
+
+    Notes
+    -----
+    Unlike ``collect_training_rollout``, this internal helper does not run a
+    host ``_check_carry`` before or after launching ``_compiled_rollout``.
+    Callers rely on the input carry already having passed ``_check_carry`` at
+    ``prepare_training_collection``, ``_validate_training_continuation``
+    (called by continuation and all learner restore validators), or the
+    previous block's checked ``collect_failed`` flag. This lets the runner
+    enqueue the learner update immediately behind collection and transfer the
+    collection failure flag alongside the learner's update result.
+    """
+    length = _length(length)
+    if collection.recording:
+        raise ValueError("_dispatch_compiled_rollout requires recording to be disabled")
+    if collection.host_opponent is not None or collection.host_partners is not None:
+        raise ValueError(
+            "_dispatch_compiled_rollout requires pure-JAX opponents and partners"
+        )
+    next_carry, rollout = _compiled_rollout(collection, length)(carry)
+    return next_carry, rollout, _compiled_failed(next_carry)
 
 
 def _selection_value(
@@ -3304,7 +3482,9 @@ def update_partner_selection(
     changed = carry._replace(partner_selection=settings)
     if carry.root_key.committed:
         changed = jax.device_put(changed, carry.root_key.sharding)
-    if _schema(changed) == _schema(carry):
+    # Only partner_selection differs from carry, so its schema decides (the
+    # whole-carry compare cost about 1.4 ms an update).
+    if _schema(settings) == _schema(carry.partner_selection):
         return collection, changed
     return replace(collection, carry_spec=jax.eval_shape(_retain, changed)), changed
 
@@ -3745,7 +3925,9 @@ def update_opponent_selection(
     changed = carry._replace(opponent_selection=settings)
     if carry.root_key.committed:
         changed = jax.device_put(changed, carry.root_key.sharding)
-    if _schema(changed) == _schema(carry):
+    # Only opponent_selection differs from carry, so its schema decides (the
+    # whole-carry compare cost about 1.4 ms an update).
+    if _schema(settings) == _schema(carry.opponent_selection):
         return collection, changed
     return replace(collection, carry_spec=jax.eval_shape(_retain, changed)), changed
 
@@ -3924,29 +4106,16 @@ def training_summary(
 
 
 def _host_decision(collection: TrainingCollection, carry: TrainingCarry) -> Tree:
-    """Reset finished games and gather Team B's decision inputs for the host.
+    """Prepare a round and gather Team B's decision inputs for the host.
 
-    Returns (carry after resets, Team B SystemInput, pinned lanes (B,) bool,
-    Team B action keys, Team B initialization keys, reset generations (B,),
-    completed rounds, failure flag). Resets happen exactly as
-    _advance_training_step would do them, so the step that follows finds no
-    pending reset. Keys are derived as evaluation derives them for Team B. Pure.
+    Returns (carry from _prepare_round, Team B SystemInput, pinned lanes (B,)
+    bool, Team B action keys, Team B initialization keys, reset generations
+    (B,), completed rounds, failure flag). The round is prepared exactly as
+    the other routes prepare it, so the host methods read the same inputs
+    Team A's actors read, and _host_step follows without a second reset or
+    build. Keys are derived as evaluation derives them for Team B. Pure.
     """
-
-    def reset(values: TrainingCarry) -> TrainingCarry:
-        """Reset lanes whose games finished, as the ordinary step does first."""
-        return cast(
-            TrainingCarry,
-            jax.lax.cond(
-                jnp.any(values.state.done.done),
-                partial(_reset_pending, collection),
-                _retain,
-                values,
-            ),
-        )
-
-    stop = _failed(carry) | (carry.progress.rounds >= carry.schedule.total_rounds)
-    carry = cast(TrainingCarry, jax.lax.cond(stop, _retain, reset, carry))
+    carry = _prepare_round(collection, carry)
     state = carry.state
     local_step = state.core_state.step_count - state.initial_step_count
     roots = training_keys(
@@ -3984,17 +4153,60 @@ def _host_decision_compiled(collection: TrainingCollection) -> Tree:
     """Cache the compiled host-route reset and input gathering per collection."""
     return jax.jit(
         partial(_host_decision, collection),
-        compiler_options=training_compiler_options(),
+        compiler_options=outer_jit_compiler_options(),
     )
+
+
+def _host_step(
+    collection: TrainingCollection, carry: TrainingCarry
+) -> tuple[TrainingCarry, tuple[TrainingTransition, EpisodeInfo, PolicyTrace]]:
+    """Play the round _host_decision prepared, with the host methods' actions.
+
+    Parameters
+    ----------
+    collection : TrainingCollection
+        Static settings, as for advance_training_step.
+    carry : TrainingCarry
+        The carry _host_decision returned, with the host methods' actions in
+        pinned_opponent or partner_actions.
+
+    Returns
+    -------
+    tuple
+        As advance_training_step returns, the carry holding the observations
+        of its own state.
+    """
+    initial = carry
+    carry, outputs = _play_round(collection, carry)
+    return _observe_final_state(initial, carry), outputs
 
 
 @lru_cache(maxsize=32)
 def _host_step_compiled(collection: TrainingCollection) -> Tree:
     """Cache the compiled single step the host route runs after each host call."""
     return jax.jit(
-        partial(_advance_training_step, collection),
-        compiler_options=training_compiler_options(),
+        partial(_host_step, collection),
+        compiler_options=outer_jit_compiler_options(),
     )
+
+
+@lru_cache(maxsize=32)
+def _host_writer_step(
+    collection: TrainingCollection,
+) -> Callable[[TrainingCarry, None], Tree]:
+    """Give the host route's recorded step one identity per collection.
+
+    The generic collector calls the returned step function once with the carry
+    _host_decision prepared and the host methods' actions; it runs _host_step,
+    so the round is not prepared a second time. Reusing the identity lets each
+    one-step chunk compile once per structure.
+    """
+
+    def step(carry: TrainingCarry, _unused: None) -> Tree:
+        """Match the generic collector's step signature."""
+        return _host_step(collection, carry)
+
+    return step
 
 
 def _first_row(leaf: Array) -> Array:
@@ -4099,13 +4311,13 @@ def _collect_host_rollout(
             )
         else:
             carry, one = collect_rollout(
-                _recorded_step(collection),
+                _host_writer_step(collection),
                 carry,
                 num_steps=1,
                 writer=writer,
                 source_configs=carry.tracking.source_configs,
                 output_steps=1,
-                compiler_options=training_compiler_options(),
+                compiler_options=outer_jit_compiler_options(),
             )
             row = cast(TrainingTransition, jax.tree.map(_first_row, one))
         rows.append(row)

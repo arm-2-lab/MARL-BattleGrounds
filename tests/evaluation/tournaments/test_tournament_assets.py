@@ -3,8 +3,9 @@
 These tests use temporary local files and a loopback HTTP server. They check
 bounded integrity reads, missing/corrupt data, custom caches, metadata closure,
 truthful controller evidence and failure before actions. The environment
-source manifest takes Core with or without core/objectives.py and refuses an
-incomplete one. No released Big 12, external downloads, games or public
+source manifest takes Core with or without core/objectives.py and the two solver
+files, and refuses an incomplete one, an unknown Core file or one solver file
+without the other. No released Big 12, external downloads, games or public
 catalog mutation are needed. Reference loading keeps saved sampling facts;
 client scope checks live in the cached tournament execution tests.
 """
@@ -660,7 +661,7 @@ def test_environment_execution_checks_source_and_dependency_identity(
         assets.verify_tournament_environment(config, verifier, execution=False)
 
 
-def test_source_manifest_takes_core_with_or_without_its_objective_file(
+def test_source_manifest_takes_core_with_or_without_its_optional_files(
     tmp_path: Path,
 ) -> None:
     from marl_battlegrounds.evaluation.tournament_config import canonical_json
@@ -678,13 +679,28 @@ def test_source_manifest_takes_core_with_or_without_its_objective_file(
             config, assets.AssetVerifier(config), execution=False
         )
 
+    def entry(path: str) -> dict[str, str]:
+        return {"path": path, "sha256": "0" * 64}
+
+    def adding(*paths: str) -> list[dict[str, str]]:
+        return sorted([*eight, *map(entry, paths)], key=lambda item: item["path"])
+
+    optional = ["core/_lane_solver.py", "core/_solver_kernel.py", "core/objectives.py"]
     installed = assets.environment_source_manifest()["files"]
-    eight = [entry for entry in installed if entry["path"] != "core/objectives.py"]
+    eight = [item for item in installed if item["path"] not in optional]
+    assert [item["path"] for item in installed] == [
+        item["path"] for item in adding(*optional)
+    ]
     verify(eight)
-    objective = {"path": "core/objectives.py", "sha256": "0" * 64}
-    verify(sorted([*eight, objective], key=lambda entry: entry["path"]))
-    with pytest.raises(ValueError, match="complete, unique and ordered"):
-        verify([entry for entry in eight if entry["path"] != "core/env.py"])
+    verify(adding("core/objectives.py"))
+    verify(adding(*optional))
+    for refused in (
+        [item for item in eight if item["path"] != "core/env.py"],
+        adding("core/extra.py"),
+        adding("core/_lane_solver.py", "core/objectives.py"),
+    ):
+        with pytest.raises(ValueError, match="complete, unique and ordered"):
+            verify(refused)
 
 
 def test_reuse_can_analyze_recorded_versions_without_importing_the_runtime(

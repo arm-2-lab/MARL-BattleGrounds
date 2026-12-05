@@ -13,7 +13,7 @@ name, as aggregation keys whose format ``evaluation._replays.controller_names`` 
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, cast
 
 import jax
@@ -174,6 +174,7 @@ def capture_recording_provenance(
     *,
     num_envs: int = 1,
     policy_execution_included: bool = True,
+    compiler_options: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Capture reusable source and runtime metadata at recording setup.
 
@@ -184,13 +185,18 @@ def capture_recording_provenance(
     policy_execution_included : bool
         Whether policy work belongs to the declared
         runtime record, default True.
+    compiler_options : mapping or None, default None
+        The options the recorded games' programs compiled under, an empty
+        mapping for JAX's defaults, or None when the caller cannot know them
+        (see capture_execution_settings).
 
     Returns
     -------
     dict[str, object]
         Dict containing JSON-ready code_revision and runtime_provenance models,
-        and execution_settings: this attempt's declared XLA_FLAGS and whether
-        they declare deterministic GPU ops (see capture_execution_settings).
+        and execution_settings: compiler_options, this attempt's declared
+        XLA_FLAGS and whether they declare deterministic GPU ops (see
+        capture_execution_settings).
 
     Raises
     ------
@@ -216,7 +222,7 @@ def capture_recording_provenance(
     return {
         "code_revision": code.model_dump(mode="json"),
         "runtime_provenance": runtime.model_dump(mode="json"),
-        "execution_settings": capture_execution_settings(),
+        "execution_settings": capture_execution_settings(compiler_options),
     }
 
 

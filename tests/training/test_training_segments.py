@@ -22,8 +22,8 @@ import pytest
 from jax import Array
 from tests.training.test_training_collection import _actor, _equal
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.baselines.ppo import PPOConfig
-from marl_battlegrounds.training._compilation import training_compiler_options
 from marl_battlegrounds.training.collection import (
     _begin_training_segment,
     _compiled_rollout,
@@ -454,7 +454,7 @@ def test_committed_child_reuses_native_collection_and_ppo_update() -> None:
         Any,
         jax.jit(
             partial(update_learner, ppo=settings, method="ff_ippo"),
-            compiler_options=training_compiler_options(),
+            compiler_options=outer_jit_compiler_options(),
         ),
     )
     initial_signature = _placement_signature(state)

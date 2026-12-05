@@ -1312,6 +1312,7 @@ def test_legacy_member_exposure_does_not_invent_missing_prefix(
     from marl_battlegrounds.training import collection, runner
 
     owner = object.__new__(runner._Run)
+    owner._member_records = None
     owner.collection = cast(
         Any, SimpleNamespace(binding=SimpleNamespace(source_configurations=("source",)))
     )

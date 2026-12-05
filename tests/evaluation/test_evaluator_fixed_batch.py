@@ -4,10 +4,14 @@ These CPU checks retain the useful invariants from the retired capacity and
 batching tests. Kernels keep committed inputs and reuse compiled programs when
 only weights change. Refilling lanes preserves per-game actions and replays.
 Backend errors propagate without retry, including errors after earlier games
-were saved. Researchers own model memory and provider processes.
+were saved. Researchers own model memory and provider processes. A pass marker
+rewrites run_details.json first only when rows, completions or replay references
+are buffered, so a saved pass writes the same sequence of distinct files, ending
+in the same file, with two fewer rewrites.
 """
 
 # pyright: reportPrivateUsage=false
+import json
 import os
 import subprocess
 import sys
@@ -269,3 +273,63 @@ def test_writer_and_host_failures_do_not_repeat_policy_work(
         _run(method, num_envs=2, output_dir=tmp_path)
     assert caught.value is error
     assert calls == [2]
+
+
+def test_pass_markers_skip_only_rewrites_that_repeat_run_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from marl_battlegrounds.evaluation import run_writer
+
+    written: list[dict[str, Tree]] = []
+    publish = run_writer._atomic_json
+    mark = run_writer.RunWriter.mark_pass_result
+
+    def recorded(path: Path, value: Tree) -> None:
+        if path.name == "run_details.json":
+            written.append(json.loads(json.dumps(value, default=str)))
+        publish(path, value)
+
+    def flush_first(self: run_writer.RunWriter, *args: Tree, **kwargs: Tree) -> None:
+        self.flush()
+        mark(self, *args, **kwargs)
+
+    def same_run(run_id: str, details: dict[str, Tree]) -> str:
+        kept = {key: value for key, value in details.items() if key != "created_at"}
+        return json.dumps(kept, sort_keys=True).replace(run_id, "<run_id>")
+
+    monkeypatch.setattr(run_writer, "_atomic_json", recorded)
+    runs: dict[str, tuple[list[str], dict[str, bytes]]] = {}
+    for arm in ("old", "new"):
+        monkeypatch.setattr(
+            run_writer.RunWriter,
+            "mark_pass_result",
+            flush_first if arm == "old" else mark,
+        )
+        written.clear()
+        result = evaluate_episodes(
+            _policy(),
+            _policy(),
+            _specs(),
+            seed=1729,
+            num_envs=4,
+            chunk_size=1,
+            metrics="priority",
+            output_dir=tmp_path / arm,
+        )
+        run_id = result.metadata["run_id"]
+        files = {
+            path.name: path.read_bytes().replace(run_id.encode(), b"<run_id>")
+            for path in (tmp_path / arm).rglob("*")
+            if path.is_file() and path.name != "run_details.json"
+        }
+        runs[arm] = [same_run(run_id, details) for details in written], files
+    (old, old_files), (new, new_files) = runs["old"], runs["new"]
+
+    def distinct(sequence: list[str]) -> list[str]:
+        return [
+            item for i, item in enumerate(sequence) if i == 0 or item != sequence[i - 1]
+        ]
+
+    assert len(old) - len(new) == 2
+    assert distinct(old) == distinct(new) and old[-1] == new[-1]
+    assert new_files == old_files and "episodes.csv" in new_files

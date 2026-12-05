@@ -1653,6 +1653,7 @@ def _execute(root: Path, *, resume: bool, handoff: bool = False) -> Record:
                 state["status"] = "complete"
             else:
                 missing = _missing_gpus(declared)
+                _launch.warn_without_mps(declared.get("resources"), missing)
                 _run_cases(root, declared, state, clock, resume=resume, missing=missing)
             available = [
                 root / "cases" / job["id"] / "run"
@@ -1826,7 +1827,10 @@ def run_study(
     one worker runs at a time. resources.devices entries name cpu or a full GPU
     UUID, max_workers (default one), and optional per-worker memory_fraction.
     Multiple workers on one GPU require fractions with total <=1. The allocator
-    fraction is not a total-VRAM limit. Optional resources.compilation_cache is
+    fraction is not a total-VRAM limit. Several workers on one GPU run side by
+    side only under NVIDIA's multi-process service (MPS); when none answers,
+    the study warns at start and its workers take turns on the card. Optional
+    resources.compilation_cache is
     a directory. Admission follows case and device order; failures never retry
     automatically. Status and import need no numerical backend. Config validation and
     analysis use CPU subprocesses without starting the caller's numerical
@@ -1855,6 +1859,9 @@ def start_study(
     raise RuntimeError. When unfinished cases remain and every declared device
     is a missing GPU, ValueError is raised before any process starts; if only
     some GPUs are missing, the child pauses them and runs on the others.
+    When a GPU runs several workers and no MPS daemon answers, a UserWarning
+    is issued here, before the launch, and again in logs/study.log by the
+    child; the study runs either way (see run_study's resources notes).
     Declaration, file and process errors propagate.
     """
     root, declared, resume = _prepare(config, output_dir, resume_from)
@@ -1865,7 +1872,8 @@ def start_study(
         if resume:
             _reconcile_completed_attempts(root, declared, state)
         if not _cases_complete(declared, state):
-            _missing_gpus(declared)
+            missing = _missing_gpus(declared)
+            _launch.warn_without_mps(declared.get("resources"), missing)
         _clock(root, declared, create=not resume or not (root / "study.json").exists())
         command = _command("_control", str(root), *(["--resume"] if resume else []))
         return _launch.spawn_detached(

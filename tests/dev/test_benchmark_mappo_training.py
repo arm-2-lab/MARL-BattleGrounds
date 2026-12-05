@@ -22,8 +22,8 @@ import numpy as np
 import pytest
 from scripts.dev.benchmarks import benchmark_mappo_training as bench
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.baselines.ppo import PPOMetrics
-from marl_battlegrounds.training._compilation import training_compiler_options
 from marl_battlegrounds.training.learner import UpdateResult, UpdateSummary
 from marl_battlegrounds.training.opponents import SnapshotEvent
 
@@ -49,7 +49,7 @@ def test_compile_uses_shared_policy_without_global_changes_or_value_retracing(
     function, traces, costs = bench._compile(affine, jnp.asarray([1.0, 2.0]))
     np.testing.assert_array_equal(function(jnp.asarray([1.0, 2.0])), [3.0, 5.0])
     np.testing.assert_array_equal(function(jnp.asarray([3.0, 4.0])), [7.0, 9.0])
-    assert observed == [training_compiler_options()]
+    assert observed == [outer_jit_compiler_options()]
     assert len(traces) == 1
     assert not costs["host_callbacks"]
     assert bench.execution_identity() == before
@@ -130,7 +130,7 @@ def test_compiler_cost_pairs_keep_fixed_inputs_and_save_numerical_comparison(
         ["policy", "default"],
     ]
     assert result["default_trace_counts"] == [1, 1]
-    assert result["policy_options"] == training_compiler_options()
+    assert result["policy_options"] == outer_jit_compiler_options()
     assert result["comparison_options"] is None
     for name in ("policy", "default"):
         for values in result["warm_seconds"][name].values():

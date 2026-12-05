@@ -153,12 +153,17 @@ def _synthetic(context: Context, *, horizon: int = 2, partial: bool = False) -> 
     assert carry.tracking.source_configs is not None
     # Admission above used the verified installed bank. This explicit fixture
     # changes horizons only; it is not passed back as PreparedTrainingContent.
-    limits = jnp.full(42, horizon, jnp.int32)
+    num_envs = collection.schedule.num_envs
+    limits = jnp.full(
+        jnp.asarray(carry.tracking.source_configs.max_steps).shape,
+        horizon,
+        jnp.int32,
+    )
     if partial:
         assert int(carry.source_indices[0]) != int(carry.source_indices[1])
         limits = limits.at[carry.source_indices[0]].set(1)
     bank = carry.tracking.source_configs._replace(max_steps=limits)
-    generations = jnp.zeros(2, jnp.int32)
+    generations = jnp.zeros(num_envs, jnp.int32)
     sampled = sample_training_configs(
         bank,
         carry.root_key,
@@ -169,7 +174,7 @@ def _synthetic(context: Context, *, horizon: int = 2, partial: bool = False) -> 
     env = marl_bgs.make(
         "tdm",
         env_config=sampled.config,
-        num_envs=2,
+        num_envs=num_envs,
         metrics=cast(Any, collection.metrics),
         training_facts=carry.env.training_facts,
     )
@@ -201,7 +206,9 @@ def _synthetic(context: Context, *, horizon: int = 2, partial: bool = False) -> 
         source_indices=sampled.source_indices,
         source_class_ids=sampled.source_class_ids,
         record_starts=collection.recording,
-    ).begin_stage(state, total_env_steps=int(carry.schedule.round_budgets[0]) * 2)
+    ).begin_stage(
+        state, total_env_steps=int(carry.schedule.round_budgets[0]) * num_envs
+    )
     return collection, carry._replace(
         env=env,
         observations=observations,

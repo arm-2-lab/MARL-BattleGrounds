@@ -3,6 +3,7 @@
 reset creates an ordinary pad-based start. step accepts actions using the
 paired current mask, resolves simultaneous effects and movement phases, then
 returns the successor state with matching decision inputs and transition facts.
+observe builds the same observation and action mask from any current state.
 initialize_scenario_state is the separate host-validated authored-start path.
 
 Core owns action acceptance, observations, health/status/death/respawn rules,
@@ -5062,3 +5063,29 @@ def step(
     )
 
     return (next_state, next_observation, rewards, done_flags, next_action_mask, info)
+
+
+def observe(config: EnvConfig, state: EnvState) -> tuple[Observation, ActionMask]:
+    """Build the observation and action mask of one game's current state.
+
+    Parameters
+    ----------
+    config : EnvConfig
+        The configuration the state belongs to, the one passed to reset and
+        step. Its task mode selects the objective rows and context columns.
+    state : EnvState
+        A ten-slot state returned by reset or step, or merged from them.
+
+    Returns
+    -------
+    tuple of Observation and ActionMask
+        The same observation and action mask that reset or step returned
+        with this state, bit for bit: both call this construction.
+
+    Notes
+    -----
+    This pure numerical function handles one game and supports jit and an
+    outer vmap. A caller that rebuilds observations once after merging reset
+    and stepped games may ignore the ones reset and step return.
+    """
+    return _build_observation_and_action_mask(state, config)

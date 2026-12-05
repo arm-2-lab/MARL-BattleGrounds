@@ -3,9 +3,12 @@
 Contracts: declared_gpu_deterministic_ops reads the last
 --xla_gpu_deterministic_ops setting (bare or =true on, =false off, any other
 spelling unknown, absent off); capture_execution_settings records this
-attempt's whole XLA_FLAGS string; merge_execution_settings keeps one item per
-attempt and gives False if any is off, otherwise None if any is unknown or
-unrecorded, otherwise True. A RunWriter resumed under different flags succeeds; a
+attempt's whole XLA_FLAGS string and a copy of the compiler options it is
+given (an empty mapping for JAX's defaults; None, not known, stays None);
+merge_execution_settings keeps one item per attempt for each (None
+options for a record saved before they were recorded, one per attempt it holds)
+and gives False if any is off, otherwise None if any is unknown or unrecorded,
+otherwise True. A RunWriter resumed under different flags succeeds; a
 resume that saves no game leaves run_details.json byte for byte unchanged; an
 attempt's settings join the record once, when it saves its first game of the
 pass, so a first attempt that saved no game leaves nothing; and an earlier
@@ -13,10 +16,14 @@ attempt that saved games without a record counts as unknown. Saved results
 merge every pass with games, and passes without a record make the answer
 unknown; canonical results add the source passes of
 reused games, compute nothing until the property is read and hand out a copy.
+When ``--xla_load_autotune_cache_from=<path>`` is set, capture scrubs the path
+to ``sha256:<digest>`` and records ``autotune_cache_sha256_by_attempt``, which
+merge and loaded results preserve and pad with None across mixed attempts.
 Training's declared_xla_flags value is the same string. No game is played.
 """
 
 # pyright: reportPrivateUsage=false
+import hashlib
 import json
 from pathlib import Path
 from typing import cast
@@ -24,6 +31,7 @@ from typing import cast
 import pytest
 from tests.evaluation.test_result_access import _fixture, _save
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.evaluation.results import load_results
 from marl_battlegrounds.evaluation.run_writer import RunWriter
 from marl_battlegrounds.evaluation.runtime_provenance import (
@@ -33,6 +41,7 @@ from marl_battlegrounds.evaluation.runtime_provenance import (
 )
 
 ON = "--xla_gpu_deterministic_ops=true"
+OPTIONS = outer_jit_compiler_options()
 
 
 @pytest.mark.parametrize(
@@ -55,19 +64,28 @@ def test_flag_parsing(flags: str, state: bool | None) -> None:
 
 def test_capture_records_the_whole_string(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XLA_FLAGS", f"{ON}  --xla_dump_to=/tmp/x")
-    assert capture_execution_settings() == {
+    assert capture_execution_settings(OPTIONS) == {
+        "compiler_options_by_attempt": [OPTIONS],
         "declared_xla_flags_by_attempt": [f"{ON}  --xla_dump_to=/tmp/x"],
         "declared_gpu_deterministic_ops": True,
     }
     monkeypatch.delenv("XLA_FLAGS")
-    assert capture_execution_settings() == {
+    assert capture_execution_settings(OPTIONS) == {
+        "compiler_options_by_attempt": [OPTIONS],
         "declared_xla_flags_by_attempt": [""],
         "declared_gpu_deterministic_ops": False,
     }
+    given = dict(OPTIONS)
+    recorded = capture_execution_settings(given)["compiler_options_by_attempt"]
+    given["xla_gpu_autotune_level"] = 4
+    assert recorded == [OPTIONS]
+    assert capture_execution_settings({})["compiler_options_by_attempt"] == [{}]
+    assert capture_execution_settings(None)["compiler_options_by_attempt"] == [None]
 
 
 def _settings(flags: str) -> dict[str, object]:
     return {
+        "compiler_options_by_attempt": [OPTIONS],
         "declared_xla_flags_by_attempt": [flags],
         "declared_gpu_deterministic_ops": declared_gpu_deterministic_ops(flags),
     }
@@ -76,6 +94,7 @@ def _settings(flags: str) -> dict[str, object]:
 def test_merge_rule() -> None:
     on, off = _settings(ON), _settings("")
     assert merge_execution_settings([on, on]) == {
+        "compiler_options_by_attempt": [OPTIONS, OPTIONS],
         "declared_xla_flags_by_attempt": [ON, ON],
         "declared_gpu_deterministic_ops": True,
     }
@@ -90,7 +109,15 @@ def test_merge_rule() -> None:
         merge_execution_settings([None, off, on])["declared_gpu_deterministic_ops"]
         is False
     )
+    old = {"declared_xla_flags_by_attempt": [ON, ""]}  # saved before the options
+    assert merge_execution_settings([old, None, on])["compiler_options_by_attempt"] == [
+        None,
+        None,
+        None,
+        OPTIONS,
+    ]
     assert merge_execution_settings([]) == {
+        "compiler_options_by_attempt": [],
         "declared_xla_flags_by_attempt": [],
         "declared_gpu_deterministic_ops": None,
     }
@@ -133,6 +160,7 @@ def test_resumed_attempt_with_games_joins_the_record(tmp_path: Path) -> None:
         _save_game(resumed, 2)
         _save_game(resumed, 3)
     assert _saved_settings(path) == {
+        "compiler_options_by_attempt": [OPTIONS, OPTIONS],
         "declared_xla_flags_by_attempt": [ON, ""],
         "declared_gpu_deterministic_ops": False,
     }
@@ -146,6 +174,7 @@ def test_attempt_without_games_leaves_no_record(tmp_path: Path) -> None:
     ) as resumed:
         _save_game(resumed, 1)
     assert _saved_settings(path) == {
+        "compiler_options_by_attempt": [OPTIONS],
         "declared_xla_flags_by_attempt": [ON],
         "declared_gpu_deterministic_ops": True,
     }
@@ -160,6 +189,7 @@ def test_earlier_attempt_with_games_and_no_record_is_unknown(tmp_path: Path) -> 
     ) as resumed:
         _save_game(resumed, 2)
     assert _saved_settings(path) == {
+        "compiler_options_by_attempt": [None, OPTIONS],
         "declared_xla_flags_by_attempt": [None, ON],
         "declared_gpu_deterministic_ops": None,
     }
@@ -187,6 +217,10 @@ def test_results_merge_every_pass_with_games(
     settings = load_results(directory).execution_settings
     assert settings["declared_gpu_deterministic_ops"] is state
     assert len(settings["declared_xla_flags_by_attempt"]) == 2  # pyright: ignore[reportArgumentType]
+    assert settings["compiler_options_by_attempt"] == [
+        OPTIONS,
+        OPTIONS if second else None,
+    ]
 
 
 def test_training_identity_reads_the_same_string(
@@ -222,5 +256,46 @@ def test_canonical_results_merge_source_passes_only_when_asked(
     attempts = settings["declared_xla_flags_by_attempt"]
     assert isinstance(attempts, list) and attempts and set(attempts) == {None}  # pyright: ignore[reportUnknownArgumentType]
     assert settings["declared_gpu_deterministic_ops"] is None
+    assert set(settings["compiler_options_by_attempt"]) == {None}  # pyright: ignore[reportArgumentType]
     settings["declared_xla_flags_by_attempt"] = []
     assert results.execution_settings["declared_xla_flags_by_attempt"] == attempts
+
+
+def test_capture_merge_and_results_scrub_autotune_cache_path_and_keep_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table = tmp_path / "eval_table.txt"
+    payload = b"version: 3\nresults {}\n"
+    table.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setenv("XLA_FLAGS", f"--xla_load_autotune_cache_from={table}")
+
+    tuned_options = outer_jit_compiler_options()
+    captured = capture_execution_settings(tuned_options)
+    assert captured == {
+        "compiler_options_by_attempt": [tuned_options],
+        "declared_xla_flags_by_attempt": [
+            f"--xla_load_autotune_cache_from=sha256:{digest}"
+        ],
+        "declared_gpu_deterministic_ops": False,
+        "autotune_cache_sha256_by_attempt": [digest],
+    }
+    assert str(table) not in str(captured)
+
+    plain = _settings("")
+    assert "autotune_cache_sha256_by_attempt" not in merge_execution_settings([plain])
+    merged = merge_execution_settings([plain, captured, None])
+    assert merged["autotune_cache_sha256_by_attempt"] == [None, digest, None]
+
+    directory, manifest = _fixture(tmp_path, modes=("none", "none"))
+    for entry, record in zip(
+        manifest["passes"].values(), (plain, captured), strict=True
+    ):
+        entry["details"]["execution_settings"] = record
+    _save(directory, manifest)
+    loaded = load_results(directory).execution_settings
+    assert loaded["autotune_cache_sha256_by_attempt"] == [None, digest]
+    assert loaded["declared_xla_flags_by_attempt"] == [
+        "",
+        f"--xla_load_autotune_cache_from=sha256:{digest}",
+    ]

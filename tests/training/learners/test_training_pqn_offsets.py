@@ -54,7 +54,6 @@ def test_offset_schedule_saves_and_recovery_through_the_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from marl_battlegrounds import training
-    from marl_battlegrounds.training import collection as collection_module
     from marl_battlegrounds.training import runner
 
     _fixed_identity(monkeypatch)
@@ -75,13 +74,17 @@ def test_offset_schedule_saves_and_recovery_through_the_runner(
     )
     lengths: list[int] = []
     saves: dict[Path, dict[int, Tree]] = {}
-    original_collect = collection_module.collect_training_rollout
+    original_dispatch = runner._Run._dispatch_block
     original_save = runner._Run.save
     stop = tmp_path / "interrupted"
 
-    def collect(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        lengths.append(kwargs["length"])
-        return original_collect(*args, **kwargs)
+    def dispatch(
+        execution: runner._Run,
+        state: Any,  # noqa: ANN401
+        length: int,
+    ) -> Any:  # noqa: ANN401
+        lengths.append(length)
+        return original_dispatch(execution, state, length)
 
     def save(execution: runner._Run) -> Path:
         checkpoint = original_save(execution)
@@ -93,7 +96,7 @@ def test_offset_schedule_saves_and_recovery_through_the_runner(
             raise KeyboardInterrupt("Declared stop after the save at 40")
         return checkpoint
 
-    monkeypatch.setattr(collection_module, "collect_training_rollout", collect)
+    monkeypatch.setattr(runner._Run, "_dispatch_block", dispatch)
     monkeypatch.setattr(runner._Run, "save", save)
     reference = training.train(
         replace(config, validation_opponents=None), output_dir=tmp_path / "reference"

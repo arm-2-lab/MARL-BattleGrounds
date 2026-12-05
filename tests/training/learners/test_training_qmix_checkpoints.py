@@ -57,6 +57,7 @@ from tests.training.test_training_checkpoints import (
 )
 
 import marl_battlegrounds.training.checkpoints as checkpoints
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds._method_loading import load_method
 from marl_battlegrounds.baselines import qmix
 from marl_battlegrounds.baselines.actions import categorical_action_mask, encode_actions
@@ -72,7 +73,6 @@ from marl_battlegrounds.training import make_training_schedule, prepare_training
 from marl_battlegrounds.training import qmix_learner as learner
 from marl_battlegrounds.training._compilation import (
     execution_identity,
-    training_compiler_options,
 )
 from marl_battlegrounds.training._content import PreparedTrainingContent
 from marl_battlegrounds.training.checkpoints import (
@@ -151,7 +151,7 @@ def _update() -> Update:
         Update,
         jax.jit(
             partial(learner.update_qmix_learner, qmix=_CONFIG),
-            compiler_options=training_compiler_options(),
+            compiler_options=outer_jit_compiler_options(),
         ),
     )
 
@@ -296,7 +296,7 @@ import jax, jax.numpy as jnp, numpy as np
 from marl_battlegrounds.baselines import qmix
 from marl_battlegrounds.training import make_training_schedule, prepare_training_content
 from marl_battlegrounds.training import qmix_learner
-from marl_battlegrounds.training._compilation import training_compiler_options
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.training.checkpoints import restore_checkpoint
 from marl_battlegrounds.training.collection import collect_training_rollout
 
@@ -331,7 +331,7 @@ restored = restore_checkpoint(
 )
 update = jax.jit(
     partial(qmix_learner.update_qmix_learner, qmix=config),
-    compiler_options=training_compiler_options(),
+    compiler_options=outer_jit_compiler_options(),
 )
 carry, rollout = collect_training_rollout(collection, restored.state.carry, length=4)
 state, _ = update(restored.state, carry, rollout)

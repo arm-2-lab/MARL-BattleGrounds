@@ -201,7 +201,10 @@ from marl_battlegrounds.training._checkpoint_metadata import (
 from marl_battlegrounds.training._checkpoint_metadata import (
     saved_training_config as saved_training_config,
 )
-from marl_battlegrounds.training._compilation import execution_identity
+from marl_battlegrounds.training._compilation import (
+    continuation_compiler_change,
+    execution_identity,
+)
 
 if TYPE_CHECKING:
     from marl_battlegrounds.evaluation.policy_execution import System
@@ -1371,6 +1374,7 @@ def restore_checkpoint(
     qmix: QMIXConfig | None = None,
     pqn: PQNConfig | None = None,
     _source_compatibility: Mapping[str, object] | None = None,
+    _compiler_change: Mapping[str, object] | None = None,
 ) -> RestoredCheckpoint:
     """Fully validate and restore numerical state without changing any files.
 
@@ -1447,7 +1451,14 @@ def restore_checkpoint(
         Private checked continuation transition. None keeps exact source
         equality. The separate continuation route supplies a record from
         continuation_source_compatibility; this function verifies it again.
-        Dependencies, execution, scientific config and payload checks stay exact.
+        Dependencies, scientific config and payload checks stay exact.
+    _compiler_change : mapping or None, default=None
+        Private checked execution transition. None keeps exact execution
+        equality, as a plain resume needs. The separate continuation route
+        supplies a record from continuation_compiler_change; this function
+        verifies it again against the saved and expected identities, then
+        accepts a saved execution that differs only in its compiler options
+        (and in an nvidia-cublas version the parent never recorded).
 
     Returns
     -------
@@ -1516,9 +1527,16 @@ def restore_checkpoint(
         )
         if dict(_source_compatibility) != checked_transition:
             raise ValueError("Continuation source compatibility evidence differs")
+    if _compiler_change is not None and dict(
+        _compiler_change
+    ) != continuation_compiler_change(
+        saved_metadata.get("execution"), expected["execution"]
+    ):
+        raise ValueError("Continuation compiler change evidence differs")
     for key, value in expected.items():
         if saved_metadata.get(key) != value and not (
-            key == "source" and _source_compatibility is not None
+            (key == "source" and _source_compatibility is not None)
+            or (key == "execution" and _compiler_change is not None)
         ):
             raise ValueError("Checkpoint execution metadata differs")
     _check_method_settings(method, qmix, pqn)
@@ -2196,6 +2214,10 @@ def export_actor(
         description. Unsafe or unclassified required metadata is refused.
         Ordinary trainer checkpoints often contain private host paths; this
         narrow route does not silently strip those records or approve release.
+        Execution identities saved with ``--xla_load_autotune_cache_from``
+        record the table's ``sha256:<digest>`` token and
+        ``autotune_cache_sha256`` instead of the local file path, so those
+        checkpoints pass anonymous export cleanly.
 
     Returns
     -------

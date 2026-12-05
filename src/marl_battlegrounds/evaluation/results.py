@@ -7,7 +7,8 @@ Head-to-head views count saved outcomes and points; their matrix is a plain pivo
 ``system_metrics`` shows every System's metric columns from its own side (each
 System as Team A, through ``metric_catalog.mirror_metric``), combines games by
 each column's ``summary_weight`` and resamples whole spawn pairs for intervals.
-``execution_settings`` reports whether deterministic GPU mode was declared.
+``execution_settings`` reports each attempt's compiler options and whether
+deterministic GPU mode was declared.
 ``table("policy_assignments")`` and the member columns of
 ``system_metrics(by="game")`` say which member of a pool or team played each
 slot of each saved game (``_member_labels``, ``_game_members``).
@@ -2403,12 +2404,23 @@ class _View:
                 )
             cached = merge_execution_settings(records)
             self._settings_cache = cached
-        return {
+        copied: dict[str, object] = {
+            "compiler_options_by_attempt": [
+                dict(cast(Mapping[str, object], options))
+                if isinstance(options, Mapping)
+                else None
+                for options in cast(list[object], cached["compiler_options_by_attempt"])
+            ],
             "declared_xla_flags_by_attempt": list(
                 cast(list[object], cached["declared_xla_flags_by_attempt"])
             ),
             "declared_gpu_deterministic_ops": cached["declared_gpu_deterministic_ops"],
         }
+        if "autotune_cache_sha256_by_attempt" in cached:
+            copied["autotune_cache_sha256_by_attempt"] = list(
+                cast(list[object], cached["autotune_cache_sha256_by_attempt"])
+            )
+        return copied
 
     def _rankings(self, rows: int) -> Iterator[Row]:
         """Add exact competition ranks from saved unrounded Elo, without fitting."""
@@ -2721,19 +2733,26 @@ class _ResultAccess:
 
     @property
     def execution_settings(self) -> dict[str, object]:
-        """Say whether XLA's deterministic GPU mode was declared for these games.
+        """Say how these games' programs were compiled and run.
 
         Returns
         -------
         dict
-            ``declared_gpu_deterministic_ops``: True when every attempt of
+            ``compiler_options_by_attempt``: each attempt's compiler options
+            for its outer programs (outer_jit_compiler_options, the policy
+            training uses) in pass order, with None for an attempt saved
+            before they were recorded. ``declared_gpu_deterministic_ops``:
+            True when every attempt of
             every pass with games declared ``--xla_gpu_deterministic_ops``,
             False when any declared it off or left it out, and None when any
             attempt saved no record (runs made before this record existed) or
             used an unknown spelling. ``declared_xla_flags_by_attempt``: each
-            attempt's whole XLA_FLAGS string in pass order, with None for an
-            attempt without a record. Canonical results include the source
-            passes of reused games.
+            attempt's XLA_FLAGS string in pass order (with any autotune cache
+            path replaced by ``sha256:<digest>`` or ``redacted``), with None
+            for an attempt without a record. When any attempt loaded an
+            autotune table, ``autotune_cache_sha256_by_attempt`` lists each
+            attempt's table SHA-256 digest (None for attempts without one).
+            Canonical results include the source passes of reused games.
 
         Notes
         -----

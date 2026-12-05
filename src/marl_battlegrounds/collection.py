@@ -888,6 +888,10 @@ def collect_rollout(
         compilation. Settings enter the compiled-chunk cache key; changing
         them creates a separate kernel. Callbacks stay pure and composable.
         Built-in training uses this route to keep recovery compilation stable.
+        The writer's replay records name these options (an empty mapping for
+        JAX's defaults) unless the pass already holds its own provenance. The
+        writer forgets them when this call returns, so replays written later
+        through the same writer record None (not known).
 
     Returns
     -------
@@ -928,6 +932,7 @@ def collect_rollout(
     if not total:
         return carry, _zeros_from_shape(prepared.transition, capacity, 0)
     writer._collection_active = True  # pyright: ignore[reportPrivateUsage]
+    writer._compiler_options = dict(options)  # pyright: ignore[reportPrivateUsage]
     try:
         return _collect(
             step_fn,
@@ -944,3 +949,4 @@ def collect_rollout(
         raise
     finally:
         writer._collection_active = False  # pyright: ignore[reportPrivateUsage]
+        writer._compiler_options = None  # pyright: ignore[reportPrivateUsage]

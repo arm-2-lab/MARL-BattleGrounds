@@ -685,6 +685,7 @@ def test_completed_random_games_resume_without_new_experience(
     def forbidden(*args: object, **kwargs: object) -> Any:  # noqa: ANN401
         pytest.fail("Completed final recovery must not collect or evaluate new games")
 
+    monkeypatch.setattr(runner._Run, "_dispatch_block", forbidden)
     monkeypatch.setattr(collection, "collect_training_rollout", forbidden)
     monkeypatch.setattr(evaluator, "evaluate", forbidden)
     restored = runner.train(resume_from=checkpoint)

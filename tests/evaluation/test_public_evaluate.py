@@ -8,19 +8,24 @@ exact sources at depth 0.0 records 5.0, the depth for map-built games, so it
 resumes only with the depth omitted (0.0 "differs", 5.0 "conflicts"). An actor
 trained before Red Zone (actor input schema 1) and a current actor play one
 evaluate call at recorded depths 0.0 and 5.0, and the second depth reuses the
-compiled System chunk. An in-memory evaluation creates no files, yet it still
-records its declared XLA flags in execution_settings and both methods' sampling
-facts, so its system_metrics rows never say "Sampling mechanism unknown" for
+compiled System chunk. The execution settings name the compiler options each
+route's games ran under: the shared policy on the JAX route, an empty mapping
+(JAX's defaults) on the host route. An in-memory evaluation creates no
+files, yet it still records its declared XLA flags in execution_settings and
+both methods' sampling facts, so its system_metrics rows never say "Sampling
+mechanism unknown" for
 built-in methods; with verified pairs, built-in methods give "Available"
 intervals and a custom Policy gives "Conditional: Sampling not verified" in
-both point_margin_summary and system_metrics.
+both point_margin_summary and system_metrics. Refills in one evaluate call
+reuse the call's prepared authored start, and the next call prepares its own,
+with the same games and metrics as a call that prepares it again for every refill.
 """
 
 import csv
 import io
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from importlib import import_module
 from pathlib import Path
@@ -32,9 +37,16 @@ import numpy as np
 import pytest
 from jax import Array
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.baselines import ppo
 from marl_battlegrounds.core import env as core
-from marl_battlegrounds.core.types import TASK_MODE_OUTCOME_DRAW, ActionMask, EnvConfig
+from marl_battlegrounds.core.types import (
+    TASK_MODE_OUTCOME_DRAW,
+    ActionMask,
+    EnvConfig,
+    EnvState,
+)
+from marl_battlegrounds.evaluation import EvaluationResult
 from marl_battlegrounds.evaluation._recording.recording_context import (
     capture_recording_provenance,
 )
@@ -286,6 +298,9 @@ def test_repeated_evaluation_reuses_kernels_when_capture_selections_change(
         run_id="selection-reuse-proof",
     )
     assert (evaluator._reset._cache_size(), kernel._cache_size()) == cache_sizes
+    assert first.execution_settings["compiler_options_by_attempt"] == [
+        outer_jit_compiler_options() if execution == "jax" else {}
+    ]
     assert first.episodes == second.episodes
     assert tuple(row.episode_length for row in second.episodes) == (1, 2, 2)
     np.testing.assert_array_equal(first.full_metrics["episode_id"], (1,))
@@ -552,6 +567,50 @@ def test_authored_nonzero_initial_epoch_preserves_scores_and_local_length() -> N
         assert row["frame_index"] == str(index)
         assert row["simulator_step_count"] == str(tick)
         assert float(row["episode_length"]) == index
+
+
+def test_refills_reuse_the_calls_authored_start_without_changing_games(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evaluator = import_module("marl_battlegrounds.evaluation.evaluate")
+    config = _config(7)
+    state, _, _, _ = core.reset(config, jax.random.key(0))
+    episodes = tuple(EpisodeSpec(i, config, initial_state=state) for i in (1, 2, 3))
+    prepare = core.initialize_scenario_state
+    calls: list[None] = []
+
+    def counted(initial_state: EnvState, env_config: EnvConfig) -> object:
+        calls.append(None)
+        return prepare(initial_state, env_config)
+
+    def play() -> EvaluationResult:
+        return evaluate_episodes(
+            policy("random"),
+            policy("random"),
+            episodes,
+            num_envs=1,
+            chunk_size=4,
+            run_id="refills",
+        )
+
+    monkeypatch.setattr(core, "initialize_scenario_state", counted)
+    cached = play()
+    assert len(calls) == 1
+    assert play().episodes == cached.episodes
+    assert len(calls) == 2
+    original = evaluator._initial_snapshots
+
+    def uncached(specs: Sequence[EpisodeSpec], keys: Array, authored: object) -> object:
+        del authored
+        return original(specs, keys, {})
+
+    monkeypatch.setattr(evaluator, "_initial_snapshots", uncached)
+    fresh = play()
+    assert len(calls) == 5
+    assert fresh.episodes == cached.episodes
+    assert fresh.priority_metrics.keys() == cached.priority_metrics.keys()
+    for name, values in cached.priority_metrics.items():
+        np.testing.assert_array_equal(fresh.priority_metrics[name], values)
 
 
 def test_invalid_selection_and_schedule_fail_before_policy_execution() -> None:

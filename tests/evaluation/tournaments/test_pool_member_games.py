@@ -12,6 +12,9 @@ the same pool inside a team, or with learner outputs kept, keeps the per-slot
 route. Only Policies and declared,
 reset-free, leading-B members are row-safe; a wrapper that copies the marker
 is not. The built-in PPO, QMIX and PQN actor factories declare their hooks.
+The one-pass partitioned pool executor must also match the full-batch route
+bit-for-bit across active, idle, mixed row-safe/non-row-safe members, invalid
+games, inactive slots and out-of-range choices.
 """
 
 # pyright: reportPrivateUsage=false
@@ -34,12 +37,14 @@ from marl_battlegrounds.evaluation.policy_execution import (
     SystemInput,
     SystemOutput,
     _adapter_template,
-    _compact_jax_apply,
+    _compact_jax_pool_member,
     _composed_jax_apply,
     _declare_lane_independent,
     _execution,
     _initial_memory,
     _jax_apply,
+    _member_keys,
+    _partition_pool_games,
     _row_safe,
     _slot_keys,
     policy,
@@ -120,19 +125,46 @@ def _both_routes(
         return leaf + jnp.arange(leaf.size, dtype=leaf.dtype).reshape(leaf.shape)
 
     memory = jax.tree.map(varied, memory)
-    arguments = (
-        execution,
-        member.variables,
-        template,
-        memory,
-        child,
-        keys,
-        _slot_keys(keys),
-    )
+    slot_keys = _slot_keys(keys)
     full = cast(
-        SystemOutput, _composed_jax_apply(*arguments, keep_learning_outputs=False)
+        SystemOutput,
+        _composed_jax_apply(
+            execution,
+            member.variables,
+            template,
+            memory,
+            child,
+            _member_keys(keys, 0),
+            slot_keys,
+            keep_learning_outputs=False,
+        ),
     )
-    compact = cast(SystemOutput, _compact_jax_apply(*arguments))
+    padded_games, starts, counts = _partition_pool_games(
+        inputs.valid, owned, jnp.zeros(size, jnp.int32), 1
+    )
+    zero = jnp.zeros((size, 5), jnp.int32)
+    actions, ids, next_memory = cast(
+        tuple[ActorAction, Array, Tree],
+        _compact_jax_pool_member(
+            execution,
+            member.variables,
+            template,
+            memory,
+            inputs,
+            owned,
+            keys,
+            slot_keys,
+            padded_games,
+            starts[0],
+            counts[0],
+            ActorAction(zero, zero, zero),
+            jnp.full((size, 5), -1, jnp.int32),
+            0,
+            0,
+            -1,
+        ),
+    )
+    compact = SystemOutput(actions, next_memory, policy_ids=ids)
     return full, compact, child
 
 
@@ -277,3 +309,77 @@ def test_built_in_actor_factories_declare_lane_independent_hooks() -> None:
     )
     for system in systems:
         assert getattr(system.apply, "_marl_lane_independent", None) is system.apply
+
+
+def test_partitioned_pool_matches_full_batch_with_idle_and_mixed_members() -> None:
+    size = 48
+    inputs = _inputs(size)
+    valid = jnp.ones(size, jnp.bool_).at[jnp.asarray([2, 19, 47])].set(False)
+    active = inputs.active_mask.at[5, 4].set(False).at[12, 0].set(False)
+    inputs = inputs._replace(valid=valid, active_mask=active)
+    members = (
+        _policy_member(),
+        _lane_member(),
+        _policy_member(),
+        _lane_member(),
+        _lane_member(reset=True),
+        _policy_member(),
+    )
+    pool_sys = marl_bgs.pool({member: 1.0 for member in members})
+    execution = _execution(pool_sys)
+    template = _adapter_template(pool_sys)
+    keys = jax.random.split(jax.random.key(31), size)
+    memory = _initial_memory(execution, pool_sys.variables, template, inputs, keys)
+    # Assign active games to members 0, 1, 4, 5; keep members 2 and 3 idle;
+    # include out-of-range choices on two games to check sentinel clamping.
+    choices = np.full(size, 0, dtype=np.int32)
+    choices[1::4] = 1
+    choices[2::4] = 4
+    choices[3::4] = 5
+    choices[7] = -1
+    choices[23] = 99
+    memory = memory._replace(choice=jnp.asarray(choices, jnp.int32))
+
+    def run_pool(
+        mem: object,
+        inp: SystemInput,
+        key: jax.Array,
+        *,
+        keep_learning_outputs: bool,
+    ) -> SystemOutput:
+        return _jax_apply(
+            execution,
+            pool_sys.variables,
+            template,
+            mem,
+            inp,
+            key,
+            key,
+            jnp.zeros(size, jnp.bool_),
+            keep_learning_outputs=keep_learning_outputs,
+        )
+
+    full = cast(
+        SystemOutput,
+        jax.jit(lambda m, inp, k: run_pool(m, inp, k, keep_learning_outputs=True))(  # pyright: ignore[reportUnknownLambdaType,reportUnknownArgumentType]
+            memory, inputs, keys
+        ),
+    )
+    partitioned = cast(
+        SystemOutput,
+        jax.jit(lambda m, inp, k: run_pool(m, inp, k, keep_learning_outputs=False))(  # pyright: ignore[reportUnknownLambdaType,reportUnknownArgumentType]
+            memory, inputs, keys
+        ),
+    )
+    for full_head, part_head in zip(full.actions, partitioned.actions, strict=True):
+        np.testing.assert_array_equal(np.asarray(part_head), np.asarray(full_head))
+    np.testing.assert_array_equal(
+        np.asarray(partitioned.policy_ids), np.asarray(full.policy_ids)
+    )
+    for full_leaf, part_leaf in zip(
+        jax.tree.leaves(full.next_memory),
+        jax.tree.leaves(partitioned.next_memory),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(np.asarray(part_leaf), np.asarray(full_leaf))
+    assert partitioned.learning_outputs == ()

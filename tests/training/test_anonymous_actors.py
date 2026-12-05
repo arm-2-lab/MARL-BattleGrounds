@@ -2,7 +2,11 @@
 
 Use real PPO/QMIX/PQN payloads from the shared save fixture. The safe original
 metadata is built through current schema owners; it is not a claim that every
-historical run is anonymous. No training update or scientific result is produced.
+historical run is anonymous. An execution record saved before the matrix-product
+setting and the nvidia-cublas version existed still exports, and a checkpoint
+saved with an opt-in autotune cache exports cleanly with its digest and without
+local paths; an unknown compiler option refuses. No training update or
+scientific result is produced.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from tests.training.test_training_checkpoint_writes import saved_family as saved
 
 from marl_battlegrounds.training import checkpoints
 from marl_battlegrounds.training._anonymous import _binding
+from marl_battlegrounds.training._compilation import execution_identity
 from marl_battlegrounds.training._content import (
     TrainingContentBinding,
     pinned_opponent_evidence,
@@ -273,7 +278,7 @@ def test_anonymous_admission_refuses_unknown_private_and_broken_origins(
         assert not (tmp_path / "unclassified").exists()
     from marl_battlegrounds.training._compilation import execution_identity
 
-    for name in ("schema_version", "declared_xla_flags"):
+    for name in ("schema_version", "declared_xla_flags", "nvidia_cublas"):
         changed = copy.deepcopy(original_checkpoint)
         changed["metadata"]["execution"] = execution_identity()
         changed["metadata"]["execution"][name] = {"private_note": "Ada Example"}
@@ -285,6 +290,27 @@ def test_anonymous_admission_refuses_unknown_private_and_broken_origins(
                 checkpoint, output_dir=tmp_path / "unclassified/actor", anonymous=True
             )
         assert not (tmp_path / "unclassified").exists()
+    unknown = copy.deepcopy(original_checkpoint)
+    unknown["metadata"]["execution"] = execution_identity()
+    unknown["metadata"]["execution"]["compiler_options"]["xla_other_setting"] = 1
+    (checkpoint / "checkpoint_details.json").write_bytes(
+        checkpoints._json_bytes(_signed(unknown))
+    )
+    with pytest.raises(ValueError, match="unclassified"):
+        checkpoints.export_actor(
+            checkpoint, output_dir=tmp_path / "unclassified/actor", anonymous=True
+        )
+    assert not (tmp_path / "unclassified").exists()
+    older = copy.deepcopy(original_checkpoint)
+    older["metadata"]["execution"] = execution_identity()
+    del older["metadata"]["execution"]["nvidia_cublas"]
+    del older["metadata"]["execution"]["compiler_options"]["xla_gpu_enable_triton_gemm"]
+    (checkpoint / "checkpoint_details.json").write_bytes(
+        checkpoints._json_bytes(_signed(older))
+    )
+    checkpoints.export_actor(
+        checkpoint, output_dir=tmp_path / "older-execution/actor", anonymous=True
+    )
     for section, key, value in (
         ("counters", "updates", {"private_note": "Ada Example"}),
         ("counters", "extra", "Ada Example"),
@@ -560,3 +586,49 @@ def test_anonymous_storage_scalar_types_and_nested_duplicate_json() -> None:
     )
     with pytest.raises(ValueError, match="cannot be decoded"):
         _orbax_metadata({encoded: duplicate}, "actor/_sharding")
+
+
+def test_anonymous_export_accepts_checkpoint_saved_with_autotune_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    saved_family: tuple[Any, Any, dict[str, Any], dict[str, Any]],
+) -> None:
+    table = tmp_path / "private_table.txt"
+    payload = b"version: 3\nresults {}\n"
+    table.write_bytes(payload)
+    digest = sha256(payload).hexdigest()
+    monkeypatch.setenv("XLA_FLAGS", f"--xla_load_autotune_cache_from={table}")
+
+    collection, state, metadata, settings = saved_family
+    updated_metadata = copy.deepcopy(metadata)
+    updated_metadata["execution"] = execution_identity()
+    checkpoint, binding = _safe_checkpoint(
+        tmp_path, (collection, state, updated_metadata, settings)
+    )
+    anonymous = checkpoints.export_actor(
+        checkpoint, output_dir=tmp_path / "review/actor", anonymous=True
+    )
+    repeated = checkpoints.export_actor(
+        anonymous, output_dir=tmp_path / "review/repeated", anonymous=True
+    )
+    assert checkpoints.read_checkpoint_details(
+        anonymous
+    ) == checkpoints.read_checkpoint_details(repeated)
+
+    origin_file = next((anonymous / "origin").glob("*/checkpoint_details.json"))
+    origin_text = origin_file.read_text(encoding="utf-8")
+    assert str(table) not in origin_text
+    execution = json.loads(origin_text)["metadata"]["execution"]
+    assert execution["autotune_cache_sha256"] == digest
+    assert execution["compiler_options"]["xla_fail_on_autotune_cache_miss"] is True
+    assert (
+        execution["declared_xla_flags"]
+        == f"--xla_load_autotune_cache_from=sha256:{digest}"
+    )
+
+    moved = tmp_path / "relocated"
+    anonymous.rename(moved)
+    system = checkpoints.load_system(moved)
+    assert pinned_opponent_evidence(binding, system, export=moved)["source"] == (
+        "verified export"
+    )

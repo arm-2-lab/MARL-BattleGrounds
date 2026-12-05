@@ -81,11 +81,17 @@ _TOURNAMENT_PROTOCOL: dict[str, Any] = {
 # The settings of each method's tournament policy run, with its seed
 # (scripts/paper_experiments/hyperparameter_search.md, Final Policies). recipe=default
 # applies them over the dataclass defaults; every value is that run's saved
-# one. For QMIX that run's recipe differs from the method's final recipe
+# one, including its recovery-save interval (25 PPO updates, 1600 QMIX and
+# PQN-VDN optimizer steps). These presets export an actor at every save, so
+# pinning it keeps them exporting one at least every 5 million steps, as the
+# tournament rules ask (every 409,600 steps for PPO, 819,200 for QMIX and
+# 3,276,800 for PQN-VDN), whatever the TrainConfig default. For QMIX that
+# run's recipe differs from the method's final recipe
 # (target copies every 128 updates instead of reward scale 10).
 SELECTED_RECIPES: dict[str, dict[str, Any]] = {
     "mappo": {
         **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 25,
         "seed": 20261002,
         "num_envs": 512,
         "reward": _PER_AGENT_REWARD,
@@ -93,6 +99,7 @@ SELECTED_RECIPES: dict[str, dict[str, Any]] = {
     },
     "ippo": {
         **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 25,
         "seed": 20261001,
         "num_envs": 512,
         "reward": _PER_AGENT_REWARD,
@@ -100,6 +107,7 @@ SELECTED_RECIPES: dict[str, dict[str, Any]] = {
     },
     "ff_mappo": {
         **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 25,
         "seed": 12259871,
         "num_envs": 512,
         "reward": _TEAM_REWARD,
@@ -107,6 +115,7 @@ SELECTED_RECIPES: dict[str, dict[str, Any]] = {
     },
     "ff_ippo": {
         **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 25,
         "seed": 20261001,
         "num_envs": 512,
         "reward": _PER_AGENT_REWARD,
@@ -116,6 +125,7 @@ SELECTED_RECIPES: dict[str, dict[str, Any]] = {
     # seed and reward without tuning of its own, with one actor per class.
     "happo": {
         **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 25,
         "seed": 20261002,
         "num_envs": 512,
         "reward": _PER_AGENT_REWARD,
@@ -126,6 +136,7 @@ SELECTED_RECIPES: dict[str, dict[str, Any]] = {
     # rounds, are the only change.
     "tarmac": {
         **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 25,
         "seed": 20261002,
         "num_envs": 512,
         "reward": _PER_AGENT_REWARD,
@@ -133,6 +144,7 @@ SELECTED_RECIPES: dict[str, dict[str, Any]] = {
     },
     "qmix": {
         **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 1600,
         "seed": 12259871,
         "num_envs": 768,
         "reward": _TEAM_REWARD,
@@ -156,6 +168,7 @@ SELECTED_RECIPES: dict[str, dict[str, Any]] = {
     },
     "pqn_vdn": {
         **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 1600,
         "seed": 12259871,
         "num_envs": 768,
         "reward": _TEAM_REWARD,

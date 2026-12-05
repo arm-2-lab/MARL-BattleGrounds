@@ -18,7 +18,10 @@ and draws pqn_curves from scalar columns only, keeping the used_exposure
 dictionary out of the CSV. Progress checks give each validation opponent its
 own points, margin and kills per game, averaging its map cells equally; their
 Red Zone columns are None for a Capture the Flag check, whose points are
-captures.
+captures. Incremental cached reports re-verify the committed log prefix by
+SHA-256, fall back to a full read on any prefix change, reject non-finite
+numbers (including float overflow) and clear cached state while recovery is
+open.
 """
 
 import json
@@ -847,3 +850,170 @@ def test_progress_checks_give_each_opponent_its_own_points_and_kills(
         None,
     )
     assert capture_the_flag["margin"] == check["margin"]
+
+
+def test_incremental_report_cache_verifies_prefix_and_rejects_nonfinite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    import marl_battlegrounds.training._checkpoint_metadata as ckpt_meta
+    import marl_battlegrounds.training.analysis as analysis_mod
+    from marl_battlegrounds.training.analysis import (
+        _analyze_run_cached,  # pyright: ignore[reportPrivateUsage]
+        _export_update_rows,  # pyright: ignore[reportPrivateUsage]
+        _refresh_summary_cached,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    run = tmp_path / "run"
+    ckpt = run / "checkpoints" / "step_1"
+    ckpt.mkdir(parents=True)
+    run_id = "cache-test-run"
+    (run / "run_details.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "config": {"method": "mappo", "seed": 1, "total_env_steps": 100},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run / "status.json").write_text(
+        json.dumps({"status": "running", "elapsed_seconds": 1.0, "wall_seconds": 1.0}),
+        encoding="utf-8",
+    )
+    (run / "latest_checkpoint.json").write_text("{}", encoding="utf-8")
+    log = run / "training_updates.jsonl"
+    saved_state: dict[str, Any] = {}
+
+    def fake_read_resume(path: str | Path, **_: object) -> tuple[Path, dict[str, Any]]:
+        assert Path(path).resolve() == run.resolve()
+        return ckpt, saved_state["saved"]
+
+    monkeypatch.setattr(ckpt_meta, "read_resume_checkpoint", fake_read_resume)
+
+    def write_rows(rows: list[dict[str, Any]]) -> None:
+        raw = "".join(json.dumps(r) + "\n" for r in rows).encode("utf-8")
+        log.write_bytes(raw)
+        cursor = {
+            "size_bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        saved_state["saved"] = {
+            "metadata": {"run_id": run_id, "log_cursors": {log.name: cursor}}
+        }
+
+    row1 = {
+        "env_steps": 10,
+        "elapsed_seconds": 1.0,
+        "training_seconds": 0.5,
+        "task_reward_mean": 1.5,
+        "shaping_mean": 0.2,
+        "opponent_results": [{"name": "a", "wins": 1}],
+    }
+    row2 = {
+        "env_steps": 20,
+        "elapsed_seconds": 2.0,
+        "training_seconds": 1.0,
+        "task_reward_mean": 2.5,
+        "shaping_mean": 0.3,
+        "opponent_results": [{"name": "a", "wins": 2}],
+    }
+    write_rows([row1])
+    out_cached = tmp_path / "out_cached"
+    out_cold = tmp_path / "out_cold"
+    _, cache = _analyze_run_cached(run, output_dir=out_cached, cache=None)
+    assert cache is not None and len(cache.scalar_rows) == 1
+
+    write_rows([row1, row2])
+    with pytest.MonkeyPatch.context() as fail_patch:
+
+        def boom(*_args: object, **_kwargs: object) -> Path:
+            raise OSError("disk full")
+
+        fail_patch.setattr(analysis_mod, "_write_summary", boom)
+        with pytest.raises(OSError, match="disk full"):
+            _analyze_run_cached(run, output_dir=out_cached, cache=cache)
+    assert len(cache.scalar_rows) == 1
+
+    res_cached, cache = _analyze_run_cached(run, output_dir=out_cached, cache=cache)
+    res_cold = analyze([run], output_dir=out_cold)
+    assert cache is not None and len(cache.scalar_rows) == 2
+    assert res_cached["runs"][0]["latest_update"] == row2
+    for key in ("curve", "cells", "exposure", "summary"):
+        assert (
+            Path(res_cached["artifacts"][key]).read_bytes()
+            == Path(res_cold["artifacts"][key]).read_bytes()
+        )
+
+    summary_cached, cache = _refresh_summary_cached(
+        run, output_dir=out_cached, cache=cache
+    )
+    summary_cold = refresh_summary([run], output_dir=out_cold)
+    assert cache is not None
+    assert summary_cached.read_bytes() == summary_cold.read_bytes()
+
+    row3 = {
+        "env_steps": 30,
+        "elapsed_seconds": 3.0,
+        "training_seconds": 1.5,
+        "task_reward_mean": 3.5,
+        "shaping_mean": 0.4,
+        "opponent_results": [{"name": "a", "wins": 3}],
+    }
+    write_rows([row1, row2, row3])
+    summary_appended, cache_after_append = _refresh_summary_cached(
+        run, output_dir=out_cached, cache=cache
+    )
+    summary_cold3 = refresh_summary([run], output_dir=out_cold)
+    assert cache_after_append is cache
+    assert summary_appended.read_bytes() == summary_cold3.read_bytes()
+    assert "3.0 seconds" in summary_appended.read_text(encoding="utf-8")
+
+    mutated_for_refresh = {**row1, "task_reward_mean": 7.5}
+    write_rows([mutated_for_refresh, row2, row3])
+    summary_mut, cache_after_mut = _refresh_summary_cached(
+        run, output_dir=out_cached, cache=cache
+    )
+    assert cache_after_mut is None
+    assert (
+        summary_mut.read_bytes()
+        == refresh_summary([run], output_dir=out_cold).read_bytes()
+    )
+
+    mutated = {**row1, "task_reward_mean": 9.5}
+    write_rows([mutated, row2])
+    out_mut = tmp_path / "out_mut"
+    res_mut, cache = _analyze_run_cached(run, output_dir=out_mut, cache=cache)
+    assert cache is not None
+    assert cache.scalar_rows[0]["task_reward_mean"] == 9.5
+    assert "9.5" in Path(res_mut["artifacts"]["curve"]).read_text(encoding="utf-8")
+
+    (run / "checkpoint_recovery.json").write_text(
+        json.dumps({"reason": "open"}), encoding="utf-8"
+    )
+    out_rec = tmp_path / "out_rec"
+    res_rec, rec_cache = _analyze_run_cached(run, output_dir=out_rec, cache=cache)
+    assert rec_cache is None
+    assert res_rec["runs"][0]["status"] == "recovering"
+    summary_rec, rec_summary_cache = _refresh_summary_cached(
+        run, output_dir=out_rec, cache=cache
+    )
+    assert rec_summary_cache is None
+    assert "recovering" in summary_rec.read_text(encoding="utf-8").lower()
+    (run / "checkpoint_recovery.json").unlink()
+
+    for bad in ("NaN", "Infinity", "-Infinity", "1e1000", "-1e1000"):
+        bad_raw = f'{{"env_steps": 10, "task_reward_mean": {bad}}}\n'.encode()
+        log.write_bytes(bad_raw)
+        cursor = {
+            "size_bytes": len(bad_raw),
+            "sha256": hashlib.sha256(bad_raw).hexdigest(),
+        }
+        saved_state["saved"] = {
+            "metadata": {"run_id": run_id, "log_cursors": {log.name: cursor}}
+        }
+        with pytest.raises(ValueError, match="Invalid accepted training update"):
+            _analyze_run_cached(run, output_dir=tmp_path / "out_bad", cache=None)
+        with pytest.raises(ValueError, match="Invalid accepted training update"):
+            list(_export_update_rows(run, include_archives=False))

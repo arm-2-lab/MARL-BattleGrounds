@@ -1,10 +1,13 @@
 """Check the scenarios experiment stage and shared authored-start preparation.
 
-Contracts: the evaluator builds one authored scenario start per batch for lanes
-that share the same start and configuration, keeps ordinary resets per lane, and
-stacks one row per lane; the packaged scenarios settings compose to the four
-built-in systems by default, to the nine-system Season 0 field plus Random
-with +field=season_0, whose six learned systems are the released model names,
+Contracts: the evaluator builds one authored scenario start for lanes that share
+the same start and configuration (the same start under another configuration is
+built again), reuses it for later batches given the same cache (one evaluate
+call) and builds it again for a new one, keeps ordinary
+resets per lane, and stacks one row per lane; the packaged scenarios settings
+compose to the four built-in systems by default, to the nine-system Season 0
+field plus Random with +field=season_0, whose six learned systems are the
+released model names,
 and with +field=season_0_local to the same field with models_dir filled into
 the six actor paths; the stage counts
 wins, draws and losses from Team A's outcome column and writes results.csv and
@@ -41,7 +44,7 @@ def composed(*overrides: str) -> DictConfig:
         return compose(config_name="scenarios", overrides=list(overrides))
 
 
-def test_shared_authored_start_is_built_once_per_batch(
+def test_shared_authored_start_is_built_once_per_evaluate_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[object, object]] = []
@@ -55,16 +58,22 @@ def test_shared_authored_start_is_built_once_per_batch(
 
     monkeypatch.setattr(evaluate.core, "initialize_scenario_state", start)
     monkeypatch.setattr(evaluate.core, "reset", reset)
-    authored, config = object(), object()
+    authored, config, other = object(), object(), object()
     specs = [SimpleNamespace(initial_state=authored, env_config=config)] * 3
     specs.append(SimpleNamespace(initial_state=None, env_config=config))
-    snapshot = evaluate._initial_snapshots(specs, jnp.zeros((4, 2), jnp.uint32))  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    specs.append(SimpleNamespace(initial_state=authored, env_config=other))
+    starts: dict[tuple[int, int], Any] = {}
+    keys = jnp.zeros((5, 2), jnp.uint32)
+    snapshot = evaluate._initial_snapshots(specs, keys, starts)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    evaluate._initial_snapshots(specs[2:], keys[2:], starts)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
 
-    assert calls == [(authored, config)]
+    assert calls == [(authored, config), (authored, other)]
+    evaluate._initial_snapshots(specs[:1], keys[:1], {})  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    assert len(calls) == 3
     assert snapshot is not None
     state = np.asarray(snapshot[0])
-    assert state.shape == (4, 3)
-    np.testing.assert_array_equal(state[:3], np.tile(np.arange(3.0), (3, 1)))
+    assert state.shape == (5, 3)
+    np.testing.assert_array_equal(state[[0, 1, 2, 4]], np.tile(np.arange(3.0), (4, 1)))
     np.testing.assert_array_equal(state[3], np.full(3, 9.0))
 
 

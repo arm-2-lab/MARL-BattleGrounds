@@ -6,7 +6,9 @@ Before the command runs, module execution turns on the shared per-user JAX
 compile cache unless the caller already chose a cache setting, so a later
 command reuses the programs an earlier one compiled
 (``marl_battlegrounds.training._launch.default_compilation_cache``; set
-``JAX_ENABLE_COMPILATION_CACHE=false`` to turn it off).
+``JAX_ENABLE_COMPILATION_CACHE=false`` to turn it off for in-process commands;
+detached study workers ignore inherited JAX settings and use the cache the
+study declares).
 """
 
 from marl_battlegrounds._cli import main

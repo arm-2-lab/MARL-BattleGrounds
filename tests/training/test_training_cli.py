@@ -3,7 +3,7 @@
 Help remains independent of training backends. These dispatch checks do not
 replace the runner's real collect/update/save/resume workflow tests. A QMIX
 JSON config reaches the same public train function with its qmix settings,
-and a PQN-VDN JSON config with its pqn settings and a 1600-step interval.
+and a PQN-VDN JSON config with its pqn settings and a 16000-step interval.
 """
 
 import json
@@ -123,7 +123,7 @@ def test_train_cli_passes_a_qmix_config_to_the_shared_function(
     )
     assert calls[0].method == "qmix" and calls[0].qmix is not None
     assert (calls[0].qmix.rollout_length, calls[0].qmix.buffer_size) == (8, 64)
-    assert calls[0].checkpoint_interval_updates == 1600
+    assert calls[0].checkpoint_interval_updates == 16000
 
 
 def test_train_cli_passes_a_pqn_config_to_the_shared_function(
@@ -170,7 +170,7 @@ def test_train_cli_passes_a_pqn_config_to_the_shared_function(
     )
     assert calls[0].method == "pqn_vdn" and calls[0].pqn is not None
     assert (calls[0].pqn.rollout_length, calls[0].pqn.memory_window) == (4, 2)
-    assert calls[0].checkpoint_interval_updates == 1600
+    assert calls[0].checkpoint_interval_updates == 16000
 
 
 def test_reselection_cli_uses_the_public_owner(

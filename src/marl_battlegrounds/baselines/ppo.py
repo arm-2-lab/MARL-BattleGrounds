@@ -70,6 +70,7 @@ factories) that remove the Red Zone depth column and keep the old spawn-side
 formula; learners always train on the current schema 2.
 """
 
+import dataclasses
 import functools
 from collections.abc import Callable
 from typing import Any, NamedTuple, cast
@@ -150,6 +151,7 @@ from marl_battlegrounds.baselines.inputs import (
     SPAWN_FRAMES,
     TRAINING_STATE_FEATURE_SIZES,
     TRAINING_STATE_SCHEMA_VERSION,
+    _compact_obstacle_partners,  # pyright: ignore[reportPrivateUsage]
     _encode_handed_rows,  # pyright: ignore[reportPrivateUsage]
     encode_actor_inputs,
     schema_1_actor_input,
@@ -912,55 +914,283 @@ def _group_handed(
     return pre_activation + _group_dense(handed, layer_owner["handed"], groups)
 
 
+def _flax_gru_step(
+    cell: nn.GRUCell, carry: Array, inputs: tuple[Array, Array, Array]
+) -> tuple[Array, Array]:
+    """Apply one GRU step with Flax's GRUCell, resets first and padding kept.
+
+    cell is the bound GRUCell; carry is float32 (...,H) memory before the step;
+    inputs are the embedding (...,F), episode-reset flags and valid-decision
+    flags (both Boolean (...)). A valid reset row starts from zero memory.
+    Returns the next memory and the output, both (...,H): invalid rows keep
+    their old memory and emit zero.
+    """
+    features, resets, valid = inputs
+    before = jnp.where((resets & valid)[..., None], 0.0, carry)
+    updated, output = cast(tuple[Array, Array], cell(before, features))
+    return jnp.where(valid[..., None], updated, carry), jnp.where(
+        valid[..., None], output, 0.0
+    )
+
+
+# Flax's own path: one GRUCell step a decision, scanned over leading T with the
+# cell's parameters broadcast.
+_flax_gru_scan = nn.scan(
+    _flax_gru_step,
+    variable_broadcast="params",
+    in_axes=0,
+    out_axes=0,
+    split_rngs={"params": False},
+)
+
+
+def _gru_gates(h: Array, inward: Array, hidden: Array, hidden_bias: Array) -> Array:
+    """Return a GRU's next memory from precomputed products, as Flax's GRUCell.
+
+    Parameters
+    ----------
+    h : Array
+        Float32 (...,H) memory before the step, after any reset.
+    inward : Array
+        Float32 (...,3H): the input times the reset, update and candidate
+        input kernels, plus their input biases, in that order.
+    hidden : Array
+        Float32 (...,3H): h times the reset, update and candidate hidden
+        kernels, in that order, with no bias.
+    hidden_bias : Array
+        Float32 (H,): the candidate's hidden bias (Flax's ``hn`` bias), which
+        sits inside the reset gate's product.
+
+    Returns
+    -------
+    Array
+        Float32 (...,H): ``(1 - z) * n + z * h`` with ``r = sigmoid(...)``,
+        ``z = sigmoid(...)`` and ``n = tanh(in + r * (hn h + hn bias))``.
+
+    Notes
+    -----
+    Only the whole-sequence path (``_hoisted_gru_scan``) uses these equations; a
+    one-step call keeps Flax's ``nn.GRUCell`` itself (``_flax_gru_step``). The tests
+    that compare the two paths bind the equations to Flax's.
+    """
+    size = h.shape[-1]
+    r = nn.sigmoid(inward[..., :size] + hidden[..., :size])
+    z = nn.sigmoid(inward[..., size : 2 * size] + hidden[..., size : 2 * size])
+    n = jnp.tanh(inward[..., 2 * size :] + r * (hidden[..., 2 * size :] + hidden_bias))
+    return (1.0 - z) * n + z * h
+
+
+def _hoisted_gru_scan(
+    weights: Tree, carry: Array, inputs: tuple[Array, Array, Array]
+) -> tuple[Array, Array]:
+    """Run a GRU over a whole sequence: input products first, then the scan.
+
+    Parameters
+    ----------
+    weights : PyTree
+        One GRUCell's parameters as Flax stores them: ``ir``, ``iz`` and ``in``
+        (kernel and bias), ``hr`` and ``hz`` (kernel), ``hn`` (kernel and bias).
+    carry : Array
+        Float32 (...,H) memory before the sequence.
+    inputs : tuple[Array, Array, Array]
+        Time-first embeddings float32 (T,...,F), episode-reset flags and
+        valid-decision flags, both Boolean (T,...).
+
+    Returns
+    -------
+    tuple[Array, Array]
+        Final memory (...,H) and outputs (T,...,H), with _flax_gru_step's rules:
+        resets before the weights, invalid rows keep memory and emit zero.
+
+    Notes
+    -----
+    The input product of every step is one matrix product before the scan; the
+    scan carries only the hidden product (unrolled four steps). That product is
+    one extra float32 array of shape (T,...,3H) held for the whole sequence: for
+    MAPPO's recurrent update, 32 steps x 512 games x 5 actors x 384, about 126
+    MB before any minibatch split. The input biases are added inside each step,
+    so their gradient is summed step by step, as in _flax_gru_scan, rather than
+    in one sum over every row. Each scan step is wrapped in ``jax.checkpoint``
+    so backpropagation recomputes gate intermediates instead of holding every
+    time step in memory. Equal to _flax_gru_scan up to float rounding, not bit
+    for bit.
+    """
+    features, resets, valid = inputs
+    input_kernels = jnp.concatenate(
+        [weights[k]["kernel"] for k in ("ir", "iz", "in")], axis=1
+    )
+    input_biases = jnp.concatenate([weights[k]["bias"] for k in ("ir", "iz", "in")])
+    hidden_kernels = jnp.concatenate(
+        [weights[k]["kernel"] for k in ("hr", "hz", "hn")], axis=1
+    )
+    products = features @ input_kernels
+
+    def step(old: Array, row: tuple[Array, Array, Array]) -> tuple[Array, Array]:
+        """Advance every memory row by one decision, rematerializing gates."""
+        product, reset, keep = row
+        h = jnp.where((reset & keep)[..., None], 0.0, old)
+        new = _gru_gates(
+            h, product + input_biases, h @ hidden_kernels, weights["hn"]["bias"]
+        )
+        return jnp.where(keep[..., None], new, old), jnp.where(
+            keep[..., None], new, 0.0
+        )
+
+    checkpointed = cast(
+        Callable[[Array, tuple[Array, Array, Array]], tuple[Array, Array]],
+        jax.checkpoint(step),
+    )
+    return jax.lax.scan(checkpointed, carry, (products, resets, valid), unroll=4)
+
+
+def _joint_hoisted_gru_scan(
+    actor_weights: Tree,
+    critic_weights: Tree,
+    actor_carry: Array,
+    critic_carry: Array,
+    actor_features: Array,
+    critic_features: Array,
+    resets: Array,
+    valid: Array,
+) -> tuple[Array, Array]:
+    """Run actor and critic sequence GRUs in one checkpointed batched scan.
+
+    Parameters
+    ----------
+    actor_weights, critic_weights : PyTree
+        Flax ``GRUCell`` parameter mappings (``ir``, ``iz``, ``in``, ``hr``,
+        ``hz``, ``hn``) for the recurrent actor and critic. Both cells must
+        have the same hidden width ``H``.
+    actor_carry, critic_carry : Array
+        Float32 ``(..., H)`` initial memories before the sequence.
+    actor_features, critic_features : Array
+        Float32 ``(T, ..., F)`` pre-GRU embeddings for the actor and critic,
+        sharing leading sequence and batch axes.
+    resets, valid : Array
+        Boolean ``(T, ...)`` episode-start and valid-decision masks shared by
+        both networks.
+
+    Returns
+    -------
+    tuple[Array, Array]
+        Actor and critic post-GRU sequence outputs, each float32 ``(T, ..., H)``.
+        Invalid rows emit zero and keep their prior carry, matching
+        ``_hoisted_gru_scan``.
+
+    Notes
+    -----
+    Stacking the actor and critic along a leading axis of 2 replaces two
+    separate scans with one batched hidden-product scan whose gates fuse into
+    one kernel. Input biases are folded into the pre-scan input products, and
+    each scan step is wrapped in ``jax.checkpoint`` so backpropagation
+    recomputes gate intermediates instead of holding every time step in memory.
+    Pure JAX; inputs are unchanged.
+    """
+    actor_ik = jnp.concatenate(
+        [actor_weights[k]["kernel"] for k in ("ir", "iz", "in")], axis=1
+    )
+    actor_ib = jnp.concatenate([actor_weights[k]["bias"] for k in ("ir", "iz", "in")])
+    critic_ik = jnp.concatenate(
+        [critic_weights[k]["kernel"] for k in ("ir", "iz", "in")], axis=1
+    )
+    critic_ib = jnp.concatenate([critic_weights[k]["bias"] for k in ("ir", "iz", "in")])
+    products = jnp.stack(
+        [
+            actor_features @ actor_ik + actor_ib,
+            critic_features @ critic_ik + critic_ib,
+        ],
+        axis=1,
+    )
+    carry = jnp.stack([actor_carry, critic_carry], axis=0)
+    hidden_kernels = jnp.stack(
+        [
+            jnp.concatenate(
+                [actor_weights[k]["kernel"] for k in ("hr", "hz", "hn")], axis=1
+            ),
+            jnp.concatenate(
+                [critic_weights[k]["kernel"] for k in ("hr", "hz", "hn")], axis=1
+            ),
+        ],
+        axis=0,
+    )
+    hn_bias = jnp.stack(
+        [actor_weights["hn"]["bias"], critic_weights["hn"]["bias"]], axis=0
+    ).reshape((2, *(1,) * (actor_carry.ndim - 1), actor_carry.shape[-1]))
+
+    def step(old: Array, row: tuple[Array, Array, Array]) -> tuple[Array, Array]:
+        """Advance actor and critic memory rows together for one decision."""
+        product, reset, keep = row
+        h = jnp.where((reset & keep)[None, ..., None], 0.0, old)
+        hh = jnp.einsum("k...i,kij->k...j", h, hidden_kernels)
+        new = _gru_gates(h, product, hh, hn_bias)
+        return jnp.where(keep[None, ..., None], new, old), jnp.where(
+            keep[None, ..., None], new, 0.0
+        )
+
+    checkpointed = cast(
+        Callable[[Array, tuple[Array, Array, Array]], tuple[Array, Array]],
+        jax.checkpoint(step),
+    )
+    _, outputs = jax.lax.scan(checkpointed, carry, (products, resets, valid), unroll=4)
+    return outputs[:, 0], outputs[:, 1]
+
+
+def _scanned_gru(
+    module: nn.Module, size: int, carry: Array, inputs: tuple[Array, Array, Array]
+) -> tuple[Array, Array]:
+    """Run the GRU named ``GRUCell_1`` of a compact module over time-first rows.
+
+    module is the calling module (ScannedRNN or QMIX's QMIXScannedGRU), inside
+    its compact method; size is the memory width. One step (play, validation,
+    tournaments, collection) and initialization run Flax's GRUCell one step at
+    a time through _flax_gru_scan; a longer sequence (a learner's update) runs
+    _hoisted_gru_scan on the same parameters.
+    """
+    if inputs[0].shape[0] > 1 and not module.is_initializing():
+        return _hoisted_gru_scan(module.variables["params"]["GRUCell_1"], carry, inputs)
+    return _flax_gru_scan(nn.GRUCell(features=size, name="GRUCell_1"), carry, inputs)
+
+
 class ScannedRNN(nn.Module):
     """Carry independent actor rows through time using the donor GRU defaults.
 
     Parameters are broadcast across time. Each input row is (embedding, reset,
-    valid), shaped (E,5,128), (E,5) and (E,5). Reset happens before the cell;
-    invalid rows preserve memory. The scan adds leading T and splits no parameter
-    RNG across time. Fresh carries are zero.
+    valid), shaped (E,5,128), (E,5) and (E,5), with leading T. Reset happens
+    before the cell; invalid rows preserve memory. No parameter RNG is split
+    across time. Fresh carries are zero. The cell keeps Mava's parameter name,
+    ``GRUCell_1``, so matched keys preserve initialization.
     """
 
-    @functools.partial(
-        nn.scan,
-        variable_broadcast="params",
-        in_axes=0,
-        out_axes=0,
-        split_rngs={"params": False},
-    )
     @nn.compact
     def __call__(
         self, carry: Array, inputs: tuple[Array, Array, Array]
     ) -> tuple[Array, Array]:
-        """Apply one GRU step, with resets before the cell and preserved padding.
+        """Apply the GRU to every step, with resets before the cell and padding kept.
 
         Parameters
         ----------
         carry : Array
-            Float32 (E,5,128) memory immediately before this decision.
+            Float32 (E,5,128) memory immediately before the first step.
         inputs : tuple[Array, Array, Array]
-            Embeddings float32 (E,5,128), episode-reset flags bool (E,5), and
-            valid-decision flags bool (E,5), in that order. The scan wrapper
-            supplies these rows from time-first arrays.
+            Embeddings float32 (T,E,5,128), episode-reset flags bool (T,E,5),
+            and valid-decision flags bool (T,E,5), in that order.
 
         Returns
         -------
         tuple[Array, Array]
-            Next memory and cell output, both float32 (E,5,128). Invalid rows
-            retain their old memory and emit zero cell output. Valid reset
-            rows start from zero memory before processing their embedding.
+            Final memory float32 (E,5,128) and cell outputs float32
+            (T,E,5,128). Invalid rows retain their old memory and emit zero
+            output. Valid reset rows start from zero memory before processing
+            their embedding.
+
+        Notes
+        -----
+        T of one runs Flax's GRUCell step. T above one computes every step's
+        input product in one matrix product before the scan: equal to Flax's
+        stepwise form up to float rounding, so a learner's update may differ
+        from it in the last bits.
         """
-        features, resets, valid = inputs
-        before = jnp.where((resets & valid)[..., None], 0.0, carry)
-        # Mava's carry helper creates another cell first. Keep its resulting
-        # GRUCell_1 parameter name so matched keys preserve initialization.
-        updated, output = cast(
-            tuple[Array, Array],
-            nn.GRUCell(features=HIDDEN_SIZE, name="GRUCell_1")(before, features),
-        )
-        return jnp.where(valid[..., None], updated, carry), jnp.where(
-            valid[..., None], output, 0.0
-        )
+        return _scanned_gru(self, HIDDEN_SIZE, carry, inputs)
 
 
 class DiscreteActionHead(nn.Module):
@@ -3311,31 +3541,7 @@ def _actor_loss_with_metrics(
     The actor call samples no actions and changes no parameters or input arrays.
     """
     logits = _actor_logits(params, batch, config, method=method)
-    logp = action_log_prob(logits, batch.action_mask, batch.actions)
-    advantages = (
-        batch.advantages
-        if method == "happo"
-        else _standardized(batch.advantages, batch.actor_samples, epsilon=1e-8)
-    )
-    log_ratio = logp - batch.old_log_prob
-    ratio = jnp.exp(log_ratio)
-    policy = _policy_loss(
-        log_ratio,
-        advantages,
-        batch.actor_weight,
-        batch.actor_samples,
-        config.clip_epsilon,
-    )
-    entropy = _mean(action_entropy(logits, batch.action_mask), batch.actor_samples)
-    diagnostics = (
-        entropy,
-        _mean((ratio - 1) - log_ratio, batch.actor_samples),
-        _mean(
-            (jnp.abs(ratio - 1) > config.clip_epsilon).astype(jnp.float32),
-            batch.actor_samples,
-        ),
-    )
-    return policy - config.entropy_coefficient * entropy, diagnostics
+    return _actor_loss_from_logits(logits, batch, config, method=method)
 
 
 def _critic_loss(  # pyright: ignore[reportUnusedFunction]
@@ -3390,6 +3596,83 @@ def _critic_loss_with_metrics(
         )
         if method == "ff_mappo" and values.ndim == batch.old_values.ndim - 1:
             values = jnp.broadcast_to(values[..., None], batch.old_values.shape)
+    return _critic_loss_from_values(values, batch, config)
+
+
+def _actor_loss_from_logits(
+    logits: Array, batch: PPOMinibatch, config: PPOConfig, *, method: str
+) -> tuple[Array, tuple[Array, Array, Array]]:
+    """Compute clipped PPO policy objective and diagnostics from actor logits.
+
+    Parameters
+    ----------
+    logits : Array
+        Float32 ``(..., 198)`` raw action scores for one gradient group.
+    batch : PPOMinibatch
+        One gradient group (without leading ``G`` axis) holding actions, legal
+        masks, old log probabilities, advantages, sample masks and optional
+        HAPPO weights.
+    config : PPOConfig
+        Static PPO clipping and entropy-bonus coefficients.
+    method : str
+        Static PPO method name. ``"happo"`` uses ``batch.advantages`` as given;
+        all other methods standardize advantages over ``batch.actor_samples``.
+
+    Returns
+    -------
+    tuple[Array, tuple[Array, Array, Array]]
+        Scalar float32 objective ``policy - entropy_coefficient * entropy`` and
+        diagnostics ``(entropy, approx_kl, clip_fraction)`` in natural-log units.
+    """
+    logp = action_log_prob(logits, batch.action_mask, batch.actions)
+    advantages = (
+        batch.advantages
+        if method == "happo"
+        else _standardized(batch.advantages, batch.actor_samples, epsilon=1e-8)
+    )
+    log_ratio = logp - batch.old_log_prob
+    ratio = jnp.exp(log_ratio)
+    policy = _policy_loss(
+        log_ratio,
+        advantages,
+        batch.actor_weight,
+        batch.actor_samples,
+        config.clip_epsilon,
+    )
+    entropy = _mean(action_entropy(logits, batch.action_mask), batch.actor_samples)
+    diagnostics = (
+        entropy,
+        _mean((ratio - 1) - log_ratio, batch.actor_samples),
+        _mean(
+            (jnp.abs(ratio - 1) > config.clip_epsilon).astype(jnp.float32),
+            batch.actor_samples,
+        ),
+    )
+    return policy - config.entropy_coefficient * entropy, diagnostics
+
+
+def _critic_loss_from_values(
+    values: Array, batch: PPOMinibatch, config: PPOConfig
+) -> tuple[Array, tuple[Array, Array, Array]]:
+    """Compute clipped half-MSE value objective and diagnostics from predictions.
+
+    Parameters
+    ----------
+    values : Array
+        Float32 predicted values in network units matching ``batch.targets``
+        and ``batch.old_values``.
+    batch : PPOMinibatch
+        One gradient group (without leading ``G`` axis) holding value targets,
+        old value anchors and ``critic_samples`` mask.
+    config : PPOConfig
+        Static PPO settings supplying ``clip_epsilon``.
+
+    Returns
+    -------
+    tuple[Array, tuple[Array, Array, Array]]
+        Scalar float32 unscaled half-squared clipped value loss and diagnostics
+        ``(value_clip_fraction, value_mean, value_mse)``.
+    """
     clipped = batch.old_values + jnp.clip(
         values - batch.old_values, -config.clip_epsilon, config.clip_epsilon
     )
@@ -3408,6 +3691,91 @@ def _critic_loss_with_metrics(
         _mean(values, batch.critic_samples),
         _mean(error_squared, batch.critic_samples),
     )
+
+
+def _joint_recurrent_loss_with_metrics(
+    both_params: tuple[Tree, Tree],
+    batch: PPOMinibatch,
+    config: PPOConfig,
+    *,
+    method: str,
+) -> tuple[
+    Array,
+    tuple[
+        Array,
+        tuple[Array, Array, Array],
+        Array,
+        tuple[Array, Array, Array],
+    ],
+]:
+    """Compute recurrent actor and critic losses in one joint batched GRU scan.
+
+    Parameters
+    ----------
+    both_params : tuple[PyTree, PyTree]
+        ``(actor_params, critic_params)`` variable trees for shared-parameter
+        ``RecurrentActor`` and ``RecurrentValueNet``.
+    batch : PPOMinibatch
+        One recurrent gradient group (without leading ``G`` axis) with sequence
+        length ``T > 1``.
+    config : PPOConfig
+        Static PPO loss, input-scaling and ``agent_specific_state`` settings.
+    method : str
+        Static PPO method name (``"mappo"`` or ``"ippo"``).
+
+    Returns
+    -------
+    tuple[Array, tuple[Array, tuple[Array, ...], Array, tuple[Array, ...]]]
+        Combined scalar ``actor_loss + value_coefficient * value_loss`` for
+        joint differentiation, and auxiliary tuple
+        ``(actor_loss, actor_diagnostics, value_loss, critic_diagnostics)``.
+
+    Notes
+    -----
+    Actor and critic parameters are disjoint subtrees of ``both_params``, so
+    differentiating their weighted sum yields the exact partial derivatives of
+    ``actor_loss`` with respect to ``actor_params`` and
+    ``value_coefficient * value_loss`` with respect to ``critic_params`` while
+    fusing both recurrent scans into one batched scan.
+    """
+    actor_params, critic_params = both_params
+    scale = _input_scale(config.input_scale)
+    actor_in = batch.actor_features * scale if scale != 1.0 else batch.actor_features
+    critic_in = batch.critic_features * scale if scale != 1.0 else batch.critic_features
+    own_view = actor_in if config.agent_specific_state else None
+    a_p = actor_params["params"]
+    c_p = critic_params["params"]
+    a_emb = cast(Array, MLPTorso().apply({"params": a_p["pre_torso"]}, actor_in))
+    c_emb = cast(
+        Array, MLPTorso().apply({"params": c_p["pre_torso"]}, critic_in, own_view)
+    )
+    a_seq, c_seq = _joint_hoisted_gru_scan(
+        a_p["ScannedRNN_0"]["GRUCell_1"],
+        c_p["ScannedRNN_0"]["GRUCell_1"],
+        cast(Array, batch.actor_memory),
+        cast(Array, batch.critic_memory),
+        a_emb,
+        c_emb,
+        batch.episode_start,
+        batch.valid,
+    )
+    a_post = cast(
+        Array,
+        MLPTorso().apply({"params": a_p["post_torso"]}, a_seq, handed=batch.handed),
+    )
+    logits = cast(
+        Array, DiscreteActionHead().apply({"params": a_p["action_head"]}, a_post)
+    )
+    c_post = cast(Array, MLPTorso().apply({"params": c_p["post_torso"]}, c_seq))
+    values = cast(
+        Array,
+        nn.Dense(1, kernel_init=nn.initializers.orthogonal(1.0)).apply(
+            {"params": c_p["Dense_0"]}, c_post
+        ),
+    )[..., 0]
+    a_loss, a_diag = _actor_loss_from_logits(logits, batch, config, method=method)
+    v_loss, c_diag = _critic_loss_from_values(values, batch, config)
+    return a_loss + config.value_coefficient * v_loss, (a_loss, a_diag, v_loss, c_diag)
 
 
 def update_minibatch(
@@ -3515,11 +3883,6 @@ default="mappo"
         zero = jnp.zeros(config.groups, jnp.float32)
         return (zero, (zero, zero, zero)), zero_group_gradients(state.actor_params)
 
-    (actor_loss, (entropy, kl, policy_clip)), actor_grads = cast(
-        tuple[tuple[Array, tuple[Array, Array, Array]], Tree],
-        jax.lax.cond(jnp.any(actor_count > 0), actor_gradients, empty_actor, None),
-    )
-
     def critic_loss(
         params: Tree, group: PPOMinibatch
     ) -> tuple[Array, tuple[Array, Array, Array, Array]]:
@@ -3542,10 +3905,83 @@ default="mappo"
             state.critic_params
         )
 
-    (_, (value_loss, value_clip, value_mean, value_mse)), critic_grads = cast(
-        tuple[tuple[Array, tuple[Array, Array, Array, Array]], Tree],
-        jax.lax.cond(jnp.any(critic_count > 0), critic_gradients, empty_critic, None),
-    )
+    def separate_gradients(
+        _: None,
+    ) -> tuple[
+        tuple[Array, tuple[Array, Array, Array]],
+        Tree,
+        tuple[Array, tuple[Array, Array, Array]],
+        Tree,
+    ]:
+        """Run actor and critic gradient passes independently."""
+        (a_loss, a_diag), a_grads = cast(
+            tuple[tuple[Array, tuple[Array, Array, Array]], Tree],
+            jax.lax.cond(jnp.any(actor_count > 0), actor_gradients, empty_actor, None),
+        )
+        (_scaled, (v_loss, v_clip, v_mean, v_mse)), c_grads = cast(
+            tuple[tuple[Array, tuple[Array, Array, Array, Array]], Tree],
+            jax.lax.cond(
+                jnp.any(critic_count > 0), critic_gradients, empty_critic, None
+            ),
+        )
+        return (a_loss, a_diag), a_grads, (v_loss, (v_clip, v_mean, v_mse)), c_grads
+
+    if (
+        method in ("mappo", "ippo")
+        and config.parameter_sharing == "all"
+        and batch.actor_features.shape[1] > 1
+    ):
+
+        def joint_gradients(
+            _: None,
+        ) -> tuple[
+            tuple[Array, tuple[Array, Array, Array]],
+            Tree,
+            tuple[Array, tuple[Array, Array, Array]],
+            Tree,
+        ]:
+            """Differentiate actor and critic together through one joint GRU scan."""
+            joint = jax.value_and_grad(
+                functools.partial(
+                    _joint_recurrent_loss_with_metrics,
+                    config=config,
+                    method=method,
+                ),
+                has_aux=True,
+            )
+            (_combined, (a_loss, a_diag, v_loss, c_diag)), (a_grads, c_grads) = (
+                jax.vmap(joint, in_axes=(None, 0))(
+                    (state.actor_params, state.critic_params), batch
+                )
+            )
+            return (a_loss, a_diag), a_grads, (v_loss, c_diag), c_grads
+
+        (
+            (actor_loss, (entropy, kl, policy_clip)),
+            actor_grads,
+            (value_loss, (value_clip, value_mean, value_mse)),
+            critic_grads,
+        ) = cast(
+            tuple[
+                tuple[Array, tuple[Array, Array, Array]],
+                Tree,
+                tuple[Array, tuple[Array, Array, Array]],
+                Tree,
+            ],
+            jax.lax.cond(
+                jnp.any(actor_count > 0) & jnp.any(critic_count > 0),
+                joint_gradients,
+                separate_gradients,
+                None,
+            ),
+        )
+    else:
+        (
+            (actor_loss, (entropy, kl, policy_clip)),
+            actor_grads,
+            (value_loss, (value_clip, value_mean, value_mse)),
+            critic_grads,
+        ) = separate_gradients(None)
 
     def average(tree: Tree, counts: Array) -> Tree:
         """Weight nonempty groups equally before optimizer clipping."""
@@ -3641,27 +4077,35 @@ default="mappo"
 
 
 def _reflected_minibatch(
-    actor_inputs: ActorInput, mask: ActionMask, actions: Array, spawn_frame: str
+    actor_inputs: ActorInput,
+    mask: ActionMask,
+    actions: Array,
+    spawn_frame: str,
+    game_partners: Array,
 ) -> tuple[ActorInput, Array, Array]:
     """Rebuild one minibatch's actor frame the way the actor saw it when acting.
 
     actor_inputs, mask and actions carry the leading (G,T,E,5) recurrent axes
     or (G,Q,5) feedforward axes of one
     minibatch: the rebuilt permitted view, the stored world-frame Core masks and
-    the stored world-frame categorical indices. spawn_frame is "left". Return
-    the reflected view, the 198-way categorical mask in that
-    frame and the indices mapped into it, so the recomputed log probability
-    matches the action-time value for the same submitted move. The obstacle
-    partner mask is computed once per recorded game and step from that row's
-    own rebuilt table (team_obstacle_partners) and shared by its five actors;
-    nothing is cached across rows or calls. Pure JAX.
+    the stored world-frame categorical indices. spawn_frame is "left".
+    game_partners is Boolean with the same leading axes without the slot axis,
+    plus (32,): the obstacle mirror partners of each picked game and step, from
+    _compact_obstacle_partners of the same stored rows; it is shared by the
+    game's five actors. Return the reflected view, the 198-way categorical mask
+    in that frame and the indices mapped into it, so the recomputed log
+    probability matches the action-time value for the same submitted move.
+    Pure JAX.
     """
     flag = spawn_frame_flag(actor_inputs, spawn_frame)
     reflected, frame_mask = mirror_team_view(
         actor_inputs,
         mask,
         flag,
-        obstacle_partners=team_obstacle_partners(actor_inputs),
+        obstacle_partners=jnp.broadcast_to(
+            game_partners[..., None, :],
+            actor_inputs.observation.map_obstacle_features.shape[:-1],
+        ),
     )
     return (
         reflected,
@@ -3791,6 +4235,9 @@ default="mappo"
     advantages, and the passes do not standardize again. That mode is HARL's
     match whatever the critic reads, because our advantages are per agent.
 
+    config.input_scale scales the actor features and the physical critic view
+    once, exactly as the networks would on their own.
+
     Compute GAE before shuffling. Recurrent updates keep whole game sequences
     and actor order. Feedforward updates shuffle time/game rows within each
     fixed group, retaining all five actors together. They require B divisible
@@ -3878,6 +4325,15 @@ default="mappo"
             config.groups, config.minibatches, minibatch_rows
         ).swapaxes(0, 1)
 
+    scale = _input_scale(config.input_scale)
+    # The networks read the inputs encode has already scaled.
+    unscaled = dataclasses.replace(config, input_scale=1.0)
+    # Obstacle mirror partners of every stored game and step, matched once an
+    # update from the compact rows instead of once a minibatch from the
+    # expanded actor input; (T,B,32). Under "world" nothing reads it, and the
+    # compiled update drops it.
+    partners = _compact_obstacle_partners(batch.observations)
+
     def encode(selected: Array, group: Array | None = None) -> PPOMinibatch:
         """Expand only selected compact observations into one minibatch.
 
@@ -3890,6 +4346,10 @@ default="mappo"
         replay its recurrence exactly. actor_group is then (G,1,1,1), naming
         that one group for every row, so the actor runs as one dense network
         on its weights. None keeps all five actors.
+
+        The encoded actor features and the physical critic view are multiplied
+        by config.input_scale here, once, so the actor and the critics read one
+        shared scaled array; the networks then run with input_scale 1.0.
         """
 
         def pick(value: Array) -> Array:
@@ -3912,7 +4372,7 @@ default="mappo"
             view, mask = actor_inputs, categorical_action_mask(mask)
         else:
             view, mask, actions = _reflected_minibatch(
-                actor_inputs, mask, actions, config.spawn_frame
+                actor_inputs, mask, actions, config.spawn_frame, pick(partners)
             )
         member = pick(owned)
         slot = None
@@ -3937,9 +4397,13 @@ default="mappo"
             return jnp.take_along_axis(memory, slot[:, 0, :, None, None], axis=2)
 
         features = encode_actor_inputs(jax.tree.map(keep, view))
+        if scale != 1.0:
+            features = features * scale
         critic = features
         if batch.training_state is not None:
             physical = pick(batch.training_state)
+            if scale != 1.0:
+                physical = physical * scale
             # An agent-specific critic projects the physical view once per game
             # and broadcasts the projection, so it takes the compact view.
             critic = (
@@ -4013,7 +4477,9 @@ default="mappo"
                 current: PPOTrainState, selected: Array
             ) -> tuple[PPOTrainState, PPOMetrics]:
                 """Apply one optimizer step to one prepared minibatch."""
-                return update_minibatch(current, build(selected), config, method=method)
+                return update_minibatch(
+                    current, build(selected), unscaled, method=method
+                )
 
             current, metrics = jax.lax.scan(
                 minibatch, current, minibatch_rows_of(permutations)
@@ -4031,7 +4497,7 @@ default="mappo"
     return _sequential_update(
         state,
         batch,
-        config,
+        unscaled,
         method=method,
         order_key=jax.random.fold_in(key, _HAPPO_ORDER_TAG),
         keys=keys,
@@ -4092,7 +4558,9 @@ def _sequential_update(
     batch : PPOBatch
         The owned compact recurrent rollout, actions (T,B,5).
     config : PPOConfig
-        Static settings; parameter_sharing is "class" or "none".
+        Static settings; parameter_sharing is "class" or "none". update_ppo
+        passes input_scale 1.0, because encode has already scaled the inputs
+        every pass reads, the ratio pass included.
     method : str
         "happo".
     order_key : Array

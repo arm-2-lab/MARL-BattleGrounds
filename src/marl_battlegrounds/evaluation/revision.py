@@ -1,13 +1,15 @@
 """Record source identity from a checkout or an installed package.
 
-These host-only helpers read Git metadata and source bytes once at recording
-setup. They return digests and versions, without embedding local paths. Dirty
+These host-only helpers read Git metadata and source bytes. A checkout is read
+at every call; an installed package's files are hashed once a process, at its first
+call. They return digests and versions, without embedding local paths. Dirty
 checkout identity includes non-ignored untracked content as well as tracked
 changes. They do not modify the repository or invent a Git commit for a wheel.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import stat
@@ -186,9 +188,10 @@ def discover_code_revision_v2() -> CodeRevisionV1 | CodeRevisionV2:
     Returns
     -------
     CodeRevisionV1 | CodeRevisionV2
-        CodeRevisionV1 when this module is inside a detectable source checkout.
-        Otherwise CodeRevisionV2 hashes installed package files in sorted relative
-        path order, excluding __pycache__, and records the installed version.
+        CodeRevisionV1 when this module is inside a detectable source checkout,
+        read at this call. Otherwise CodeRevisionV2 hashes installed package
+        files in sorted relative path order, excluding __pycache__, and records
+        the installed version; a process keeps the record its first call made.
 
     Raises
     ------
@@ -200,9 +203,14 @@ def discover_code_revision_v2() -> CodeRevisionV1 | CodeRevisionV2:
     Notes
     -----
         Takes no arguments. This host-only read may invoke Git or read package
-        files. A missing distribution version propagates its lookup error.
-        Installed content has no invented commit SHA. Keep files stable while
-        capturing provenance; this function does not lock or edit them.
+        files. A checkout's edits during a process reach the next call's record.
+        Installed files are expected not to change while a process runs, so an
+        installed package is hashed once a process and later calls return that
+        record: a change to installed files during a process is not detected. A
+        failed call is not remembered. A missing distribution version
+        propagates its lookup error. Installed content has no invented commit
+        SHA. Keep files stable while capturing provenance; this function does
+        not lock or edit them.
     """
     package = Path(__file__).resolve().parents[1]
     for parent in package.parents:
@@ -210,6 +218,12 @@ def discover_code_revision_v2() -> CodeRevisionV1 | CodeRevisionV2:
             parent / ".git"
         ).exists():
             return discover_code_revision_v1(parent)
+    return _installed_revision(package)
+
+
+@functools.cache
+def _installed_revision(package: Path) -> CodeRevisionV2:
+    """Hash the installed package folder ``package``, once a process per folder."""
     digest = hashlib.sha256()
     for path in sorted(package.rglob("*")):
         if path.is_file() and "__pycache__" not in path.parts:

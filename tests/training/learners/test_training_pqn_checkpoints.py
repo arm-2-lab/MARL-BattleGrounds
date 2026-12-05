@@ -75,6 +75,7 @@ from tests.training.test_training_checkpoints import (
 )
 
 import marl_battlegrounds.training.checkpoints as checkpoints
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds._method_loading import load_method
 from marl_battlegrounds.baselines import pqn
 from marl_battlegrounds.baselines.inputs import spawn_frame_flag
@@ -92,7 +93,6 @@ from marl_battlegrounds.training import make_training_schedule, prepare_training
 from marl_battlegrounds.training import pqn_learner as learner
 from marl_battlegrounds.training._compilation import (
     execution_identity,
-    training_compiler_options,
 )
 from marl_battlegrounds.training._content import PreparedTrainingContent
 from marl_battlegrounds.training.checkpoints import (
@@ -168,7 +168,7 @@ def _update() -> Update:
                 pqn=_CONFIG,
                 planned_learning_blocks=planned,
             ),
-            compiler_options=training_compiler_options(),
+            compiler_options=outer_jit_compiler_options(),
         ),
     )
 
@@ -261,7 +261,7 @@ import jax, jax.numpy as jnp, numpy as np
 from marl_battlegrounds.baselines import pqn
 from marl_battlegrounds.training import make_training_schedule, prepare_training_content
 from marl_battlegrounds.training import pqn_learner
-from marl_battlegrounds.training._compilation import training_compiler_options
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.training.checkpoints import (
     finish_checkpoint_recovery, restore_checkpoint, resume_recording,
 )
@@ -310,7 +310,7 @@ update = jax.jit(
     partial(
         pqn_learner.update_pqn_learner, pqn=config, planned_learning_blocks=planned
     ),
-    compiler_options=training_compiler_options(),
+    compiler_options=outer_jit_compiler_options(),
 )
 carry, rollout = collect_training_rollout(
     collection, state.carry, length=args["length"], writer=writer

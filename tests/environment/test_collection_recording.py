@@ -6,7 +6,10 @@ evidence-only padding, bad later rows and errors without emitted records. The
 writer must publish no dependent output from a rejected drain and must not copy
 learner data or flush merely because an unchanged evidence row was inspected.
 Source roster rows retain their ten-slot axis through scalar/native collection
-and repeated drains; absent legacy fields and disabled starts stay absent.
+and repeated drains; absent legacy fields and disabled starts stay absent. A
+writer given no provenance captures it once, recording that no compiler options
+are known for a loop that did not name them, and reuses a captured provenance only
+while it names the writer's current options.
 """
 
 import csv
@@ -39,7 +42,10 @@ from marl_battlegrounds.evaluation.recording_identity import (
     ordered_source_bank_identity,
 )
 from marl_battlegrounds.evaluation.run_writer import RunWriter, configuration_identity
-from marl_battlegrounds.evaluation.runtime_provenance import capture_runtime_provenance
+from marl_battlegrounds.evaluation.runtime_provenance import (
+    capture_execution_settings,
+    capture_runtime_provenance,
+)
 from marl_battlegrounds.tasks import make_standard_team_deathmatch_config
 
 
@@ -658,10 +664,10 @@ def test_replay_preparation_has_no_live_spool_or_metadata_effects(
 ) -> None:
     import marl_battlegrounds.evaluation._recording.recording_context as context_module
 
-    calls: list[int] = []
+    calls: list[dict[str, object]] = []
 
-    def capture() -> dict[str, object]:
-        calls.append(1)
+    def capture(**options: object) -> dict[str, object]:
+        calls.append(options)
         return provenance
 
     monkeypatch.setattr(context_module, "capture_recording_provenance", capture)
@@ -670,7 +676,7 @@ def test_replay_preparation_has_no_live_spool_or_metadata_effects(
         before = (writer.run_dir / "run_details.json").read_bytes()
         prepared = writer._preflight_replays(terminal.replay, {}, {})  # pyright: ignore[reportPrivateUsage]
         assert prepared is not None and prepared.provenance == provenance
-        assert calls == [1]
+        assert calls == [{"compiler_options": None}]
         assert writer._collector is None  # pyright: ignore[reportPrivateUsage]
         assert writer._preflight_contexts == {}  # pyright: ignore[reportPrivateUsage]
         assert writer._replay_config_ids == {}  # pyright: ignore[reportPrivateUsage]
@@ -681,6 +687,47 @@ def test_replay_preparation_has_no_live_spool_or_metadata_effects(
         assert (writer.run_dir / "run_details.json").read_bytes() == before
         writer.write(terminal)
         assert (writer.run_dir / "replays").is_dir()
+
+
+def test_cached_provenance_is_reused_only_for_the_same_compiler_options(
+    tmp_path: Path,
+    terminal: EpisodeInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    provenance: dict[str, object],
+) -> None:
+    import marl_battlegrounds.evaluation._recording.recording_context as context_module
+
+    calls: list[object] = []
+
+    def capture(
+        *, compiler_options: dict[str, object] | None = None, **_: object
+    ) -> dict[str, object]:
+        calls.append(compiler_options)
+        return {
+            **provenance,
+            "execution_settings": capture_execution_settings(compiler_options),
+        }
+
+    monkeypatch.setattr(context_module, "capture_recording_provenance", capture)
+    assert terminal.replay is not None
+    # Writing completes the terminal's episode, so the later preflights use a new one.
+    later = terminal.replay._replace(
+        episode_id=jnp.full_like(terminal.replay.episode_id, 2)
+    )
+    tuned: dict[str, object] = {"xla_gpu_autotune_level": 0}
+    with RunWriter(tmp_path, policies=_systems()) as writer:
+        writer._compiler_options = tuned  # pyright: ignore[reportPrivateUsage]
+        writer.write(terminal)
+        assert calls == [tuned]
+        for options, captures in ((tuned, [tuned]), (None, [tuned, None])):
+            writer._compiler_options = options  # pyright: ignore[reportPrivateUsage]
+            prepared = writer._preflight_replays(later, {}, {})  # pyright: ignore[reportPrivateUsage]
+            assert prepared is not None and prepared.provenance is not None
+            assert calls == captures
+            settings = cast(
+                dict[str, list[object]], prepared.provenance["execution_settings"]
+            )
+            assert settings["compiler_options_by_attempt"] == [options]
 
 
 def test_bad_later_replay_identity_leaves_no_preflight_metadata(

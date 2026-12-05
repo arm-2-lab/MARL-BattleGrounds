@@ -5,7 +5,8 @@ CSV prefix identity, unfinished replay restoration, bounded copies, pass/schema
 rejection and failure ordering without a long training run. Learner state remains
 caller-owned; the token must be saved with its matching numerical checkpoint.
 Child preflight must reject every corrupt parent boundary before output exists,
-prepare each prefix once, and close owned streams if child setup fails.
+prepare each prefix once, and close owned streams if child setup fails. A complete
+marker publishes games still buffered in memory before it checks the schedule.
 """
 
 import csv
@@ -641,6 +642,24 @@ def test_wrong_source_content_is_rejected_even_with_valid_bundle_digests(
     with pytest.raises(ValueError, match="content/order"):
         RunWriter(resume_from=path, recording_checkpoint=bad, phase="training")
     assert _files(path) == before
+
+
+def test_a_complete_marker_publishes_buffered_games_before_checking_them(
+    tmp_path: Path, episode_infos: tuple[EpisodeInfo, ...]
+) -> None:
+    source, start = _sampled_start(episode_infos[0])
+    with RunWriter(tmp_path, phase="training") as writer:
+        writer.register_episodes([{"episode_id": int(episode_infos[0].episode_id)}])
+        writer.register_episodes(start, source_configs=source)
+        writer.write(
+            episode_infos[0]._replace(replay=None, episode_start_records=start)
+        )
+        writer.write(episode_infos[-1]._replace(replay=None))
+        writer.mark_pass_result("complete", schedule_digest="schedule")
+        path = writer.run_dir
+    saved = next(iter(_manifest(path)["passes"].values()))
+    assert saved["completed_episode_ids"] == [int(episode_infos[0].episode_id)]
+    assert saved["result_state"]["status"] == "complete"
 
 
 def test_future_dictionary_schedule_remains_a_declaration_at_checkpoint(

@@ -1,14 +1,19 @@
-"""Compare compact BG rollout updates with unchanged donor epoch calculations.
+"""Compare compact BG rollout updates and joint recurrent gradients against references.
 
 This CPU test expands permitted features only for its independent source
 reference. Production receives compact observations and per-game critic inputs.
 The fixed synthetic rollout includes two groups, two minibatches, four epochs,
 an internal reset and a continuing final bootstrap, at the current widths of
-5,165 actor features and 920 physical-state features. It is no learning trial.
+5,165 actor features and 920 physical-state features. A second fast float64
+parity test verifies that the joint recurrent actor/critic scan matches the
+separate actor and critic loss/gradient paths within 1e-12 across standard,
+agent-specific, oracle-handed, T == 1 and empty-group minibatches. It is no
+learning trial.
 """
 
 # The extracted donor namespace has runtime types, not importable annotations.
 # pyright: reportUnknownLambdaType=false
+import functools
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -26,11 +31,20 @@ from marl_battlegrounds.baselines.inputs import (
     encode_training_state,
 )
 from marl_battlegrounds.baselines.ppo import (
+    HIDDEN_SIZE,
+    NUM_ACTIONS,
     PPOBatch,
     PPOConfig,
     PPOMetrics,
+    PPOMinibatch,
     PPOTrainState,
+    RecurrentActor,
+    RecurrentValueNet,
+    _actor_loss_with_metrics,  # pyright: ignore[reportPrivateUsage]
+    _critic_loss_with_metrics,  # pyright: ignore[reportPrivateUsage]
+    _joint_recurrent_loss_with_metrics,  # pyright: ignore[reportPrivateUsage]
     initialize_ppo,
+    update_minibatch,
     update_recurrent_ppo,
 )
 from marl_battlegrounds.core.types import ActionMask
@@ -262,3 +276,254 @@ def test_compact_whole_sequence_update_matches_original_grouped_epochs() -> None
         )
     np.testing.assert_array_equal(metrics.actor_samples, np.full((4, 2), 80))
     print(f"Compact versus donor maximum parameter/Adam error: {maximum:.9g}")
+
+
+def test_joint_recurrent_gradients_match_separate_in_float64() -> None:
+    def cast_float(dtype: Any) -> Any:  # noqa: ANN401
+        def convert(value: Any) -> Any:  # noqa: ANN401
+            if isinstance(value, Array) and jnp.issubdtype(value.dtype, jnp.floating):
+                return value.astype(dtype)
+            return value
+
+        return convert
+
+    def assert_close_tree(
+        actual: Any,  # noqa: ANN401
+        expected: Any,  # noqa: ANN401
+        *,
+        tol: float = 1e-12,
+    ) -> None:
+        assert jax.tree.structure(actual) == jax.tree.structure(expected)
+        for left, right in zip(
+            jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+        ):
+            np.testing.assert_allclose(
+                np.asarray(left), np.asarray(right), atol=tol, rtol=tol
+            )
+
+    def make_case(
+        seed: int,
+        *,
+        method: str,
+        length: int,
+        agent_specific_state: bool,
+        with_handed: bool,
+        input_scale: float,
+        dtype: Any = jnp.float64,  # noqa: ANN401
+        actor_mask_mode: str = "all",
+        critic_mask_mode: str = "all",
+    ) -> tuple[PPOConfig, Any, Any, PPOMinibatch]:
+        groups, envs, slots, actor_width, critic_width = 2, 2, 5, 12, 8
+        config = PPOConfig(
+            groups=groups,
+            rollout_length=length,
+            agent_specific_state=agent_specific_state,
+            input_scale=input_scale,
+            value_normalization=False,
+        )
+        keys = jax.random.split(jax.random.key(seed), 16)
+        actor_in = jax.random.normal(
+            keys[0], (groups, length, envs, slots, actor_width), dtype
+        )
+        critic_shape = (
+            (groups, length, envs, critic_width)
+            if agent_specific_state
+            else (groups, length, envs, slots, critic_width)
+        )
+        critic_in = jax.random.normal(keys[1], critic_shape, dtype)
+        handed = (
+            jax.random.normal(keys[2], (groups, length, envs, slots, 6), dtype)
+            if with_handed
+            else None
+        )
+        actor_mem = jax.random.normal(
+            keys[3], (groups, envs, slots, HIDDEN_SIZE), dtype
+        )
+        critic_mem = jax.random.normal(
+            keys[4], (groups, envs, slots, HIDDEN_SIZE), dtype
+        )
+        resets = jax.random.bernoulli(keys[5], 0.25, (groups, length, envs, slots))
+        valid = jax.random.bernoulli(keys[6], 0.85, (groups, length, envs, slots))
+        valid = valid.at[:, 0, 0, 0].set(True)
+        action_mask = jax.random.bernoulli(
+            keys[7], 0.4, (groups, length, envs, slots, NUM_ACTIONS)
+        )
+        action_mask = action_mask.at[..., 0].set(True)
+        actions = jnp.zeros((groups, length, envs, slots), jnp.int32)
+        old_log_prob = -jnp.abs(
+            jax.random.normal(keys[8], (groups, length, envs, slots), dtype)
+        )
+        old_values = jax.random.normal(keys[9], (groups, length, envs, slots), dtype)
+        advantages = jax.random.normal(keys[10], (groups, length, envs, slots), dtype)
+        targets = jax.random.normal(keys[11], (groups, length, envs, slots), dtype)
+        if actor_mask_mode == "group0":
+            actor_samples = valid.at[1].set(False)
+        elif actor_mask_mode == "none":
+            actor_samples = jnp.zeros_like(valid)
+        else:
+            actor_samples = valid
+        if critic_mask_mode == "group1":
+            critic_samples = valid.at[0].set(False)
+        elif critic_mask_mode == "none":
+            critic_samples = jnp.zeros_like(valid)
+        else:
+            critic_samples = valid
+
+        actor_params = jax.tree.map(
+            cast_float(dtype),
+            RecurrentActor(input_scale=input_scale).init(
+                keys[12],
+                actor_mem[0],
+                actor_in[0],
+                resets[0],
+                valid[0],
+                handed=None if handed is None else handed[0],
+            ),
+        )
+        if handed is not None:
+            handed_key = jax.random.key(seed + 100)
+            post = dict(actor_params["params"]["post_torso"])
+            handed_layer = dict(post["handed"])
+            handed_layer["kernel"] = jax.random.normal(
+                handed_key, handed_layer["kernel"].shape, dtype
+            )
+            post["handed"] = handed_layer
+            actor_params = {"params": {**actor_params["params"], "post_torso": post}}
+        critic_params = jax.tree.map(
+            cast_float(dtype),
+            RecurrentValueNet(input_scale=input_scale).init(
+                keys[13],
+                critic_mem[0],
+                critic_in[0],
+                resets[0],
+                valid[0],
+                actor_in[0] if agent_specific_state else None,
+            ),
+        )
+        batch = PPOMinibatch(
+            actor_features=actor_in,
+            critic_features=critic_in,
+            action_mask=action_mask,
+            actions=actions,
+            old_log_prob=old_log_prob,
+            old_values=old_values,
+            advantages=advantages,
+            targets=targets,
+            episode_start=resets,
+            valid=valid,
+            actor_samples=actor_samples,
+            critic_samples=critic_samples,
+            actor_memory=actor_mem,
+            critic_memory=critic_mem,
+            handed=handed,
+        )
+        return config, actor_params, critic_params, batch
+
+    with jax.enable_x64():
+        cases = (
+            (201, "mappo", 4, False, False, 0.5, "all", "all"),
+            (202, "mappo", 4, True, False, 1.0, "all", "all"),
+            (203, "ippo", 4, False, True, 1.0, "all", "all"),
+            (204, "mappo", 4, True, False, 1.0, "group0", "group1"),
+        )
+        for (
+            seed,
+            method,
+            length,
+            agent_specific_state,
+            with_handed,
+            input_scale,
+            actor_mode,
+            critic_mode,
+        ) in cases:
+            config, actor_params, critic_params, batch = make_case(
+                seed,
+                method=method,
+                length=length,
+                agent_specific_state=agent_specific_state,
+                with_handed=with_handed,
+                input_scale=input_scale,
+                actor_mask_mode=actor_mode,
+                critic_mask_mode=critic_mode,
+            )
+
+            def scaled_critic(
+                params: Any,  # noqa: ANN401
+                group: PPOMinibatch,
+                cfg: PPOConfig = config,
+                m: str = method,
+            ) -> tuple[Array, tuple[Array, tuple[Array, Array, Array]]]:
+                v_loss, diag = _critic_loss_with_metrics(params, group, cfg, method=m)
+                return cfg.value_coefficient * v_loss, (v_loss, diag)
+
+            (exp_aloss, exp_adiag), exp_agrads = jax.vmap(
+                jax.value_and_grad(
+                    functools.partial(_actor_loss_with_metrics, method=method),
+                    has_aux=True,
+                ),
+                in_axes=(None, 0, None),
+            )(actor_params, batch, config)
+            (_, (exp_vloss, exp_cdiag)), exp_cgrads = jax.vmap(
+                jax.value_and_grad(scaled_critic, has_aux=True), in_axes=(None, 0)
+            )(critic_params, batch)
+            (
+                (_, (act_aloss, act_adiag, act_vloss, act_cdiag)),
+                (
+                    act_agrads,
+                    act_cgrads,
+                ),
+            ) = jax.vmap(
+                jax.value_and_grad(
+                    functools.partial(
+                        _joint_recurrent_loss_with_metrics,
+                        config=config,
+                        method=method,
+                    ),
+                    has_aux=True,
+                ),
+                in_axes=(None, 0),
+            )((actor_params, critic_params), batch)
+            assert_close_tree(act_aloss, exp_aloss)
+            assert_close_tree(act_adiag, exp_adiag)
+            assert_close_tree(act_vloss, exp_vloss)
+            assert_close_tree(act_cdiag, exp_cdiag)
+            assert_close_tree(act_agrads, exp_agrads)
+            assert_close_tree(act_cgrads, exp_cgrads)
+
+        optimizer = optax.chain(
+            optax.clip_by_global_norm(0.5), optax.adam(0.00025, eps=1e-5)
+        )
+    for seed, length, actor_mode, critic_mode in (
+        (205, 1, "all", "all"),
+        (206, 4, "none", "all"),
+        (207, 4, "all", "none"),
+    ):
+        config, actor_params, critic_params, batch = make_case(
+            seed,
+            method="mappo",
+            length=length,
+            agent_specific_state=False,
+            with_handed=False,
+            input_scale=1.0,
+            dtype=jnp.float32,
+            actor_mask_mode=actor_mode,
+            critic_mask_mode=critic_mode,
+        )
+        state = PPOTrainState(
+            actor_params=actor_params,
+            critic_params=critic_params,
+            actor_opt_state=optimizer.init(actor_params),
+            critic_opt_state=optimizer.init(critic_params),
+        )
+        updated, step_metrics = update_minibatch(state, batch, config, method="mappo")
+        if actor_mode == "none":
+            assert_close_tree(updated.actor_params, state.actor_params, tol=0.0)
+            assert_close_tree(updated.actor_opt_state, state.actor_opt_state, tol=0.0)
+            assert float(step_metrics.actor_samples) == 0.0
+        if critic_mode == "none":
+            assert_close_tree(updated.critic_params, state.critic_params, tol=0.0)
+            assert_close_tree(updated.critic_opt_state, state.critic_opt_state, tol=0.0)
+            assert float(step_metrics.critic_samples) == 0.0
+        if length == 1:
+            assert float(step_metrics.actor_samples) > 0.0
+            assert float(step_metrics.critic_samples) > 0.0

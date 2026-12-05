@@ -4,7 +4,10 @@ Synthetic numerical callbacks isolate collector behavior from simulator cost.
 Direct scan is the independent trajectory reference. Tests check scalar/native
 shapes, dynamic inputs, sparse/full records, first starts, padding, errors and
 capacity pressure. Fixed output capacity must keep real prefixes exact, suffixes
-zero and writer records unchanged while reusing the same compiled chunk. A
+zero and writer records unchanged while reusing the same compiled chunk. The
+public collector tells its writer the compiler options it compiled under (an
+empty mapping for JAX's defaults) while it drains, and the writer forgets them when
+the call returns. A
 writer made for another task refuses full metrics of this width before any step
 and stays healthy. A
 test-only drain consumes every admitted record; it does not stand in for writer
@@ -360,6 +363,7 @@ def test_changed_values_reuse_the_numerical_kernel(source: EnvConfig) -> None:
 def test_public_collector_saves_each_required_outcome_once(
     source: EnvConfig,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     output_steps: int | None,
     compiler_options: dict[str, int] | None,
 ) -> None:
@@ -367,6 +371,14 @@ def test_public_collector_saves_each_required_outcome_once(
     function = partial(_step, starts=False, traces=False, metrics="none")
     expected, (transitions, _, _) = jax.lax.scan(function, initial, None, length=7)
     with RunWriter(tmp_path, buffer_size=2) as writer:
+        drained_under: list[object] = []
+        drain = writer._write_collected  # pyright: ignore[reportPrivateUsage]
+
+        def spy(*args: object, **kwargs: object) -> object:
+            drained_under.append(writer._compiler_options)  # pyright: ignore[reportPrivateUsage]
+            return drain(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+        monkeypatch.setattr(writer, "_write_collected", spy)
         actual, output = collect_rollout(
             function,
             initial,
@@ -377,6 +389,9 @@ def test_public_collector_saves_each_required_outcome_once(
             compiler_options=compiler_options,
         )
         _assert_tree(actual, expected)
+        assert drained_under
+        assert all(seen == dict(compiler_options or {}) for seen in drained_under)
+        assert writer._compiler_options is None  # pyright: ignore[reportPrivateUsage]
         for full, real in zip(
             jax.tree.leaves(output), jax.tree.leaves(transitions), strict=True
         ):

@@ -658,7 +658,10 @@ def _learner(details: Record) -> None:
                 "runtime",
                 "jax",
                 "declared_xla_flags",
+                "nvidia_cublas",
+                "autotune_cache_sha256",
             },
+            # Earlier saves or runs without an autotune table omit these keys.
             {
                 "schema_version",
                 "compiler_options",
@@ -680,8 +683,19 @@ def _learner(details: Record) -> None:
             raise ValueError("Anonymous execution needs schema_version=1")
         if not isinstance(execution["declared_xla_flags"], str):
             raise ValueError("Anonymous execution declared_xla_flags must be text")
+        if not isinstance(execution.get("nvidia_cublas"), (str, type(None))):
+            raise ValueError("Anonymous execution nvidia_cublas must be text or null")
+        if "autotune_cache_sha256" in execution:
+            _digest(
+                execution["autotune_cache_sha256"],
+                "Anonymous execution autotune_cache_sha256",
+            )
         for name, fields in {
-            "compiler_options": {"xla_gpu_autotune_level"},
+            "compiler_options": {
+                "xla_gpu_autotune_level",
+                "xla_gpu_enable_triton_gemm",
+                "xla_fail_on_autotune_cache_miss",
+            },
             "runtime": {"backend", "device", "runtime_version", "precision"},
             "jax": set(
                 [
@@ -695,10 +709,24 @@ def _learner(details: Record) -> None:
                 ]
             ),
         }.items():
+            # Earlier saves or runs without an autotune table omit these keys.
+            required = fields - {
+                "xla_gpu_enable_triton_gemm",
+                "xla_fail_on_autotune_cache_miss",
+            }
             values = _keys(
-                execution[name], fields, fields, "origin.metadata.execution." + name
+                execution[name], fields, required, "origin.metadata.execution." + name
             )
             _scalars(values, set(), "origin.metadata.execution." + name)
+            if (
+                name == "compiler_options"
+                and "xla_fail_on_autotune_cache_miss" in values
+                and type(values["xla_fail_on_autotune_cache_miss"]) is not bool
+            ):
+                raise ValueError(
+                    "Anonymous execution xla_fail_on_autotune_cache_miss "
+                    "must be a boolean"
+                )
     fields = set(
         [
             "content_binding",

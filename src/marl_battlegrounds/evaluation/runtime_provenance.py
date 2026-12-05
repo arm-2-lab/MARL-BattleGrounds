@@ -5,8 +5,9 @@ imported inside the capture call so ordinary metadata readers do not initialize
 numerical devices just by importing this module. Records contain versions and
 device descriptions, not machine paths, measured speed or guessed driver data.
 This module also owns the one reader of the declared XLA_FLAGS string and the
-execution_settings record that says whether XLA's deterministic GPU mode was
-declared for each attempt of a pass.
+execution_settings record that says, for each attempt of a pass, which compiler
+options its game and network programs compiled under, when the package knows
+them, and whether XLA's deterministic GPU mode was declared.
 """
 
 from __future__ import annotations
@@ -18,6 +19,12 @@ from collections.abc import Mapping, Sequence
 from importlib.metadata import version
 from typing import Protocol, cast
 
+from marl_battlegrounds._compiler_options import (
+    autotune_cache_path,
+    autotune_cache_sha256,
+    declared_gpu_deterministic_ops,
+    scrub_autotune_xla_flags,
+)
 from marl_battlegrounds.evaluation._replays.replay import RuntimeProvenanceV1
 from marl_battlegrounds.evaluation.models import CodeRevisionV1
 
@@ -155,9 +162,6 @@ def capture_runtime_provenance(
     )
 
 
-_DETERMINISTIC_FLAG = "--xla_gpu_deterministic_ops"
-
-
 def read_declared_xla_flags() -> str:
     """Return the XLA_FLAGS string this process declared, or "" when unset.
 
@@ -176,54 +180,57 @@ def read_declared_xla_flags() -> str:
     return os.environ.get("XLA_FLAGS", "")
 
 
-def declared_gpu_deterministic_ops(flags: str) -> bool | None:
-    """Say whether a declared XLA_FLAGS string turns deterministic GPU ops on.
+def capture_execution_settings(
+    compiler_options: Mapping[str, object] | None,
+) -> dict[str, object]:
+    """Record the compiler options and declared XLA settings of this attempt.
 
     Parameters
     ----------
-    flags : str
-        An XLA_FLAGS string, split on spaces.
-
-    Returns
-    -------
-    bool or None
-        The last ``--xla_gpu_deterministic_ops`` setting wins: the bare flag
-        or ``=true`` gives True, ``=false`` gives False, and any other value
-        (``=1``, ``=True``) gives None, meaning unknown. No such flag gives
-        False.
-    """
-    state: bool | None = False
-    for token in flags.split():
-        if token == _DETERMINISTIC_FLAG:
-            state = True
-        elif token.startswith(_DETERMINISTIC_FLAG + "="):
-            setting = token.split("=", 1)[1]
-            state = True if setting == "true" else False if setting == "false" else None
-    return state
-
-
-def capture_execution_settings() -> dict[str, object]:
-    """Record the declared XLA settings of this attempt of a run.
+    compiler_options : mapping or None
+        The options this attempt's game and network programs compiled under:
+        outer_jit_compiler_options() for an evaluation pass on the JAX route;
+        an empty mapping where they compiled under JAX's defaults (the host
+        route, or collect_rollout without options); collect_rollout's own
+        options otherwise. On the host route the empty mapping names the step
+        and network programs; that pass's resets still compile under the
+        policy, as on the JAX route. None when the package did not compile them and
+        cannot know, as for replays a researcher's own loop writes.
 
     Returns
     -------
     dict
-        ``declared_xla_flags_by_attempt``: a one-item list holding this
-        attempt's whole XLA_FLAGS string; ``declared_gpu_deterministic_ops``:
-        declared_gpu_deterministic_ops of that string.
+        ``compiler_options_by_attempt``: a one-item list holding a copy of
+        compiler_options (None stays None); ``declared_xla_flags_by_attempt``:
+        a one-item list holding this attempt's XLA_FLAGS string with any
+        autotune table path replaced by ``sha256:<digest>`` or ``redacted``;
+        ``declared_gpu_deterministic_ops``: declared_gpu_deterministic_ops of
+        the declared flags; and, only when ``--xla_load_autotune_cache_from``
+        is set, ``autotune_cache_sha256_by_attempt`` holding the table's
+        lowercase hex SHA-256 digest.
 
     Notes
     -----
     Host-only. Evaluation and tournament passes save it beside
     runtime_provenance; a resumed pass merges attempts with
-    merge_execution_settings. It records what was declared, not what XLA
-    parsed: changing XLA_FLAGS after the backend starts proves nothing.
+    merge_execution_settings, which pads attempts saved before the field with
+    None. It records what was declared, not what XLA parsed: changing
+    XLA_FLAGS after the backend starts proves nothing.
     """
     flags = read_declared_xla_flags()
-    return {
-        "declared_xla_flags_by_attempt": [flags],
+    cache_path = autotune_cache_path(flags)
+    cache_digest = autotune_cache_sha256(cache_path) if cache_path is not None else None
+    declared = scrub_autotune_xla_flags(flags, cache_sha256=cache_digest)
+    record: dict[str, object] = {
+        "compiler_options_by_attempt": [
+            None if compiler_options is None else dict(compiler_options)
+        ],
+        "declared_xla_flags_by_attempt": [declared],
         "declared_gpu_deterministic_ops": declared_gpu_deterministic_ops(flags),
     }
+    if cache_digest is not None:
+        record["autotune_cache_sha256_by_attempt"] = [cache_digest]
+    return record
 
 
 def merge_execution_settings(
@@ -240,25 +247,50 @@ def merge_execution_settings(
     Returns
     -------
     dict
-        ``declared_xla_flags_by_attempt``: every attempt's string in order,
-        with None for an unrecorded one; ``declared_gpu_deterministic_ops``:
+        ``compiler_options_by_attempt``: every attempt's compiler options in
+        order, with None for an attempt saved before they were recorded or
+        without a record; ``declared_xla_flags_by_attempt``: every attempt's
+        string in order, with None for an unrecorded one;
+        ``declared_gpu_deterministic_ops``:
         False if any record says False, otherwise None if any is None or
-        unrecorded, otherwise True. An empty sequence gives an empty list and
-        None.
+        unrecorded, otherwise True; and ``autotune_cache_sha256_by_attempt``
+        (omitted when no attempt loaded an autotune table): every attempt's
+        table SHA-256 digest in order, with None for attempts without one. An
+        empty sequence gives empty lists and None.
     """
+    options: list[object] = []
     flags: list[object] = []
+    digests: list[object] = []
+    has_digests = False
     states: list[object] = []
     for record in records:
         if record is None:
+            options.append(None)
             flags.append(None)
+            digests.append(None)
             states.append(None)
             continue
         attempts = record.get("declared_xla_flags_by_attempt")
-        flags.extend(
+        attempt_flags = (
             list(cast(Sequence[object], attempts))
             if isinstance(attempts, list)
             else [None]
         )
+        flags.extend(attempt_flags)
+        saved = record.get("compiler_options_by_attempt")
+        options.extend(
+            list(cast(Sequence[object], saved))
+            if isinstance(saved, list)
+            else [None] * len(attempt_flags)
+        )
+        saved_digests = record.get("autotune_cache_sha256_by_attempt")
+        if isinstance(saved_digests, list):
+            digest_items = list(cast(Sequence[object], saved_digests))
+            digests.extend(digest_items)
+            if any(item is not None for item in digest_items):
+                has_digests = True
+        else:
+            digests.extend([None] * len(attempt_flags))
         states.append(record.get("declared_gpu_deterministic_ops"))
     merged = (
         False
@@ -267,10 +299,14 @@ def merge_execution_settings(
         if not states or any(state is not True for state in states)
         else True
     )
-    return {
+    result: dict[str, object] = {
+        "compiler_options_by_attempt": options,
         "declared_xla_flags_by_attempt": flags,
         "declared_gpu_deterministic_ops": merged,
     }
+    if has_digests:
+        result["autotune_cache_sha256_by_attempt"] = digests
+    return result
 
 
 __all__ = [

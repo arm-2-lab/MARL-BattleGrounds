@@ -22,6 +22,15 @@ A declared GPU that is missing when a study starts or resumes is paused with
 reason "missing at start" while the other GPU (or a CPU slot) finishes every
 case; only a study whose every declared device is a missing GPU is refused,
 before any process starts. The device query reports missing UUIDs in order.
+A GPU running two or more workers makes the MPS check ask the control utility
+for its server list in the workers' environment (their CUDA_MPS_PIPE_DIRECTORY)
+and warn once, at the caller's line, naming that folder and the utility's first
+200 characters, unless it exits 0: a fake utility on PATH stands in for
+NVIDIA's, which prints "Cannot find MPS control daemon process" and exits 1
+when no daemon runs. A utility that is missing, cannot be executed, prints
+bytes that are not UTF-8 or never answers (10 seconds) warns too; one worker per
+GPU, a CPU entry or a GPU missing at start asks nothing. Both study start routes
+(foreground resume, detached start) pass the check their missing GPUs.
 """
 
 from __future__ import annotations
@@ -34,6 +43,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -383,6 +393,83 @@ def test_failed_gpu_is_paused_while_the_other_gpu_finishes_and_resume_clears_it(
     assert not study._launch.live_process_records(study._process_paths(root))
 
 
+def _fake_mps_control(folder: Path, body: str) -> Path:
+    folder.mkdir()
+    tool = folder / "nvidia-cuda-mps-control"
+    tool.write_text("#!/bin/sh\n" + body + "\n")
+    tool.chmod(0o755)
+    return folder
+
+
+def test_a_shared_gpu_warns_when_no_mps_daemon_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = _launch.resource_settings(
+        {"devices": [{"device": _GPU, "max_workers": 2, "memory_fraction": 0.5}]},
+        base_dir=tmp_path,
+    )
+    alone = _launch.resource_settings(
+        {"devices": [{"device": _GPU}, {"device": "cpu", "max_workers": 2}]},
+        base_dir=tmp_path,
+    )
+    path, pipe, asked = os.environ["PATH"], str(tmp_path / "pipe"), tmp_path / "asked"
+    monkeypatch.setenv("CUDA_MPS_PIPE_DIRECTORY", pipe)
+    answers = _fake_mps_control(
+        tmp_path / "answers", f'echo "$CUDA_MPS_PIPE_DIRECTORY $(cat)" > {asked}'
+    )
+    monkeypatch.setenv("PATH", f"{answers}{os.pathsep}{path}")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _launch.warn_without_mps(shared)
+        assert asked.read_text().split() == [pipe, "get_server_list"]
+        asked.unlink()
+        _launch.warn_without_mps(alone)
+        _launch.warn_without_mps(shared, [_GPU])
+        _launch.warn_without_mps(None)
+    assert not asked.exists()
+    no_daemon = _fake_mps_control(
+        tmp_path / "no-daemon", 'echo "Cannot find MPS control daemon process"; exit 1'
+    )
+    monkeypatch.setenv("PATH", f"{no_daemon}{os.pathsep}{path}")
+    with pytest.warns(UserWarning) as caught:
+        _launch.warn_without_mps(shared)
+    assert len(caught) == 1 and caught[0].filename == __file__
+    assert str(caught[0].message) == (
+        "No MPS daemon answered, so these runs will take turns on the card; start "
+        "one in this environment with `nvidia-cuda-mps-control -d`. (Pipe folder "
+        f"{pipe!r}: the control utility said: Cannot find MPS control daemon "
+        "process.)"
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _launch.warn_without_mps(shared, [_GPU])
+    noisy = _fake_mps_control(
+        tmp_path / "noisy", "printf '\\377'; head -c 300 /dev/zero | tr '\\0' x; exit 1"
+    )
+    monkeypatch.setenv("PATH", f"{noisy}{os.pathsep}{path}")
+    with pytest.warns(UserWarning) as caught:
+        _launch.warn_without_mps(shared)
+    said = str(caught[0].message).split("said: ")[1].removesuffix(".)")
+    assert said == "\ufffd" + "x" * 199
+    unrunnable = tmp_path / "unrunnable"
+    unrunnable.mkdir()
+    (unrunnable / "nvidia-cuda-mps-control").write_text("#!/bin/sh\n")
+    monkeypatch.setenv("PATH", str(unrunnable))
+    with pytest.warns(UserWarning, match=r"could not run \(Permission denied\)"):
+        _launch.warn_without_mps(shared)
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    with pytest.warns(UserWarning, match="is missing"):
+        _launch.warn_without_mps(shared)
+
+    def silent_daemon(command: list[str], **kwargs: object) -> None:
+        assert kwargs["timeout"] == 10
+        raise subprocess.TimeoutExpired(command, 10)
+
+    monkeypatch.setattr(_launch.subprocess, "run", silent_daemon)
+    with pytest.warns(UserWarning, match="within 10 seconds"):
+        _launch.warn_without_mps(shared)
+
+
 def test_declared_gpu_availability_is_checked_without_backend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -487,7 +574,14 @@ def test_real_detached_resource_study_and_live_duplicate_refusal(
 ) -> None:
     declared = _resource_study(tmp_path, monkeypatch, "continue")
     root = tmp_path / "detached"
+    checked: list[tuple[object, object]] = []
+
+    def record(resources: object, missing: object) -> None:
+        checked.append((resources, missing))
+
+    monkeypatch.setattr(_launch, "warn_without_mps", record)
     process = study.start_study(declared, output_dir=root)
+    assert checked == [(declared["resources"], [])]
     try:
         with pytest.raises(RuntimeError, match="active owned process"):
             study.start_study(resume_from=root)
@@ -714,7 +808,19 @@ def test_missing_gpu_at_resume_is_paused_while_the_other_gpu_finishes(
         return [_GPU]
 
     monkeypatch.setattr(study._launch, "missing_resource_devices", first_gpu_missing)
+    checked: list[tuple[object, object]] = []
+
+    def record(resources: object, missing: object) -> None:
+        checked.append((resources, missing))
+
+    monkeypatch.setattr(study._launch, "warn_without_mps", record)
     resumed = study.run_study(resume_from=root)
+    assert checked == [
+        (
+            {"devices": [{"device": d, "max_workers": 1} for d in (_GPU, _OTHER_GPU)]},
+            [_GPU],
+        )
+    ]
     assert resumed["status"] == "complete"
     paused = resumed["paused_devices"]
     assert list(paused) == [_GPU]

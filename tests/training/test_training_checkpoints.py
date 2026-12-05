@@ -72,6 +72,7 @@ import pytest
 
 import marl_battlegrounds.training.checkpoints as checkpoints
 import marl_battlegrounds.training.collection as collection_module
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds._method_loading import load_method
 from marl_battlegrounds.baselines import ppo
 from marl_battlegrounds.baselines.ppo import (
@@ -93,7 +94,6 @@ from marl_battlegrounds.evaluation.run_writer import RunWriter
 from marl_battlegrounds.training import make_training_schedule, prepare_training_content
 from marl_battlegrounds.training._compilation import (
     execution_identity,
-    training_compiler_options,
 )
 from marl_battlegrounds.training._content import (
     PreparedTrainingContent,
@@ -1241,7 +1241,7 @@ def test_complete_update_and_next_partial_block_reproduce_after_disk_restore(
         Any,
         jax.jit(
             partial(update_learner, ppo=PPO),
-            compiler_options=training_compiler_options(),
+            compiler_options=outer_jit_compiler_options(),
         ),
     )
     try:
@@ -1516,7 +1516,7 @@ def test_variants_resume_partial_updates_and_load_only_actor_arrays(
         Any,
         jax.jit(
             partial(update_learner, ppo=ppo, method=method),
-            compiler_options=training_compiler_options(),
+            compiler_options=outer_jit_compiler_options(),
         ),
     )
     writer = _writer(tmp_path, collection, metadata)
@@ -2484,7 +2484,7 @@ def test_undrained_component_window_restores_with_saved_shape(
         Any,
         jax.jit(
             partial(update_learner, ppo=PPO, method="ff_ippo"),
-            compiler_options=training_compiler_options(),
+            compiler_options=outer_jit_compiler_options(),
         ),
     )
     carry, rollout = collect_training_rollout(collection, state.carry, length=2)

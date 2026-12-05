@@ -489,20 +489,25 @@ def _treatment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, bool]
 ) -> None:
     from marl_battlegrounds import training
-    from marl_battlegrounds.training import collection as collection_module
+    from marl_battlegrounds.training import runner
     from marl_battlegrounds.training.runner import config_from_dict, config_to_dict
 
     _fixed_identity(monkeypatch)
-    original_collect = collection_module.collect_training_rollout
+    original_dispatch = runner._Run._dispatch_block
     means: list[tuple[float, float]] = []
 
-    def collect(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        collection = args[0]
+    def dispatch(
+        execution: runner._Run,
+        state: Any,  # noqa: ANN401
+        length: int,
+    ) -> Any:  # noqa: ANN401
+        collection = execution.collection
         assert collection.shaping is bool(changes.get("shaping"))
         assert (collection.schedule.arrays.stage_count > 1) == bool(
             changes.get("curriculum")
         )
-        after, rollout = original_collect(*args, **kwargs)
+        dispatched = original_dispatch(execution, state, length)
+        rollout = dispatched[2]
         rows = rollout.transitions
         valid, active = np.asarray(rows.valid), np.asarray(rows.active)
         taken = valid[..., None] & active
@@ -511,9 +516,9 @@ def _treatment(
         means.append(
             (float(task) / int(taken.sum()), float(shaping) / int(valid.sum()))
         )
-        return after, rollout
+        return dispatched
 
-    monkeypatch.setattr(collection_module, "collect_training_rollout", collect)
+    monkeypatch.setattr(runner._Run, "_dispatch_block", dispatch)
     config = _config(seed=19049102, total_env_steps=256, **changes)
     assert config_from_dict(config_to_dict(config)) == config
     result = training.train(config, output_dir=tmp_path / "run")

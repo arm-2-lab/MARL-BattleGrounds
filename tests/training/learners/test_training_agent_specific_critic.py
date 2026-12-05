@@ -6,8 +6,11 @@ tarmac) equal one direct critic run whose row i reads the physical view and
 actor i's own rebuilt permitted view, so no row reads a broadcast, shifted or
 other actor's view. The update's first critic pass reads the same inputs: its
 value error equals the stored values' error. Dead agents' rows follow the same
-rule, because the critic's loss counts them. These tests establish no learning
-or speed claim.
+rule, because the critic's loss counts them. For the independent critics (ippo,
+ff_ippo) at input_scale 0.01, the update's first pass reads the inputs scaled
+exactly once: its value error equals the stored values' error and its approx_kl
+is below 1e-6, so scaling the actor's or the critic's inputs twice, or not at
+all, inside the update fails. These tests establish no learning or speed claim.
 """
 
 from dataclasses import replace
@@ -31,7 +34,9 @@ from marl_battlegrounds.baselines.inputs import (
 )
 from marl_battlegrounds.baselines.ppo import (
     FeedForwardValueNet,
+    PPOBatch,
     PPOConfig,
+    PPOMetrics,
     RecurrentValueNet,
     calculate_gae,
     update_ppo,
@@ -146,9 +151,15 @@ def _check(
     np.testing.assert_allclose(batch.final_values, final, rtol=2e-5, atol=2e-5)
     # Rows differ: the critic no longer gives all five actors one value.
     assert not np.allclose(old[..., 0], old[..., 1])
+    _first_update(state, batch, ppo, method)
+
+
+def _first_update(
+    state: LearnerState, batch: PPOBatch, ppo: PPOConfig, method: str
+) -> PPOMetrics:
     # With one epoch, minibatch and group, the update's first critic pass sees
     # the whole batch, so its error equals the stored values' error only if the
-    # update feeds every row the same view as the stored values.
+    # update feeds every row the same inputs as the stored values.
     owned = batch.active
     if batch.learner_active is not None:
         owned = owned & batch.learner_active
@@ -170,6 +181,7 @@ def _check(
     np.testing.assert_allclose(
         float(metrics.value_rmse[0, 0]), float(expected), rtol=1e-5, atol=1e-7
     )
+    return metrics
 
 
 @pytest.mark.parametrize("method", ("mappo", "ff_mappo", "happo", "tarmac"))
@@ -196,6 +208,32 @@ def test_batch_values_give_each_row_its_own_view(
     )
     _, rollout = scanner(collection, ppo.rollout_length)(state.carry)
     _check(state, rollout, ppo, method)
+
+
+@pytest.mark.parametrize("method", ("ippo", "ff_ippo"))
+def test_independent_critics_read_inputs_scaled_once_in_the_update(
+    prepared: PreparedTrainingContent, method: str
+) -> None:
+    ppo = PPOConfig(
+        rollout_length=3,
+        epochs=1,
+        minibatches=1,
+        groups=1,
+        input_scale=0.01,
+        value_normalization=False,
+    )
+    collection, state = init_learner(
+        schedule=make_training_schedule(total_env_steps=12, num_envs=4),
+        seed=19112201,
+        ppo=ppo,
+        prepared=prepared,
+        metrics="none",
+        method=method,
+    )
+    _, rollout = scanner(collection, ppo.rollout_length)(state.carry)
+    batch, _ = build_ppo_batch(state, rollout, ppo=ppo, method=method)
+    metrics = _first_update(state, batch, ppo, method)
+    assert float(metrics.approx_kl[0, 0]) < 1e-6
 
 
 def test_dead_rows_read_their_own_view_too(prepared: PreparedTrainingContent) -> None:

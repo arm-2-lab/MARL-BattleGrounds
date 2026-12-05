@@ -29,8 +29,10 @@ layout exactly. Historical method settings gain only explicit parameter_sharing=
 saved configs leave out at those values). The default
 ``config_to_dict`` equals the recorded one plus the explicitly listed history/partner
 defaults, retain_all_actors=False and "red_zone_depth": 5.0, placed right after
-score_threshold_curriculum. Older settings remain exact. The original fixture is not
-rewritten when an approved optional setting is added. Unchanged exactly: the dependency
+score_threshold_curriculum, and the later recovery-save interval (400 PPO updates and
+16000 QMIX optimizer steps, recorded as 25 and 1600). Older settings remain exact. The
+original fixture is not rewritten when an approved optional setting is added or a
+default changes. Unchanged exactly: the dependency
 names (Flashbax for QMIX only), the inference identity of one fixed synthetic actor
 description in the left frame, the System registration IDs of all-ones schema-1-shaped
 actors with the default hooks at scale 1.0 in the world frame and scale 0.01 in the left
@@ -317,6 +319,7 @@ def test_an_older_method_keeps_its_saved_contracts(method: TrainingMethod) -> No
         "history_capture_env_steps": None,
         "initial_actor": None,
         "retain_all_actors": False,
+        "checkpoint_interval_updates": 16000 if method == "qmix" else 400,
     }
     settings_field = "qmix" if method == "qmix" else "ppo"
     expected_config[settings_field] = {

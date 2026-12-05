@@ -1358,6 +1358,42 @@ class Environment:
         """
         return Observations(state.observation, state.source_availability)
 
+    def _observe(
+        self, state: EnvironmentState
+    ) -> tuple[Observations, EnvironmentState]:
+        """Rebuild every game's observation and action mask from its current state.
+
+        Parameters
+        ----------
+        state : EnvironmentState
+            This handle's state, scalar or batched, after any reset merge.
+
+        Returns
+        -------
+        tuple of Observations and EnvironmentState
+            The decision inputs, as get_observations reads them, and the state
+            with its observation and action mask replaced by the rebuilt ones.
+            Every other leaf, source_availability included, is unchanged.
+
+        Notes
+        -----
+        Core builds each game with this handle's task mode as a constant, as
+        reset and step do, so the values equal the ones they store. Training
+        calls this once a round, so the observations reset and step build go
+        unused and jit lowering removes them.
+        """
+
+        def one(
+            config: EnvConfig, core_state: EnvState
+        ) -> tuple[Observation, ActionMask]:
+            """Build one scalar game's observation and mask in Core."""
+            return core.observe(self._core_config(config), core_state)
+
+        build = one if self.num_envs is None else jax.vmap(one)
+        observation, action_mask = build(state.config, state.core_state)
+        state = state._replace(observation=observation, action_mask=action_mask)
+        return self.get_observations(state), state
+
     def _step_one(
         self, key: Array, state: EnvironmentState, actions: Action
     ) -> tuple[EnvironmentState, Reward, EpisodeInfo, Info]:

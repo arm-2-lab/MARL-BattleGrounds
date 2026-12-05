@@ -15,6 +15,8 @@ relabeled. A
 recording saved before the Red Zone rule (its context does not hold
 ResolvedEnvConfigV2) shows all 44 Red Zone columns as unavailable, never as
 invented zeros.
+Its two block programs compile under the package's outer_jit_compiler_options,
+the same compiler options as live evaluation's JAX-route games.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ import numpy as np
 from jax import Array
 from numpy.typing import NDArray
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds.core.types import (
     MAGE_CLASS_ID,
     PRIEST_CLASS_ID,
@@ -207,7 +210,11 @@ def _values(
     return full_values(carry.diagnostics, config, priority)
 
 
-@partial(jax.jit, static_argnames=("full", "task_mode"))
+@partial(
+    jax.jit,
+    static_argnames=("full", "task_mode"),
+    compiler_options=outer_jit_compiler_options(),
+)
 def _initialize(
     config: EnvConfig, state: EnvState, *, full: bool, task_mode: int
 ) -> tuple[_Carry, MetricValues]:
@@ -232,7 +239,11 @@ def _initialize(
     )
 
 
-@partial(jax.jit, static_argnames=("full", "task_mode"))
+@partial(
+    jax.jit,
+    static_argnames=("full", "task_mode"),
+    compiler_options=outer_jit_compiler_options(),
+)
 def _scan_block(
     config: EnvConfig,
     initial_step: Array,

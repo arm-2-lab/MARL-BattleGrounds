@@ -104,9 +104,12 @@ _SAVED_BEFORE_RED_ZONE = (
 # checks but before captures, the one with captures but before Capture the
 # Flag's objective rows, and the one with those rows but before King of the
 # Hills' rules. The flag rules and captures changed Capture the Flag's play, and
-# the objective rows its agents' inputs, so its one entry is the Core with
+# the objective rows its agents' inputs, so its first entry is the Core with
 # those rows but before King of the Hills' rules, which plays the same Capture
-# the Flag games bit for bit (the resimulation check).
+# the Flag games bit for bit (the resimulation check). Both sets end with the
+# Core with King of the Hills' rules but before the GPU collision kernel, the
+# faster sight test and ``env.observe``, whose games both modes play bit for
+# bit (the goldens and the resimulation check).
 _EQUIVALENT_SIMULATOR_RULES: Mapping[TaskName, frozenset[str]] = {
     "tdm": frozenset(
         {
@@ -116,10 +119,14 @@ _EQUIVALENT_SIMULATOR_RULES: Mapping[TaskName, frozenset[str]] = {
             "5f3adbfd49c1580fb88b31a60917e7a0769600d49d9a0331e11f9100577701bb",
             "11017963813c699c49e9597f0805dc2c2236b03fc506d0a5e9ca4c30410de4f7",
             "52e290618144a1373e9b52495f89c4892dd7a64a6100ff0930336c072a9ee408",
+            "d0263e0264fdde822289b22bec65bbda7d5342da096f0f317d561a227ff143f8",
         }
     ),
     "ctf": frozenset(
-        {"52e290618144a1373e9b52495f89c4892dd7a64a6100ff0930336c072a9ee408"}
+        {
+            "52e290618144a1373e9b52495f89c4892dd7a64a6100ff0930336c072a9ee408",
+            "d0263e0264fdde822289b22bec65bbda7d5342da096f0f317d561a227ff143f8",
+        }
     ),
 }
 

@@ -215,7 +215,9 @@ def qualify_tdm_scenarios(destination: Path) -> dict[str, object]:
     This runs ALPHA as Team A against the declared ALPHA/BETA controls, records
     full metrics and selected replays, and checks semantic record round trips.
     Most execution/validation failures are retained in the result rather than
-    raised. Source changes invalidate completion. Files can remain after failure.
+    raised. In a checkout, source changes during qualification invalidate
+    completion; an installed copy's source is read once a process, so its changes
+    are not detected. Files can remain after failure.
     This is pipeline qualification, not winning or manuscript evidence.
     """
     destination.mkdir(parents=True, exist_ok=False)

@@ -190,7 +190,7 @@ def test_validation_sampling_is_bound_to_saved_pass_and_preserves_old_summary(
     evaluate, verify = evaluator.evaluate, evaluator._verify_evaluation
     provenance = evaluator.capture_recording_provenance(num_envs=2)
 
-    def fixed_provenance(*, num_envs: int) -> dict[str, Any]:
+    def fixed_provenance(**_: object) -> dict[str, Any]:
         return deepcopy(provenance)
 
     monkeypatch.setattr(evaluator, "capture_recording_provenance", fixed_provenance)

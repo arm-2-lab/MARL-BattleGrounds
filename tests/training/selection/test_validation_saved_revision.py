@@ -46,7 +46,7 @@ def test_saved_pass_verifies_under_changed_source_but_new_writes_do_not(
     }
     provenance = {"value": saved}
 
-    def pinned_provenance(*, num_envs: int) -> dict[str, Any]:
+    def pinned_provenance(**_: object) -> dict[str, Any]:
         return deepcopy(provenance["value"])
 
     def short(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401

@@ -7,8 +7,18 @@ A saved run of a System with members (``scalar_reports.has_members``) also
 records which member played each slot of each game.
 Map defaults and saved-first conditions resolve before execution. Every pass
 plays one mode, Team Deathmatch or Capture the Flag, chosen by evaluate's task
-or by an exact schedule's configs. This module
-does not train methods or use training trackers, automatic resets or collectors.
+or by an exact schedule's configs. The outer programs the host calls (reset
+and the JAX chunks) compile under the package's outer_jit_compiler_options, as
+training's do, so validation and evaluation games compile one way. A pass with
+a host-executed team takes the host route, whose environment step, network
+calls and bookkeeping compile under JAX's defaults: those jits also run inside
+traced programs (the JAX route's _jax_system_chunk, through _system_advance),
+and JAX accepts compiler options only on a top-level jit. The execution settings
+saved with every pass name the options its games ran under: the policy on the
+JAX route, an empty mapping on the host route, which names its step and network
+calls (its resets compile under the policy on both routes).
+This module does not train methods or use training trackers, automatic resets
+or collectors.
 """
 
 # Numerical execution and recording use shared private authorities.
@@ -30,6 +40,7 @@ import numpy as np
 from jax import Array
 from numpy.typing import NDArray
 
+from marl_battlegrounds._compiler_options import outer_jit_compiler_options
 from marl_battlegrounds._config_checks import run_config_check
 from marl_battlegrounds._task_settings import (
     DEFAULT_SCORE_THRESHOLDS,
@@ -382,7 +393,7 @@ def _retain_completion(
     return retained._replace(lifecycle_error=old.lifecycle_error | info.lifecycle_error)
 
 
-@jax.jit
+@jax.jit(compiler_options=outer_jit_compiler_options())
 def _reset(
     env: Environment,
     keys: Array,
@@ -406,21 +417,26 @@ def _reset(
 def _initial_snapshots(
     specs: Sequence[EpisodeSpec],
     keys: Array,
+    authored: dict[tuple[int, int], InitialSnapshot],
 ) -> InitialSnapshot | None:
     """Prepare authored starts only when this batch contains one.
 
     Build matching Core state/observation/masks for every lane, using ordinary
     reset for the remaining lanes. Inputs have already passed host validation.
-    Return None for an entirely ordinary batch; do not retain extra start history.
+    Return None for an entirely ordinary batch.
 
     An authored start takes no random key, so lanes that share the same authored
-    state and configuration objects share one prepared start. Building it once
-    per batch, not once per lane, removes the repeated host-side validation and
-    observation work that otherwise dominates short scenario games.
+    state and configuration objects share one prepared start. ``authored`` holds
+    the starts already prepared in this evaluate call, keyed by the two objects'
+    ``id``; the caller creates it once per call and keeps every spec alive for
+    the whole call, so an ``id`` cannot be reused for another object. Refills
+    then reuse a start instead of repeating the host-side validation and
+    observation work that otherwise dominates short scenario games. New starts
+    are added to ``authored``, which keeps every distinct prepared start (state,
+    observation and masks) on its device until the evaluate call returns.
     """
     if all(spec.initial_state is None for spec in specs):
         return None
-    authored: dict[tuple[int, int], InitialSnapshot] = {}
     rows: list[InitialSnapshot] = []
     for index, spec in enumerate(specs):
         if spec.initial_state is None:
@@ -442,7 +458,10 @@ def _initial_snapshots(
     return cast(InitialSnapshot, jax.tree.map(stack, *rows))
 
 
-@jax.jit(static_argnames=("apply_a", "apply_b", "chunk_size"))
+@jax.jit(
+    static_argnames=("apply_a", "apply_b", "chunk_size"),
+    compiler_options=outer_jit_compiler_options(),
+)
 def _jax_chunk(
     env: Environment,
     apply_a: PolicyApply,
@@ -745,7 +764,10 @@ def _system_advance(
     )
 
 
-@jax.jit(static_argnames=("execution_a", "execution_b", "chunk_size", "capture_routes"))
+@jax.jit(
+    static_argnames=("execution_a", "execution_b", "chunk_size", "capture_routes"),
+    compiler_options=outer_jit_compiler_options(),
+)
 def _jax_system_chunk(
     env: Environment,
     execution_a: _SystemExecution,
@@ -1316,6 +1338,9 @@ def _run_evaluation(
     execution_a, variables_a, base_carry_a = prepare_evaluation_system(team_a)
     execution_b, variables_b, base_carry_b = prepare_evaluation_system(team_b)
     native = team_a.execution == team_b.execution == "jax"
+    # The options this pass's games compile under, for its record: the policy
+    # on the JAX route; JAX's defaults (an empty mapping) on the host route.
+    ran_under = outer_jit_compiler_options() if native else {}
     device = None
     if native:
         placements = {
@@ -1428,7 +1453,11 @@ def _run_evaluation(
             # establish how earlier games used randomness.
             if "method_sampling" in previous_details:
                 metadata["method_sampling"] = previous_details["method_sampling"]
-        metadata.update(capture_recording_provenance(num_envs=batch_size))
+        metadata.update(
+            capture_recording_provenance(
+                num_envs=batch_size, compiler_options=ran_under
+            )
+        )
         if _verify_only and saved_sampling_pass is not None:
             # Old games keep their original source evidence during inspection.
             # Ordinary writer recovery still checks the current source identity.
@@ -1457,7 +1486,7 @@ def _run_evaluation(
         # them too. Sampling inspection is setup-only (at most one scalar read
         # from the device), so in-memory summaries label intervals as saved
         # runs do.
-        metadata["execution_settings"] = capture_execution_settings()
+        metadata["execution_settings"] = capture_execution_settings(ran_under)
         metadata["method_sampling"] = {
             "team_a": method_sampling_fact(team_a),
             "team_b": method_sampling_fact(team_b),
@@ -1770,6 +1799,8 @@ def _run_evaluation(
         initial_a, initial_b = place((initial_a, initial_b))
         root = place(jax.random.key(int(seed)))
         lanes = list(pending[:batch_size])
+        # Authored starts prepared in this call; `pending` keeps their specs alive.
+        authored_starts: dict[tuple[int, int], InitialSnapshot] = {}
         real_lane_count = len(lanes)
         # Padding IDs cannot alias any real game, including completed resume rows.
         padding_count = batch_size - real_lane_count
@@ -1802,7 +1833,7 @@ def _run_evaluation(
                 reset_keys,
                 place(_stack_configs(lanes)),
                 ids(),
-                initial=place(_initial_snapshots(lanes, reset_keys)),
+                initial=place(_initial_snapshots(lanes, reset_keys, authored_starts)),
             ),
         )
         if padding_count:
@@ -2011,7 +2042,7 @@ def _run_evaluation(
                         ids(),
                         carry.state,
                         mask,
-                        place(_initial_snapshots(lanes, reset_keys)),
+                        place(_initial_snapshots(lanes, reset_keys, authored_starts)),
                     ),
                 )
                 if isinstance(carry, _SystemCarry):

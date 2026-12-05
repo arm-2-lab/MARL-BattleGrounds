@@ -4,7 +4,9 @@ The two encoders provide fixed float32 feature layouts for baseline networks.
 spawn_frame_flag names the rows a baseline reflects before encoding when its
 spawn frame is "left"; "world" encodes raw coordinates.
 team_obstacle_partners makes the obstacle mirror decision once per game for a
-team's five actors, who share one map table, so the reflection stays cheap.
+team's five actors, who share one map table, so the reflection stays cheap;
+_compact_obstacle_partners makes the same decision from compact stored rows,
+before any actor input is expanded.
 Actor features hold only what the recipient's team can see. Training-state
 features are privileged and must never enter an actor's network or memory.
 The ordered layouts below own the versioned offsets; Core still owns field and
@@ -84,6 +86,7 @@ from marl_battlegrounds.core.types import (
 )
 from marl_battlegrounds.policies.input import (
     ActorInput,
+    Observations,
     _historical_team_on_right,  # pyright: ignore[reportPrivateUsage]
     obstacle_mirror_partners,
     team_on_right,
@@ -359,6 +362,37 @@ def team_obstacle_partners(actors: ActorInput) -> Array:
     width = actors.observation.context_features[..., CONTEXT_FEATURE_MAP_WIDTH]
     per_game = obstacle_mirror_partners(table[..., 0, :, :], width[..., 0])
     return jnp.broadcast_to(per_game[..., None, :], table.shape[:-1])
+
+
+def _compact_obstacle_partners(observations: Observations) -> Array:  # pyright: ignore[reportUnusedFunction]
+    """Compute a game's obstacle mirror partners from compact game rows.
+
+    Parameters
+    ----------
+    observations : Observations
+        Compact observations with any leading shape L, for example a stored
+        rollout's (T, B), whose observation fields end in the ten roster rows.
+
+    Returns
+    -------
+    Array
+        Boolean array of shape L + (32,): obstacle_mirror_partners for the
+        first roster row's table and map width. Core gives every roster row
+        of a game, padded rows included, the same obstacle table and width,
+        and build_team_actor_input copies them unchanged, so the result equals
+        team_obstacle_partners of either team's expanded actors at any slot,
+        bit for bit. A learner can then match partners once per stored game
+        and step and pass them to every minibatch that picks those rows.
+
+    Notes
+    -----
+    Pure JAX; works under jit and vmap.
+    """
+    observation = observations.observation
+    return obstacle_mirror_partners(
+        observation.map_obstacle_features[..., 0, :, :],
+        observation.context_features[..., 0, CONTEXT_FEATURE_MAP_WIDTH],
+    )
 
 
 # Each entry names a source field, its per-record shape and its encoded width.

@@ -600,18 +600,23 @@ def test_public_ippo_curriculum_and_shaping_keep_reset_and_reward_ownership(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from marl_battlegrounds import training
-    from marl_battlegrounds.training import checkpoints
+    from marl_battlegrounds.training import checkpoints, runner
 
     identity = checkpoints.runtime_identity()
     monkeypatch.setattr(checkpoints, "runtime_identity", lambda: identity)
-    original_collect = collection_module.collect_training_rollout
+    original_dispatch = runner._Run._dispatch_block  # pyright: ignore[reportPrivateUsage]
     summaries: list[
         tuple[float, float, np.ndarray[Tree, Tree], np.ndarray[Tree, Tree]]
     ] = []
     scheduled_stages: list[int] = []
 
-    def collect(*args: Tree, **kwargs: Tree) -> tuple[TrainingCarry, TrainingRollout]:
-        after, rollout = original_collect(*args, **kwargs)
+    def dispatch(
+        self: runner._Run,  # pyright: ignore[reportPrivateUsage]
+        state: Tree,
+        length: int,
+    ) -> runner._DispatchedBlock:  # pyright: ignore[reportPrivateUsage]
+        dispatched = original_dispatch(self, state, length)
+        after, rollout = dispatched[1], dispatched[2]
         rows = rollout.transitions
         valid, active = np.asarray(rows.valid), np.asarray(rows.active)
         task = np.asarray(rows.task_rewards)
@@ -626,9 +631,9 @@ def test_public_ippo_curriculum_and_shaping_keep_reset_and_reward_ownership(
             )
         )
         scheduled_stages.append(int(after.tracking.stage_ordinal))
-        return after, rollout
+        return dispatched
 
-    monkeypatch.setattr(collection_module, "collect_training_rollout", collect)
+    monkeypatch.setattr(runner._Run, "_dispatch_block", dispatch)  # pyright: ignore[reportPrivateUsage]
     config = training.TrainConfig(
         keep_past=0,
         method="ippo",

@@ -2,7 +2,8 @@
 
 ``types`` defines the shared records and array axes. ``combat`` owns class
 catalogs and status strengths; ``geometry`` owns physical projection and
-line of sight. ``env.reset`` and ``env.step`` build and advance one game.
+line of sight. ``env.reset`` and ``env.step`` build and advance one game, and
+``env.observe`` builds its observation and action mask.
 ``config`` checks concrete inputs on the host before numerical execution.
 
 Researcher setup and batching live in the public environment and task

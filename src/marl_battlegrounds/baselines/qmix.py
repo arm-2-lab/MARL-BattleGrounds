@@ -124,6 +124,7 @@ from marl_battlegrounds.baselines.ppo import (
     _handed_features,  # pyright: ignore[reportPrivateUsage]
     _input_scale,  # pyright: ignore[reportPrivateUsage]
     _parameter_sharing,  # pyright: ignore[reportPrivateUsage]
+    _scanned_gru,  # pyright: ignore[reportPrivateUsage]
     _spawn_frame,  # pyright: ignore[reportPrivateUsage]
     _update_actor_groups,  # pyright: ignore[reportPrivateUsage]
     _world_probabilities,  # pyright: ignore[reportPrivateUsage]
@@ -321,47 +322,42 @@ class QMIXScannedGRU(nn.Module):
     """Carry each actor's 256-wide memory through time with the donor's GRU.
 
     Parameters are broadcast across time. Each input row is (embedding, reset,
-    valid), shaped (E,5,256), (E,5) and (E,5). A reset happens before the cell;
-    invalid rows keep their memory. The parent names this module
-    ``ScannedRNN_0`` and its cell ``GRUCell_1``, the donor's parameter paths.
+    valid), shaped (E,5,256), (E,5) and (E,5), with leading T. A reset happens
+    before the cell; invalid rows keep their memory. The parent names this
+    module ``ScannedRNN_0`` and its cell ``GRUCell_1``, the donor's parameter
+    paths.
     """
 
-    @functools.partial(
-        nn.scan,
-        variable_broadcast="params",
-        in_axes=0,
-        out_axes=0,
-        split_rngs={"params": False},
-    )
     @nn.compact
     def __call__(
         self, carry: Array, inputs: tuple[Array, Array, Array]
     ) -> tuple[Array, Array]:
-        """Apply one GRU step with resets before the cell and preserved padding.
+        """Apply the GRU to every step, with resets before the cell and padding kept.
 
         Parameters
         ----------
         carry : Array
-            Float32 (E,5,256) memory immediately before this decision.
+            Float32 (E,5,256) memory immediately before the first step.
         inputs : tuple[Array, Array, Array]
-            Embeddings float32 (E,5,256), episode-reset flags bool (E,5) and
-            valid-decision flags bool (E,5). The scan supplies one time row.
+            Embeddings float32 (T,E,5,256), episode-reset flags bool (T,E,5)
+            and valid-decision flags bool (T,E,5).
 
         Returns
         -------
         tuple[Array, Array]
-            Next memory and cell output, both float32 (E,5,256). Invalid rows
-            keep their old memory and emit zero output.
+            Final memory float32 (E,5,256) and cell outputs float32
+            (T,E,5,256). Invalid rows keep their old memory and emit zero
+            output.
+
+        Notes
+        -----
+        T of one runs Flax's GRUCell step; T above one computes every step's
+        input product in one matrix product before the scan (as ScannedRNN in
+        baselines/ppo.py does), equal to the stepwise form up to float
+        rounding. That product is one extra float32 (T,E,5,768) array held for
+        the sequence.
         """
-        features, resets, valid = inputs
-        before = jnp.where((resets & valid)[..., None], 0.0, carry)
-        updated, output = cast(
-            tuple[Array, Array],
-            nn.GRUCell(features=QMIX_HIDDEN_SIZE, name="GRUCell_1")(before, features),
-        )
-        return jnp.where(valid[..., None], updated, carry), jnp.where(
-            valid[..., None], output, 0.0
-        )
+        return _scanned_gru(self, QMIX_HIDDEN_SIZE, carry, inputs)
 
 
 class RecurrentQNetwork(nn.Module):

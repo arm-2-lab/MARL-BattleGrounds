@@ -42,8 +42,10 @@ if TYPE_CHECKING:
 
 _BUFFER_BYTES = 1024 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
-# The source files every environment manifest lists. Core's objective rules
-# file arrived with Capture the Flag, so manifests recorded earlier lack it.
+# The source files every environment manifest lists, and the three sets a
+# manifest may hold. Core's objective rules arrived with Capture the Flag and its
+# two movement solver files with the solver kernel, so manifests recorded earlier
+# lack them; any other set is refused.
 _ENVIRONMENT_SOURCE_PATHS = frozenset(
     {
         "core/__init__.py",
@@ -56,7 +58,14 @@ _ENVIRONMENT_SOURCE_PATHS = frozenset(
         "tasks.py",
     }
 )
-_OBJECTIVE_SOURCE_PATH = "core/objectives.py"
+_SOURCE_PATH_SETS = frozenset(
+    {
+        _ENVIRONMENT_SOURCE_PATHS,
+        _ENVIRONMENT_SOURCE_PATHS | {"core/objectives.py"},
+        _ENVIRONMENT_SOURCE_PATHS
+        | {"core/_lane_solver.py", "core/_solver_kernel.py", "core/objectives.py"},
+    }
+)
 _PAYLOAD_ROLES = frozenset({"model", "outcomes_priority", "full_report", "replay"})
 _METADATA_ROLES = frozenset(
     {
@@ -1338,7 +1347,8 @@ def verify_tournament_environment(
     source manifest and inference lock assets. Both need supported format-1
     structures, exact ordered paths, hashes and versions. The manifest lists
     Core's seven files and tasks.py, plus core/objectives.py when the recorded
-    install had it (manifests from before Capture the Flag do not). When
+    install had it (manifests from before Capture the Flag do not), plus
+    core/_lane_solver.py and core/_solver_kernel.py when it had both. When
     execution is True, the current installed Core/task bytes, Python and
     declared distributions must match. False validates recorded evidence
     without requiring a simulation runtime: complete reuse reads games produced
@@ -1387,11 +1397,7 @@ def verify_tournament_environment(
         ):
             raise ValueError("Environment source path leaves Core/task ownership")
         paths.append(path)
-    if paths != sorted(set(paths)) or not (
-        _ENVIRONMENT_SOURCE_PATHS
-        <= set(paths)
-        <= _ENVIRONMENT_SOURCE_PATHS | {_OBJECTIVE_SOURCE_PATH}
-    ):
+    if paths != sorted(set(paths)) or frozenset(paths) not in _SOURCE_PATH_SETS:
         raise ValueError(
             "Environment source paths must be complete, unique and ordered"
         )

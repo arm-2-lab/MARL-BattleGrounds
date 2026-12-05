@@ -42,6 +42,7 @@ validation_fractions:
 routine_seed_pairs: 4
 confirmation_seed_pairs: 8
 retain_all_actors: true
+checkpoint_interval_updates: 25
 seed: 20261001
 num_envs: 512
 reward: marl_battlegrounds.training.reward_recipes:combat_support_reward

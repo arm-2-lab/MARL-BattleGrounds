@@ -612,6 +612,10 @@ def test_prepare_builds_isolated_cpu_package_and_generated_status_command(
     )
     for name in ("screen.py", "_launch.py", "_run_io.py"):
         shutil.copy2(Path(screen.__file__).parent / name, training / name)
+    shutil.copy2(
+        Path(screen.__file__).parents[1] / "_compiler_options.py",
+        package / "_compiler_options.py",
+    )
     (repository / ".gitignore").write_text("docs/dev/milestone*.md\n")
     private = repository / "docs/dev/milestone_fixture.md"
     private.parent.mkdir(parents=True)

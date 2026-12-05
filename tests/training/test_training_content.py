@@ -84,7 +84,7 @@ from marl_battlegrounds.training import (
 )
 
 # The simulator-rules fingerprint of the committed Core (every core/*.py).
-_SIMULATOR_RULES = "d0263e0264fdde822289b22bec65bbda7d5342da096f0f317d561a227ff143f8"
+_SIMULATOR_RULES = "18fa7a1874f59ef4cc544eb593512a9d71ff9157add5cdddfdbdb951544a7b1e"
 
 _V1_FIXTURE = (
     Path(__file__).parents[1] / "fixtures" / "training_content_binding_v1.json"

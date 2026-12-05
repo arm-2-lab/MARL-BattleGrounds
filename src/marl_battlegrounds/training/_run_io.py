@@ -157,19 +157,73 @@ def log_cursor(path: Path) -> dict[str, Any]:
     return {"size_bytes": size, "sha256": digest.hexdigest()}
 
 
-def validate_log_cursor(path: Path, cursor: dict[str, Any]) -> None:
-    """Validate a saved byte prefix without changing the log.
+def validate_log_cursor_prefix(
+    path: Path,
+    cursor: dict[str, Any],
+    *,
+    prefix_bytes: int | None = None,
+    prefix_sha256: str | None = None,
+) -> bool:
+    """Validate a saved byte prefix in one pass and check an optional sub-prefix.
 
-    Reject missing/short files, unsafe counts, changed prefix bytes or a prefix
-    ending inside a row. Bytes after a valid prefix are allowed for rollback.
+    Parameters
+    ----------
+    path : Path
+        Training log file to read without modification.
+    cursor : dict[str, Any]
+        Saved log cursor containing non-negative int ``size_bytes`` and hex
+        SHA-256 ``sha256``.
+    prefix_bytes : int or None, default=None
+        Optional byte offset of an earlier accepted prefix already cached by the
+        caller. Values of ``None``, ``0``, or greater than ``cursor["size_bytes"]``
+        skip the sub-prefix comparison and return False.
+    prefix_sha256 : str or None, default=None
+        Expected hex SHA-256 digest of ``[0, prefix_bytes)`` when
+        ``prefix_bytes`` is a positive offset within ``cursor["size_bytes"]``.
+
+    Returns
+    -------
+    bool
+        True only when ``prefix_bytes`` is in ``(0, cursor["size_bytes"]]``,
+        ``prefix_sha256`` is provided, the disk bytes in ``[0, prefix_bytes)``
+        match ``prefix_sha256``, and the full cursor validates. False otherwise.
+
+    Raises
+    ------
+    ValueError
+        ``cursor["size_bytes"]`` is not a non-negative int, the file is shorter
+        than ``size_bytes``, the ``[0, size_bytes)`` SHA-256 differs from
+        ``cursor["sha256"]``, or a non-empty prefix does not end with ``\\n``.
+    OSError
+        ``path`` is missing or unreadable.
     """
     size = cursor.get("size_bytes")
     if type(size) is not int or size < 0:
         raise ValueError("Invalid training log byte count")
+    check_prefix = (
+        prefix_bytes is not None
+        and prefix_sha256 is not None
+        and 0 < prefix_bytes <= size
+    )
     digest = hashlib.sha256()
     remaining = size
     last = b""
+    prefix_matched = False
     with path.open("rb") as stream:
+        if check_prefix:
+            assert prefix_bytes is not None
+            prefix_left = prefix_bytes
+            while prefix_left:
+                block = stream.read(min(1024 * 1024, prefix_left))
+                if not block:
+                    raise ValueError(
+                        "Training log is shorter than its checkpoint prefix"
+                    )
+                digest.update(block)
+                prefix_left -= len(block)
+                remaining -= len(block)
+                last = block[-1:]
+            prefix_matched = digest.hexdigest() == prefix_sha256
         while remaining:
             block = stream.read(min(1024 * 1024, remaining))
             if not block:
@@ -179,6 +233,16 @@ def validate_log_cursor(path: Path, cursor: dict[str, Any]) -> None:
             last = block[-1:]
     if digest.hexdigest() != cursor.get("sha256") or (size and last != b"\n"):
         raise ValueError("Training log prefix does not match its checkpoint")
+    return prefix_matched
+
+
+def validate_log_cursor(path: Path, cursor: dict[str, Any]) -> None:
+    """Validate a saved byte prefix without changing the log.
+
+    Reject missing/short files, unsafe counts, changed prefix bytes or a prefix
+    ending inside a row. Bytes after a valid prefix are allowed for rollback.
+    """
+    validate_log_cursor_prefix(path, cursor)
 
 
 def restore_log_cursor(path: Path, cursor: dict[str, Any]) -> None:
