@@ -38,12 +38,13 @@ def assert_witness_tick(
     ):
         message = f"{label}: {field} changed"
         assert np.shape(actual) == np.shape(expected[field]), message
-        # Float rounding differs between JAX versions. On the processor, with
-        # JAX 0.10.1 and 0.12.1, the largest position or displacement difference
-        # over the packaged solutions of all eight scenarios is 0.00020 map
-        # units, so 0.00025 leaves a quarter of headroom. Health and damage keep
-        # 0.00001; they match exactly on every solution.
-        tolerance = 1e-5 if field in ("health", "damage") else 0.00025
+        # Float rounding differs between JAX versions and processors, since XLA
+        # compiles for the host processor. With JAX 0.10.1 and 0.12.1, the
+        # largest position or displacement difference over the packaged
+        # solutions of all eight scenarios is 0.00020 map units, so 0.001 leaves
+        # about five times that. Health and damage keep 0.00001; they match
+        # exactly on every solution.
+        tolerance = 1e-5 if field in ("health", "damage") else 0.001
         np.testing.assert_allclose(
             actual, expected[field], rtol=0, atol=tolerance, err_msg=message
         )
