@@ -10,12 +10,13 @@
  * leaves and rime start at 0.55R and scale to 2.1. Rogue: three separate
  * puffs each swell from 0.6 to 1.3 about their own centres. Priest: ray i is
  * lit at the beat and out by 1000 + 60i. Every animation still starts hidden
- * at or after the Fall beat. Fallen row: an ID never runs into the next "+"
- * or into the points, whatever its length; the points stand FEED_POINTS_GAP
- * clear of the victim's ID; the row is drawn FEED_ROW_SCALE (1.5) times its
- * store-unit viewBox. Fallen panel height: the "No one has fallen" line is
- * exactly one row tall and a row's line fits in it, so the panel does not
- * jump when its last row ages out at a tick start.
+ * at or after the Fall beat with strictly increasing keyframe offsets (no two
+ * consecutive keyframes share an offset). Fallen row: an ID never runs into
+ * the next "+" or into the points, whatever its length; the points stand
+ * FEED_POINTS_GAP clear of the victim's ID; the row is drawn FEED_ROW_SCALE
+ * (1.5) times its store-unit viewBox. Fallen panel height: the "No one has
+ * fallen" line is exactly one row tall and a row's line fits in it, so the
+ * panel does not jump when its last row ages out at a tick start.
  */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -130,6 +131,12 @@ test("every requiem animation starts hidden at or after the Fall beat", () => {
       assert.ok(each.options.delay >= BEAT, each.id);
       assert.equal(each.keyframes[0].opacity, 0, each.id);
       assert.equal(each.options.fill, "backwards", each.id);
+      for (let i = 1; i < each.keyframes.length; i += 1) {
+        assert.ok(
+          each.keyframes[i].offset > each.keyframes[i - 1].offset,
+          `${each.id} keyframe ${i} offset must exceed keyframe ${i - 1}`,
+        );
+      }
     }
     assert.ok(mount.animationSpecs.length <= requiems.BUDGET.animationsPerRecord);
   }

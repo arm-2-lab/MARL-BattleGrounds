@@ -1225,7 +1225,8 @@ function buildRequiem(doc, mount, root, record, beatAt) {
     return node;
   };
   /**
-   * Animate node's opacity through store-clock [time, opacity] points.
+   * Animate node's opacity through strictly increasing store-clock [time, opacity]
+   * points whose first entry hides the node (opacity 0).
    *
    * @param {Element} node
    * @param {ReadonlyArray<readonly [number, number]>} points store times (ms).
@@ -1241,7 +1242,7 @@ function buildRequiem(doc, mount, root, record, beatAt) {
       mount,
       event,
       node,
-      opacityFrames([[0, 0], ...relative], end - start),
+      opacityFrames(relative, end - start),
       beatAt + (start - STORE_FALL_CLOCK),
       end - start,
       part,
