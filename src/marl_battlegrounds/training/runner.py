@@ -5010,7 +5010,10 @@ class _Run:
 
         Mid-run routine reports run on a single background worker thread joined
         before every save, past-copy export, synchronous report and exit
-        (after recording failure state on error).
+        (after recording failure state on error). A failed collection check
+        raises ``collection._failure_error``'s ValueError, naming each check
+        that holds when the collected carry is read again, or saying that none
+        does.
         """
         import jax
         import numpy as np
@@ -5020,7 +5023,10 @@ class _Run:
             confirmation_candidates,
             select_checkpoint,
         )
-        from marl_battlegrounds.training.collection import training_summary
+        from marl_battlegrounds.training.collection import (
+            _failure_error,  # pyright: ignore[reportPrivateUsage]
+            training_summary,
+        )
         from marl_battlegrounds.training.validation import (
             selection_validation_results,
             validation_root_comparison,
@@ -5064,10 +5070,8 @@ class _Run:
                     )
                 seconds = time.monotonic() - started
                 if bool(host_collect_failed):
-                    raise ValueError(
-                        "Training collection has a lifecycle, tracking or "
-                        "opponent error"
-                    )
+                    # The flag read block.collected; name what failed in it.
+                    raise _failure_error(block.collected)
                 accepted = (
                     host_result.performed
                     if is_ppo_method(self.config.method)

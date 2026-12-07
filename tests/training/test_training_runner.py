@@ -66,7 +66,8 @@ standalone analysis, propagate worker exceptions on the main thread and shut
 down the worker pool cleanly. Compiled pure-JAX blocks enqueue collection and
 learner update without an intervening host sync, cache opponent member records
 between captures, match synchronous execution bit-for-bit and reject a planted
-collection error before accepting that block. It is not the scientific
+collection error before accepting that block, with an error naming the
+lifecycle error that only the collected carry holds. It is not the scientific
 pool or a learning experiment.
 """
 
@@ -2425,6 +2426,13 @@ def test_async_collection_matches_sync_and_rejects_planted_failure(
         dispatch_count += 1
         next_carry, rollout, failed = original_async(collection, carry, length=length)
         if dispatch_count == 2:
+            # Only the collected carry holds this error, so the message shows
+            # which carry the runner read again.
+            state = next_carry.state
+            lifecycle = state.lifecycle_error.at[0].set(True)
+            next_carry = next_carry._replace(
+                state=state._replace(lifecycle_error=lifecycle)
+            )
             return next_carry, rollout, jnp.bool_(True)
         return next_carry, rollout, failed
 
@@ -2435,7 +2443,7 @@ def test_async_collection_matches_sync_and_rejects_planted_failure(
         failed_dir = tmp_path / "planted-fail"
         with pytest.raises(
             ValueError,
-            match="Training collection has a lifecycle, tracking or opponent error",
+            match="opponent error: lifecycle error in 1 of ",
         ):
             runner.train(config, output_dir=failed_dir)
     rows = (failed_dir / "training_updates.jsonl").read_text().splitlines()

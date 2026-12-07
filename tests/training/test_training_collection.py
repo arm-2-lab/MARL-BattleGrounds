@@ -14,7 +14,8 @@ renaming a copy, clearing counters or replacing a live game. Custom rewards
 keep exact producing states and the round clock, preserve native results, skip
 disabled facts/callback work, and remain separate in real and padded rows. A
 custom reward that declares discount receives the learner's discount, and its
-record says so.
+record says so. A failed check's error names each check that holds when the
+carry is read again, or says that none does.
 """
 
 from __future__ import annotations
@@ -816,6 +817,43 @@ def test_exhausted_one_step_and_future_update_fail_without_applying_actions(
         assert np.any(np.asarray(info.episode_tracking_error) & 2)
         with pytest.raises(ValueError, match="error"):
             collect_training_rollout(collection, failed, length=1)
+
+
+def test_failure_error_names_each_check_that_holds_when_read_again(
+    plain: Context,
+) -> None:
+    failure = collection_module._failure_error  # pyright: ignore[reportPrivateUsage]
+    _, carry = plain
+    assert str(failure(carry)).endswith("no check holds when the carry is read again")
+    rounds = int(carry.progress.rounds)
+    total = int(carry.schedule.total_rounds)
+    count = int(carry.history.count) + 1
+    occupied = int(jnp.sum(carry.history.captured_ids >= 0))
+    # Game 0 sets the sign bit, bit 4 and the accounting bit; game 1 overflows.
+    flags = jnp.zeros_like(carry.tracking.error_flags)
+    flags = flags.at[0].set(-(2**31) | 18).at[1].set(4)
+    planted = carry._replace(
+        state=carry.state._replace(
+            lifecycle_error=jnp.zeros_like(carry.state.lifecycle_error).at[1].set(True)
+        ),
+        tracking=replace(carry.tracking, error_flags=flags),
+        history=carry.history._replace(
+            count=jnp.int32(count), last_refresh_rounds=jnp.int32(rounds + 3)
+        ),
+    )
+    message = str(failure(planted))
+    for part in (
+        "lifecycle error in 1 of 2 games (1); ",
+        f"tracking accounting flag in 1 of 2 games at round {rounds} of {total}; ",
+        "tracking counter overflow flag in 1 of 2 games; ",
+        "unknown tracking flag bits 0x80000010; ",
+        "opponent history: count != occupied slots (count "
+        f"{count}, occupied slots {occupied}, ",
+        f"last_refresh_rounds {rounds + 3}, ",
+        f"opponent refresh at round {rounds + 3} after round {rounds}",
+    ):
+        assert part in message
+    assert "declaration" not in message
 
 
 @pytest.mark.parametrize("shaping_mode", ["potential", "score_delta"])

@@ -63,6 +63,11 @@ from marl_battlegrounds.episode_tracking import (
     init_episode_tracking,
 )
 from marl_battlegrounds.evaluation._metrics.episode_metrics import MetricValues
+from marl_battlegrounds.evaluation._recording.recording_types import (
+    TRACKING_ERROR_ACCOUNTING,
+    TRACKING_ERROR_DECLARATION,
+    TRACKING_ERROR_OVERFLOW,
+)
 from marl_battlegrounds.evaluation.models import canonical_digest_sha256
 from marl_battlegrounds.evaluation.policy_execution import (
     Policy,
@@ -135,6 +140,7 @@ from marl_battlegrounds.training.opponents import (
     HostOpponent,
     OpponentHistory,
     OpponentSelection,
+    _history_checks,
     _history_invalid,
     _history_shapes,
     _pinned_share,
@@ -775,18 +781,120 @@ def _uncommitted(leaf: Tree) -> Tree:
     return host if isinstance(host, jax.Array) else jnp.asarray(host)
 
 
+def _failure_error(carry: TrainingCarry) -> ValueError:
+    """Build the error for a carry ``_failed`` rejected, naming each check that holds.
+
+    Parameters
+    ----------
+    carry : TrainingCarry
+        The carry a compiled ``_failed`` check rejected.
+
+    Returns
+    -------
+    ValueError
+        Message "Training collection has a lifecycle, tracking or opponent
+        error: " followed by every check of ``_failed`` that holds when the
+        carry is read again: the games with a lifecycle error (count and at
+        most the first 8 indices); the games with each tracking flag
+        (declaration, accounting with the current round and the round budget,
+        since episode accounting, the budget, the failure step and the
+        curriculum all set it, and counter overflow) and any unknown flag bits
+        in hex; each failed opponent history check by name, with the history's
+        counters, captured IDs and range of lane slots; and a refresh round
+        after the current round. When none holds, the message says so: the
+        compiled check disagreed with the carry it read.
+
+    Notes
+    -----
+    Host-only and called only on the raise path, so it costs nothing while
+    every check passes. One transfer copies the lifecycle and tracking fields
+    and the history without its actor variables to the host. The history
+    checks then run again on the CPU when JAX has one, so a device that may
+    have failed computes nothing here, and otherwise on the default device;
+    their first run compiles small programs.
+    """
+    history = carry.history
+    lifecycle, flags, rounds, total, host = jax.device_get(
+        (
+            carry.state.lifecycle_error,
+            carry.tracking.error_flags,
+            carry.progress.rounds,
+            carry.schedule.total_rounds,
+            # The checks read only whether a pin exists, never actor variables.
+            history._replace(
+                current_variables=(),
+                historical_variables=(),
+                pinned_variables=None if history.pinned_variables is None else (),
+            ),
+        )
+    )
+    try:
+        device = cast(Any, jax.local_devices(backend="cpu")[0])
+    except RuntimeError:
+        # JAX_PLATFORMS=cuda can disable the CPU backend entirely.
+        device = cast(Any, jax.local_devices()[0])
+    with jax.default_device(device):
+        history_checks = jax.device_get(_history_checks(jax.device_put(host)))
+    lifecycle, flags = np.ravel(lifecycle), np.ravel(flags)
+    found: list[str] = []
+    games = np.flatnonzero(lifecycle)
+    if games.size:
+        first = ", ".join(map(str, games[:8])) + (", ..." if games.size > 8 else "")
+        found.append(
+            f"lifecycle error in {games.size} of {lifecycle.size} games ({first})"
+        )
+    known = 0
+    for bit, name, note in (
+        (TRACKING_ERROR_DECLARATION, "declaration", ""),
+        (TRACKING_ERROR_ACCOUNTING, "accounting", f" at round {rounds} of {total}"),
+        (TRACKING_ERROR_OVERFLOW, "counter overflow", ""),
+    ):
+        known |= bit
+        if count := np.count_nonzero(flags & bit):
+            found.append(f"tracking {name} flag in {count} of {flags.size} games{note}")
+    # Unsigned, so a set sign bit prints as 0x80000000 rather than a negative.
+    if unknown := int(
+        np.bitwise_or.reduce(flags.astype(np.uint32) & ~np.uint32(known))
+    ):
+        found.append(f"unknown tracking flag bits {unknown:#x}")
+    if failed_checks := [name for name, value in history_checks.items() if value]:
+        found.append(
+            f"opponent history: {', '.join(failed_checks)} (count {host.count}, "
+            f"occupied slots {np.count_nonzero(host.captured_ids >= 0)}, "
+            f"eligible slots {np.count_nonzero(host.eligible)}, "
+            f"captured ids {host.captured_ids.tolist()}, "
+            f"next_capture_id {host.next_capture_id}, "
+            f"capture_capacity {host.capture_capacity}, "
+            f"current_update {host.current_update}, "
+            f"last_refresh_rounds {host.last_refresh_rounds}, "
+            f"minimum_capture_rounds {host.minimum_capture_rounds}, "
+            f"capture_interval_rounds {host.capture_interval_rounds}, "
+            f"pinned_update {host.pinned_update}, "
+            f"lane slots {host.lane_snapshot.min()} to {host.lane_snapshot.max()})"
+        )
+    if host.last_refresh_rounds > rounds:
+        found.append(
+            f"opponent refresh at round {host.last_refresh_rounds} after round {rounds}"
+        )
+    return ValueError(
+        "Training collection has a lifecycle, tracking or opponent error: "
+        + ("; ".join(found) or "no check holds when the carry is read again")
+    )
+
+
 def _check_carry(carry: TrainingCarry) -> None:
     """Reject a failed numerical boundary on the host before reporting success.
 
     Runs ``_failed`` as one compiled program and reads its single bool, so it
-    waits for all queued work that produces the carry. Raises ValueError when
-    any game has a lifecycle error, the tracker has an error flag, or the
-    opponent history is invalid. Host-only; it changes nothing.
+    waits for all queued work that produces the carry. When any game has a
+    lifecycle error, the tracker has an error flag, the opponent history is
+    invalid or its refresh round is after the current round, raises
+    ``_failure_error(carry)``, a ValueError naming each check that holds when
+    the carry is read again, or saying that none does. Host-only; it changes
+    nothing.
     """
     if bool(np.asarray(_compiled_failed(carry))):
-        raise ValueError(
-            "Training collection has a lifecycle, tracking or opponent error"
-        )
+        raise _failure_error(carry)
 
 
 def _retain(carry: TrainingCarry) -> TrainingCarry:
@@ -3333,8 +3441,9 @@ def _dispatch_compiled_rollout(  # pyright: ignore[reportUnusedFunction]
     tuple[TrainingCarry, TrainingRollout, Array]
         Next carry, compact rollout and scalar boolean device flag from
         ``_compiled_failed(next_carry)``. The caller must transfer and check
-        the boolean flag (raising ``ValueError`` if True) before accepting any
-        state, counter, log row or checkpoint derived from this block.
+        the boolean flag (raising ``_failure_error(next_carry)`` if True) before
+        accepting any state, counter, log row or checkpoint derived from this
+        block.
 
     Raises
     ------
@@ -4257,9 +4366,7 @@ def _collect_host_rollout(
             if writer is not None:
                 # The recorded route reports this failure to its writer inside
                 # the recorded step; the host route reports it here.
-                error = ValueError(
-                    "Training collection has a lifecycle, tracking or opponent error"
-                )
+                error = _failure_error(carry)
                 writer.record_failure(error)
                 raise error
             break

@@ -12,7 +12,7 @@ do not train, load checkpoints, call a critic, or change simulator rules.
 
 import math
 from collections.abc import Mapping, Sequence
-from functools import partial
+from functools import partial, reduce
 from typing import Any, NamedTuple, cast
 
 import jax
@@ -398,11 +398,25 @@ def _history_shapes(history: OpponentHistory) -> int:
     return size
 
 
-def _history_invalid(history: OpponentHistory) -> Array:
-    """Reject malformed slot ownership and counters after static shape checks.
+def _history_checks(history: OpponentHistory) -> dict[str, Array]:
+    """Name each check of malformed slot ownership and counters.
 
-    Retired copies remain valid for live games. This compiled guard never clips
-    or repairs an invalid assignment. A permanent pin requires a captured tree.
+    Parameters
+    ----------
+    history : OpponentHistory
+        Opponent history whose static shapes are already checked.
+
+    Returns
+    -------
+    dict of str to Array
+        Bool scalars, True where a check fails, keyed by the condition it
+        tests, such as ``"count != occupied slots"``. ``_history_invalid`` is
+        their OR, so an error message can name the failing ones.
+
+    Notes
+    -----
+    Retired copies remain valid for live games. A permanent pin requires a
+    captured tree. Nothing is clipped or repaired.
     """
     capacity = history.captured_ids.shape[0]
     occupied = history.captured_ids >= 0
@@ -413,22 +427,37 @@ def _history_invalid(history: OpponentHistory) -> Array:
     invalid_slot = (slots < -2) | ((slots == -2) & ~pin_ready) | (slots >= capacity)
     if capacity:
         invalid_slot |= (slots >= 0) & ~occupied[jnp.clip(slots, 0, capacity - 1)]
-    return (
-        history.error
-        | (history.count != jnp.sum(occupied))
-        | (jnp.sum(history.eligible) > max(capacity - 1, 0))
-        | jnp.any(history.eligible & ~occupied)
-        | jnp.any(history.captured_ids < -1)
-        | jnp.any(history.captured_ids >= history.next_capture_id)
-        | (history.next_capture_id < 0)
-        | (history.next_capture_id > history.capture_capacity)
-        | (history.capture_capacity < 0)
-        | (history.current_update < 0)
-        | (history.last_refresh_rounds < 0)
-        | (history.minimum_capture_rounds < 1)
-        | (history.capture_interval_rounds < 0)
-        | jnp.any(invalid_slot)
-    )
+    return {
+        "error flag": history.error,
+        "count != occupied slots": history.count != jnp.sum(occupied),
+        "eligible slots > capacity - 1": (
+            jnp.sum(history.eligible) > max(capacity - 1, 0)
+        ),
+        "eligible slot is empty": jnp.any(history.eligible & ~occupied),
+        "captured id < -1": jnp.any(history.captured_ids < -1),
+        "captured id >= next_capture_id": jnp.any(
+            history.captured_ids >= history.next_capture_id
+        ),
+        "next_capture_id < 0": history.next_capture_id < 0,
+        "next_capture_id > capture_capacity": (
+            history.next_capture_id > history.capture_capacity
+        ),
+        "capture_capacity < 0": history.capture_capacity < 0,
+        "current_update < 0": history.current_update < 0,
+        "last_refresh_rounds < 0": history.last_refresh_rounds < 0,
+        "minimum_capture_rounds < 1": history.minimum_capture_rounds < 1,
+        "capture_interval_rounds < 0": history.capture_interval_rounds < 0,
+        "lane slot invalid": jnp.any(invalid_slot),
+    }
+
+
+def _history_invalid(history: OpponentHistory) -> Array:
+    """Reject malformed slot ownership and counters after static shape checks.
+
+    True when any check of ``_history_checks`` fails. This compiled guard never
+    clips or repairs an invalid assignment.
+    """
+    return reduce(jnp.logical_or, _history_checks(history).values())
 
 
 def _keys(keys: Array, size: int) -> None:
