@@ -86,8 +86,9 @@ Thumbs.db
 !tests/fixtures/implementation_checks/happo_harl.npz
 !tests/fixtures/implementation_checks/tarmac_xuance.npz
 
-# Agent-model upstream reference fixtures (BM-POAM / SM-POAM).
+# Agent-model upstream reference fixtures (BM-POAM / SM-POAM, HyperMARL).
 !tests/fixtures/agent_models/bm_poam_upstream_oracle.npz
+!tests/fixtures/agent_models/hypermarl_upstream_oracle.npz
 
 # LIAM's six trained predators for the predator-prey port, and their reference outputs.
 !scripts/paper_experiments/outside_environments/liam/predators.npz
