@@ -20,7 +20,9 @@ as "tdm"; a name that make() does not accept is refused with the accepted
 names, and "koth" is told King of the Hills arrives in v1.2.0. The Red Zone
 depth defaults to the task's: a default config saves 5.0, and a "ctf" config
 resolves to 0.0, saves its task and depth and reads back equal, while a "ctf"
-depth of 5.0 or the score-threshold curriculum is refused.
+depth of 5.0 or the score-threshold curriculum is refused. Learner slot
+shares are saved as slots-and-weight rows with sorted subsets and read back
+equal; one subset is fixed slots, and bad rows, slots and shares are refused.
 """
 
 import json
@@ -213,6 +215,29 @@ def test_config_preserves_legacy_scalar_integer_boundary(coefficient: float) -> 
     validate_shaping(discount=0.99, coefficient=coefficient)
     config = TrainConfig(shaping_coefficient=coefficient)
     assert config_to_dict(config)["shaping_coefficient"] == coefficient
+
+
+def test_learner_slot_shares_save_as_rows_and_read_back_equal() -> None:
+    config = TrainConfig(learner_slots={(1, 0): 1, (2,): 3.0})
+    assert config.learner_slots == {(0, 1): 1.0, (2,): 3.0}
+    saved = config_to_dict(config)
+    assert saved["learner_slots"] == [
+        {"slots": [0, 1], "weight": 1.0},
+        {"slots": [2], "weight": 3.0},
+    ]
+    assert config_from_dict(json.loads(json.dumps(saved))) == config
+    assert TrainConfig(learner_slots={(2, 0): 5.0}).learner_slots == (0, 2)
+    assert config_to_dict(TrainConfig(learner_slots=(2, 0)))["learner_slots"] == [2, 0]
+    for bad, message in (
+        ({(0, 1): 1.0, (1, 0): 1.0}, "distinct"),
+        ({(0,): 1.0, (1, 2): 0.0}, "positive"),
+        ({(0,): float("nan"), (1,): 1.0}, "finite"),
+        ({(0,): True, (1,): 1.0}, "real numbers"),
+        ({(5,): 1.0, (1,): 1.0}, "0 through 4"),
+        ([{"slots": [0]}], "slots and weight"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            TrainConfig(learner_slots=bad)  # pyright: ignore[reportArgumentType]
 
 
 def test_task_defaults_to_tdm_and_is_left_out_of_the_saved_config() -> None:

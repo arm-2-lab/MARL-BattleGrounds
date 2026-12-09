@@ -1,7 +1,12 @@
 """Check ordinary team/pool composition without changing actor or memory identity.
 
 CPU tests follow public reset/apply/step paths, fixed Policy slot streams, nested
-ownership, per-game pool choice, custom memory and resource cleanup. A saved
+ownership, per-game pool choice, custom memory and resource cleanup. A team
+with several slot layouts draws one per game at its shares, apart from each
+side's other draws and from a partner pool's member draw, at the same shares on
+Team A and Team B; supplied layouts replace the draw until the game resets;
+every layout's coverage is checked before evaluation; and a one-layout mapping
+is its sequence team. A saved
 evaluation records each slot's member for a team and a pool in every game.
 Compilation counts cover same-shaped value changes; these are not GPU speed
 measurements.
@@ -9,6 +14,8 @@ measurements.
 
 # Private executor calls here verify evaluator-owned physical-slot keys.
 # pyright: reportPrivateUsage=false
+import itertools
+import math
 from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
@@ -19,6 +26,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax import Array
+from scipy import stats  # pyright: ignore[reportMissingTypeStubs]
+from tests.helpers.evaluation_fixtures import evaluation_env_config
 
 import marl_battlegrounds as marl_bgs
 from marl_battlegrounds.environment import Environment, EnvironmentState
@@ -30,6 +39,12 @@ from marl_battlegrounds.evaluation.policy_execution import (
     SystemState,
     _apply_system_pair,
     _execution,
+    system_inputs,
+)
+from marl_battlegrounds.evaluation.recording_identity import team_controller_names
+from marl_battlegrounds.evaluation.system_evaluation import (
+    prepare_evaluation_system,
+    validate_evaluation_rosters,
 )
 from marl_battlegrounds.policies.actor import ActorAction
 from marl_battlegrounds.policies.input import Observations
@@ -40,9 +55,15 @@ type Tree = Any
 
 def _game(
     roster: Sequence[AgentClassName] = ("mage", "warrior", "hunter", "rogue", "priest"),
+    size: int = 2,
 ) -> tuple[Environment, Observations, EnvironmentState]:
     env = marl_bgs.make(
-        "tdm", map_id=0, num_envs=2, team_a_roster=roster, max_steps=3, metrics="none"
+        "tdm",
+        map_id=0,
+        num_envs=size,
+        team_a_roster=roster,
+        max_steps=3,
+        metrics="none",
     )
     obs, state = env.reset(jax.random.key(91))
     return env, obs, state
@@ -616,3 +637,156 @@ def test_supplied_pool_choices_initialize_the_chosen_members_and_keep_live_games
             key,
             variables_a=selected._replace(choices=jnp.asarray([2, 0], jnp.int32)),
         )
+
+
+# The 30 proper subsets of five slots, drawn as size uniform on 1 to 4, then a
+# uniform subset of that size: 1/20 for sizes 1 and 4, 1/40 for sizes 2 and 3.
+_SUBSETS = {
+    (subset, tuple(slot for slot in range(5) if slot not in subset)): 1
+    / (4 * math.comb(5, size))
+    for size in range(1, 5)
+    for subset in itertools.combinations(range(5), size)
+}
+
+
+def _constant(name: str, move: int) -> System:
+    def act(
+        variables: Tree, memory: Array, inputs: SystemInput, keys: Array
+    ) -> SystemOutput:
+        del variables, keys
+        moves = jnp.full(inputs.active_mask.shape, move, jnp.int32)
+        zero = jnp.zeros_like(moves)
+        return SystemOutput(ActorAction(moves, zero, zero), memory + inputs.valid)
+
+    def init(variables: Tree, inputs: SystemInput, keys: Array) -> Array:
+        del variables, keys
+        return jnp.zeros(inputs.valid.shape, jnp.int32)
+
+    return System(name, act, (), init=init)
+
+
+def test_team_layouts_follow_their_shares_apart_from_other_draws() -> None:
+    _, obs, state = _game()
+    size = 10_000
+
+    def widen(leaf: Array) -> Array:
+        return jnp.broadcast_to(leaf[:1], (size, *leaf.shape[1:]))
+
+    inputs = jax.tree.map(widen, system_inputs(obs, state))
+    partners = marl_bgs.pool(
+        {
+            _constant(str(move), move): share
+            for move, share in ((1, 1.0), (2, 1.0), (3, 2.0))
+        }
+    )
+    # Member zero keeps the team's keys, so only separate domains part the draws.
+    method = marl_bgs.team(partners, _constant("Learner", 0), slots=_SUBSETS)
+    assert method.variables.slots.shape == (30, 2, 10) and method.init is not None
+    keys = jax.random.split(jax.random.key(5), size)
+    memory = method.init(method.variables, inputs, keys)
+    layouts = np.asarray(memory.choice)
+    expected = size * np.asarray(list(_SUBSETS.values()))
+    _, fit = cast(tuple[float, float], stats.chisquare(np.bincount(layouts), expected))
+    joint = np.zeros((30, 3), np.int64)
+    np.add.at(joint, (layouts, np.asarray(memory.members[0].choice)), 1)
+    independence = cast(tuple[float, float], stats.chi2_contingency(joint)[:2])[1]
+    assert fit >= 0.01 and independence >= 0.01
+    size = 2_048
+    _, obs, state = _game(size=size)
+    both = marl_bgs.init_systems(method, method, obs, state, jax.random.key(6))
+    sides = [np.asarray(memory.choice) for memory in (both.team_a, both.team_b)]
+    assert np.any(sides[0] != sides[1])
+    counts = np.stack([np.bincount(side, minlength=30) for side in sides])
+    expected = size * np.asarray(list(_SUBSETS.values()))
+    fits = [
+        cast(tuple[float, float], stats.chisquare(row, expected))[1] for row in counts
+    ]
+    _, mirrored = cast(tuple[float, float], stats.chi2_contingency(counts)[:2])
+    assert min(*fits, mirrored) >= 0.01
+
+
+def test_supplied_team_layouts_own_their_slots_until_the_game_resets() -> None:
+    env, obs, state = _game()
+    method = marl_bgs.team(
+        _constant("One", 1),
+        _constant("Two", 2),
+        slots={((0,), (1, 2, 3, 4)): 1.0, ((0, 1, "hunter"), (3, 4)): 3.0},
+    )
+    np.testing.assert_allclose(method.variables.weights, [0.25, 0.75])
+    other = marl_bgs.shared_policy(marl_bgs.policy("random"))
+    key = jax.random.key(7)
+    selected = method.variables._replace(choices=jnp.asarray([1, 0], jnp.int32))
+    memory = marl_bgs.init_systems(method, other, obs, state, key, variables_a=selected)
+    actions, memory, _ = marl_bgs.apply_systems(
+        method, other, memory, obs, state, key, variables_a=selected
+    )
+    np.testing.assert_array_equal(
+        np.asarray(actions.move)[:, :5], [[1, 1, 1, 2, 2], [1, 2, 2, 2, 2]]
+    )
+    swapped = selected._replace(choices=jnp.asarray([0, 1], jnp.int32))
+    obs, state = env.reset(key, state=state, reset_mask=jnp.asarray([True, False]))
+    _, memory, _ = marl_bgs.apply_systems(
+        method, other, memory, obs, state, key, variables_a=swapped
+    )
+    np.testing.assert_array_equal(memory.team_a.choice, [0, 0])
+    with pytest.raises(ValueError, match="outside its layouts"):
+        marl_bgs.init_systems(
+            method,
+            other,
+            obs,
+            state,
+            key,
+            variables_a=selected._replace(choices=jnp.asarray([2, 0], jnp.int32)),
+        )
+
+
+def test_one_layout_mapping_is_its_sequence_team() -> None:
+    _, obs, state = _game()
+    learner = marl_bgs.shared_policy(marl_bgs.policy("random"))
+    partner = marl_bgs.shared_policy(marl_bgs.policy("random"))
+    mapped = marl_bgs.team(learner, partner, slots={((0, 1), (2, 3, 4)): 2.0})
+    listed = marl_bgs.team(learner, partner, slots=[[0, 1], [2, 3, 4]])
+    _equal(mapped.variables, listed.variables)
+    key = jax.random.key(8)
+    results = [
+        marl_bgs.apply_systems(
+            method,
+            method,
+            marl_bgs.init_systems(method, method, obs, state, key),
+            obs,
+            state,
+            key,
+        )
+        for method in (mapped, listed)
+    ]
+    _equal(
+        *(
+            (actions, memory.team_a, memory.team_b, memory.policy_trace)
+            for actions, memory, _ in results
+        )
+    )
+
+
+def test_every_team_layout_is_checked_and_named_before_evaluation() -> None:
+    first, second = _constant("One", 1), _constant("Two", 2)
+    shared = {((0,), (1, 2, 3, 4)): 1.0, ((0, 1), (2, 3, 4)): 1.0}
+    method = marl_bgs.team(first, second, slots=shared)
+    assert team_controller_names(method, [1, 2, 3, 4, 5]) == (
+        "One",
+        method.name,
+        "Two",
+        "Two",
+        "Two",
+    )
+    config = evaluation_env_config(team_sizes=(5, 5))
+    other, _, _ = prepare_evaluation_system(
+        marl_bgs.shared_policy(marl_bgs.policy("random"))
+    )
+    broken = marl_bgs.team(first, second, slots={**shared, ((0,), (1, 2, 3)): 1.0})
+    for team, error in ((method, None), (broken, "exactly once")):
+        execution, variables, _ = prepare_evaluation_system(team)
+        if error is None:
+            validate_evaluation_rosters(execution, other, config, variables_a=variables)
+            continue
+        with pytest.raises(ValueError, match=error):
+            validate_evaluation_rosters(execution, other, config, variables_a=variables)

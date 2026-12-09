@@ -612,14 +612,17 @@ def _validation_setup(
     ------
     ValueError
         Partner names overlap, labels name an unknown partner, partners lack
-        learner_slots, the saved deployment differs (a resume that would play
+        learner_slots, validate_training_partners is False without additional
+        partners, the saved deployment differs (a resume that would play
         other partners, rosters or maps), or slot_diagnostic is used with a
         custom deployment.
 
     Notes
     -----
-    Every declared training partner contributes one familiar row. Additional
-    partners keep their declared label, default unknown. Names must be distinct;
+    Every declared training partner contributes one familiar row unless
+    config.validate_training_partners is False, which leaves only the
+    additional partners. Additional partners keep their declared label,
+    default unknown. Names must be distinct;
     no member replaces another because their display names happen to match.
     References reload through the ordinary loader; live-only extra members need
     rebinding on resume. The saved declaration is checked before recovery writes.
@@ -664,9 +667,14 @@ def _validation_setup(
     labels = dict(config.validation_partner_labels or {})
     if set(labels) - set(extras):
         raise ValueError("Validation partner labels must name an additional partner")
-    partners = dict(
-        zip(collection.partner_names, collection.partner_systems, strict=True)
-    )
+    partners: dict[str, Any] = {}
+    if config.validate_training_partners:
+        partners = dict(
+            zip(collection.partner_names, collection.partner_systems, strict=True)
+        )
+    elif not extras:
+        raise ValueError("validate_training_partners=False needs validation_partners")
+    familiar = dict.fromkeys(partners, "familiar")
     partners.update(extras)
     options: dict[str, Any] = {}
     deployment: dict[str, Any] = {}
@@ -675,7 +683,7 @@ def _validation_setup(
             raise ValueError(
                 "Validation partners require learner_slots and training partners"
             )
-        labels = {**dict.fromkeys(collection.partner_names, "familiar"), **labels}
+        labels = {**familiar, **labels}
         frozen, deployment = freeze_validation_partners(
             partners, learner_slots=collection.learner_slots, partner_labels=labels
         )
@@ -4478,6 +4486,7 @@ class _Run:
             task=self.config.task,
             messages=self.config.ppo.messages,
             message_rounds=self.config.ppo.message_rounds,
+            greedy=self.config.ppo.greedy_eval,
         )
         self.host["actors"][self.checkpoint_id] = str(destination)
         self.event(
@@ -4588,6 +4597,7 @@ class _Run:
             task=self.config.task,
             messages=self.config.ppo.messages,
             message_rounds=self.config.ppo.message_rounds,
+            greedy=self.config.ppo.greedy_eval,
         )
         self.host["past_copies"][str(capture_id)] = {
             "env_steps": steps,

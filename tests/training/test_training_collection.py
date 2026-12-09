@@ -15,7 +15,10 @@ keep exact producing states and the round clock, preserve native results, skip
 disabled facts/callback work, and remain separate in real and padded rows. A
 custom reward that declares discount receives the learner's discount, and its
 record says so. A failed check's error names each check that holds when the
-carry is read again, or says that none does.
+carry is read again, or says that none does. Learner slots given as subset
+shares draw one subset per game on each team: it holds for the whole game,
+decides the learner rows and the recorded partner slots, and host partners
+are refused with it.
 """
 
 from __future__ import annotations
@@ -2068,10 +2071,10 @@ def test_appending_opponent_and_partner_preserves_old_composed_games(
     np.testing.assert_array_equal(final.progress.partner_used, [True, True])
 
 
-@pytest.mark.parametrize("slots", [(4,), (), (0, 0)])
+@pytest.mark.parametrize("slots", [(4,), (), (0, 0), {(0,): 1.0, (2, 3): 1.0}])
 def test_invalid_partner_ownership_fails_before_any_action(
     prepared: PreparedTrainingContent,
-    slots: tuple[int, ...],
+    slots: tuple[int, ...] | dict[tuple[int, ...], float],
 ) -> None:
     actor = _actor()
     with pytest.raises(ValueError, match=r"learner slot|learner_slots"):
@@ -2089,6 +2092,88 @@ def test_invalid_partner_ownership_fails_before_any_action(
             learner_slots=slots,
             partner_population={"friend": actor},
         )
+
+
+def test_drawn_learner_subsets_hold_for_each_game_on_both_teams(
+    prepared: PreparedTrainingContent,
+) -> None:
+    actor = _actor()
+    partner = replace(
+        actor, name="Fixed teammate", variables={"value": jnp.float32(17)}
+    )
+    subsets = ((0,), (1, 3), (0, 2, 4))
+    table = np.array([[slot in subset for slot in range(5)] for subset in subsets])
+    context = init_training_collection(
+        actor,
+        actor.variables,
+        prepared=prepared,
+        metrics="none",
+        keep_past=0,
+        recording=True,
+        schedule=make_training_schedule(total_env_steps=48, num_envs=8),
+        learner_slots=dict.fromkeys(subsets, 1.0),
+        partner_population={"friend": partner},
+        partner_selection={"friend": 1.0},
+    )
+    collection, carry = _synthetic(context)
+    stepped, (row, _, trace) = _stepper(collection)(carry)
+    choices = [
+        np.asarray(stepped.memory.team_a.choice),
+        np.asarray(stepped.memory.team_b.choice),
+    ]
+    assert np.any(choices[0] != choices[1])
+    assert row.learner_active is not None
+    np.testing.assert_array_equal(row.learner_active, table[choices[0]])
+    for side in range(2):
+        recorded = np.asarray(trace.policy_ids)[:, side * 5 : (side + 1) * 5]
+        member = collection.partner_trace_rows[side][0]
+        np.testing.assert_array_equal(recorded == member, ~table[choices[side]])
+    final, rollout = _scan((collection, carry), length=6)
+    active = np.asarray(rollout.transitions.learner_active)
+    episodes = np.asarray(rollout.transitions.episode_id)
+    assert {tuple(np.flatnonzero(slots)) for slots in active.reshape(-1, 5)} == set(
+        subsets
+    )
+    same_game = episodes[1:] == episodes[:-1]
+    np.testing.assert_array_equal(active[1:][same_game], active[:-1][same_game])
+    assert not np.all(same_game)
+    np.testing.assert_array_equal(
+        rollout.final_learner_active, table[np.asarray(final.memory.team_a.choice)]
+    )
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_host_partners_need_fixed_learner_slots(
+    prepared: PreparedTrainingContent, append: bool
+) -> None:
+    from tests.training.opponents.test_training_pinned_host import (
+        _Counter,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    actor = _actor()
+    host = _Counter().system()
+    options: dict[str, Any] = dict(
+        prepared=prepared,
+        metrics="none",
+        keep_past=0,
+        schedule=make_training_schedule(total_env_steps=8, num_envs=2),
+        learner_slots={(0,): 1.0, (1, 2): 1.0},
+    )
+    with pytest.raises(ValueError, match="Host partners need fixed learner_slots"):
+        if not append:
+            init_training_collection(
+                actor, actor.variables, partner_population={"friend": host}, **options
+            )
+        else:
+            collection, carry = init_training_collection(
+                actor,
+                actor.variables,
+                partner_population={"friend": replace(actor, name="Fixed teammate")},
+                **options,
+            )
+            collection_module.append_training_partners(
+                collection, carry, {"host": host}, selection=["host"]
+            )
 
 
 def test_named_reward_totals_survive_split_collection_without_replay_fields(

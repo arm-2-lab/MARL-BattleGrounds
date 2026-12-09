@@ -56,6 +56,8 @@ schemas (with or without a config), are refused before any file or array is
 touched and leave no recovery marker.
 Live callbacks receive saved finite rows once per block and isolate mutation.
 Children forward them; failed callbacks keep the row and allow normal recovery.
+A feedforward IPPO run with learner slot shares saves them as rows, declares
+validation of every subset at an equal share and resumes bit for bit.
 Partner-only matchmaking leaves legacy opponents alone. Matchmaking receives
 copies of member records, so editing callback input cannot change saved identity.
 An eleven-member software pool covers eight distinct actors and all three bots,
@@ -1589,13 +1591,14 @@ def test_partner_population_append_preserves_games_and_resumes(
 
     fixed_source(monkeypatch, method)
     starts, ends = capture_runs(monkeypatch)
+    drawn = method == "ff_ippo"
     parent = runner.train(
         TrainConfig(
             method=method,
             num_envs=4,
             total_env_steps=24,
             keep_past=0,
-            learner_slots=(0, 2),
+            learner_slots={(2, 0): 3.0, (1,): 1.0} if drawn else (0, 2),
             partners={"friend": 1.0},
             validation_partners={"unfamiliar_friend": "tdm-beta"},
             validation_partner_labels={"unfamiliar_friend": "held_out"},
@@ -1630,7 +1633,14 @@ def test_partner_population_append_preserves_games_and_resumes(
         output_dir=tmp_path / "parent",
     )
     saved = checkpoints.read_checkpoint_details(parent.final_checkpoint)
-    assert saved["collection"]["learner_slots"] == [0, 2]
+    equal_rows = [{"slots": [0, 2], "weight": 1.0}, {"slots": [1], "weight": 1.0}]
+    assert saved["collection"]["learner_slots"] == (
+        [{"slots": [0, 2], "weight": 3.0}, {"slots": [1], "weight": 1.0}]
+        if drawn
+        else [0, 2]
+    )
+    deployment = saved["metadata"]["validation_deployment"]
+    assert deployment["learner_slots"] == (equal_rows if drawn else [0, 2])
     assert saved["collection"]["partner_members"][0]["reference"] == "random"
     assert [
         member["label"]

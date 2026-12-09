@@ -466,7 +466,7 @@ def init_learner(
     capture_interval_rounds: int = 0,
     opponent_population: Mapping[str, System | Policy | str] | None = None,
     opponent_selection: Mapping[str, float] | Sequence[str] | None = None,
-    learner_slots: tuple[int, ...] | None = None,
+    learner_slots: tuple[int, ...] | Mapping[tuple[int, ...], float] | None = None,
     partner_population: Mapping[str, System | Policy | str] | None = None,
     partner_selection: Mapping[str, float] | Sequence[str] | None = None,
     task: TaskName = "tdm",
@@ -542,8 +542,9 @@ default="mappo"
         Forwarded to init_training_collection; None keeps the existing recipe.
         Open member resources around setup and training, as public train does.
 
-    learner_slots : tuple[int, ...] or None, default=None
-        Physical Team A slots trained by this learner. None owns all slots.
+    learner_slots : tuple[int, ...] or mapping or None, default=None
+        Physical Team A slots trained by this learner, or a mapping from slot
+        subsets to shares, drawn per game. None owns all slots.
     partner_population, partner_selection : mapping, sequence or None
         Frozen named partners and their future-game shares or repeating order.
         Forwarded to init_training_collection with learner_slots.
@@ -791,7 +792,9 @@ def build_ppo_batch(
         same-epoch fields must obey the existing collector contract.
     ppo : PPOConfig, default=DEFAULT_PPO_CONFIG
         Original learner settings. The critic uses its fixed input scale for
-        both sequence values and the final bootstrap value.
+        both sequence values and the final bootstrap value. With
+        critic_use_uncontrolled, partners' active rows keep their rewards and
+        bootstrap values for the critic.
     method : {"mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac"}, \
 default="mappo"
         Static initialized method. IPPO reconstructs only permitted local inputs,
@@ -827,14 +830,16 @@ default="mappo"
     _check_value_norm(state.value_norm, ppo.value_normalization)
     rows = rollout.transitions
     physical = rows.training_state
+    # Rows whose rewards and bootstrap values train the critic: the learner's
+    # own, or every active teammate's with ppo.critic_use_uncontrolled.
     owned = (
         rows.active
-        if rows.learner_active is None
+        if rows.learner_active is None or ppo.critic_use_uncontrolled
         else rows.active & rows.learner_active
     )
     final_owned = (
         rollout.final_active
-        if rollout.final_learner_active is None
+        if rollout.final_learner_active is None or ppo.critic_use_uncontrolled
         else rollout.final_active & rollout.final_learner_active
     )
     reset = (rows.valid[0] & rows.episode_start[0])[:, None, None]
@@ -980,7 +985,9 @@ default="mappo"
         rows.learning_outputs.sender_mask,
         handed=rows.handed,
     )
-    return _owned_ppo_batch(batch), memory
+    return _owned_ppo_batch(
+        batch, critic_use_uncontrolled=ppo.critic_use_uncontrolled
+    ), memory
 
 
 def _absent_result(state: LearnerState, ppo: PPOConfig) -> UpdateResult:
@@ -1125,6 +1132,7 @@ def _summary(
     *,
     ppo_epochs: int | None = None,
     source_rows: int = 0,
+    critic_use_uncontrolled: bool = False,
 ) -> UpdateSummary:
     """Reduce only real transition rows to compact unrepeated learning-log facts.
 
@@ -1132,8 +1140,10 @@ def _summary(
     every nonempty PQN-VDN block (initial chunks and rejections included).
     PPO supplies its epoch count and bank size to count the exact masks used by
     update_ppo: valid owned active rows for values, also alive for policy loss.
-    Every accepted epoch visits every eligible row once. Other callers omit both
-    arguments and incur no grouped PPO reduction or output arrays.
+    PPO also passes its critic_use_uncontrolled setting, which counts every
+    valid active row for values, as update_ppo does. Every accepted epoch
+    visits every eligible row once. Other callers omit these arguments and
+    incur no grouped PPO reduction or output arrays.
     """
     rows = rollout.transitions
     owned = (
@@ -1142,6 +1152,7 @@ def _summary(
         else rows.active & rows.learner_active
     )
     active = rows.valid[..., None] & owned
+    scored = rows.valid[..., None] & rows.active if critic_use_uncontrolled else active
     completed = rows.valid & rows.ended
     stages = jnp.where(completed, rows.episode_stage, 0).reshape(-1)
 
@@ -1207,9 +1218,9 @@ def _summary(
         else jnp.sum(jnp.where(active, rows.custom_rewards, 0.0)),
         member_sum(jnp.where(completed, rows.episode_length, 0)),
         used_counts(active & rows.alive, rows.source_index, source_rows),
-        used_counts(active, rows.source_index, source_rows),
+        used_counts(scored, rows.source_index, source_rows),
         used_counts(active & rows.alive, member_ids, opponent_rows),
-        used_counts(active, member_ids, opponent_rows),
+        used_counts(scored, member_ids, opponent_rows),
     )
 
 
@@ -1342,6 +1353,7 @@ default="mappo"
                         collected.history.capture_capacity,
                         ppo_epochs=ppo.epochs,
                         source_rows=_source_rows(collected),
+                        critic_use_uncontrolled=ppo.critic_use_uncontrolled,
                     ),
                 )
                 return _cond(

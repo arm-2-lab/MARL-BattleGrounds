@@ -250,10 +250,17 @@ class TrainConfig:
         Actual publication boundaries must be at least one maximum game length
         apart. An incompatible short run fails before files are written; use
         keep_past=0 or a sparse schedule for a short wiring check.
-    learner_slots : tuple of int or None, default=None
+    learner_slots : tuple of int, mapping or None, default=None
         Physical team slots owned by the learner; None means all five. Slots
         never move when teammates are assigned. Every training stage needs at
         least one active learner slot. Frozen partners fill the other active slots.
+        A mapping from slot subsets to finite positive shares draws one
+        subset per game instead, for example
+        ``{(0,): 1.0, (0, 1): 1.0}`` gives the learner slot 0 in about half
+        the games and slots 0 and 1 in the rest; each team draws its own.
+        Config files write it as rows such as ``[{slots: [0], weight: 1.0}]``.
+        A mapping with one subset is that subset's fixed slots. Host partners
+        need fixed slots.
     partners : mapping or sequence or None, default=None
         Frozen partner names with relative weights, or a repeating game-start
         order, using the same choice rule and released-name handling as
@@ -268,6 +275,11 @@ class TrainConfig:
     validation_partner_labels : mapping of str to str or None, default=None
         Declared familiar, held_out or unknown labels for additional validation
         partners; missing labels mean unknown. Labels do not prove nonexposure.
+    validate_training_partners : bool, default=True
+        True gives each training partner its own familiar validation rows.
+        False skips them, so validation, and the checkpoint choice it makes,
+        plays only validation_partners, which must then be declared or bound.
+        Any method with partners accepts it; a resume keeps the saved value.
     reward : str or None, default=None
         Optional pure ``module:function`` returning float32 (10,) training
         adjustments from before state, transition facts, after state and the
@@ -450,10 +462,11 @@ class TrainConfig:
     shaping_coefficient: float = 0.01
     shaping_mode: Literal["potential", "score_delta"] = "potential"
     opponents: Mapping[str, float] | Sequence[str] | None = None
-    learner_slots: tuple[int, ...] | None = None
+    learner_slots: tuple[int, ...] | Mapping[tuple[int, ...], float] | None = None
     partners: Mapping[str, float] | Sequence[str] | None = None
     validation_partners: Mapping[str, str] | None = None
     validation_partner_labels: Mapping[str, str] | None = None
+    validate_training_partners: bool = True
     keep_past: int = 20
     past_capture_interval: int | None = None
     history_capture_env_steps: tuple[int, ...] | None = None
@@ -560,6 +573,7 @@ class TrainConfig:
             "retain_all_actors",
             "slot_diagnostic",
             "verbose",
+            "validate_training_partners",
         ):
             if type(getattr(self, name)) is not bool:
                 raise TypeError(f"{name} must be bool")
@@ -642,14 +656,9 @@ class TrainConfig:
                 "released model name or hf:// address, or None"
             )
         if self.learner_slots is not None:
-            slots = tuple(self.learner_slots)
-            if (
-                not slots
-                or len(set(slots)) != len(slots)
-                or any(type(slot) is not int or not 0 <= slot < 5 for slot in slots)
-            ):
-                raise ValueError("learner_slots needs distinct slots from 0 through 4")
-            object.__setattr__(self, "learner_slots", slots)
+            object.__setattr__(
+                self, "learner_slots", learner_slot_value(self.learner_slots)
+            )
         if self.partners is not None:
             names = opponent_selection_names(self.partners)
             if {"self", "past"} & set(names):
@@ -909,8 +918,9 @@ def config_to_dict(config: TrainConfig) -> dict[str, Any]:
         qmix and pqn, so historical PPO bytes are unchanged; a QMIX config
         keeps only its resolved qmix settings and a PQN-VDN config only its
         resolved pqn settings, in the form ``baselines.config.saved_settings``
-        gives (PPO messages "attention", PPO agent_specific_state False,
-        QMIX/PQN reward_scale 1.0 and PQN normalization "batch_norm" are left
+        gives (PPO messages "attention", PPO agent_specific_state,
+        critic_use_uncontrolled and greedy_eval False, QMIX/PQN reward_scale
+        1.0 and PQN normalization "batch_norm" are left
         out, so runs that do not use them
         keep their historical bytes). red_zone_depth is always written as a JSON
         number such as 5.0 (map units; 0.0 means the Red Zone rule is off), so
@@ -919,7 +929,8 @@ def config_to_dict(config: TrainConfig) -> dict[str, Any]:
         validation_maps is written as a sorted list only when it is set;
         None (all five validation maps) is left out, so default runs keep
         the exact bytes they had before the setting existed. task is left out
-        when it is "tdm", for the same reason.
+        when it is "tdm", and validate_training_partners when it is True,
+        for the same reason.
 
     Notes
     -----
@@ -927,13 +938,20 @@ def config_to_dict(config: TrainConfig) -> dict[str, Any]:
     metadata, which checkpoints carry as metadata.config, and compares two of
     them to check a resume config. config_from_dict reads it back.
     """
-    data = json.loads(json.dumps(asdict(config)))
+    data = json.loads(
+        json.dumps(
+            asdict(config)
+            | {"learner_slots": saved_learner_slots(config.learner_slots)}
+        )
+    )
     # Older runs never saved these keys; leaving their defaults out keeps
     # their saved configs and every comparison with them unchanged.
     if data["validation_maps"] is None:
         del data["validation_maps"]
     if data["task"] == "tdm":
         del data["task"]
+    if data["validate_training_partners"]:
+        del data["validate_training_partners"]
     kept = method_settings_field(config.method)
     for name in ("ppo", "qmix", "pqn"):
         if name != kept:
@@ -957,8 +975,8 @@ def config_from_dict(value: dict[str, Any]) -> TrainConfig:
         defaults to "mappo"). red_zone_depth is the Red Zone depth in map
         units; 0.0 turns the rule off. An omitted validation_maps means None,
         all five validation maps, which is also how every config saved before
-        the setting existed reads. An omitted task means "tdm", for the same
-        reason.
+        the setting existed reads. An omitted task means "tdm", and an omitted
+        validate_training_partners means True, for the same reason.
 
     Returns
     -------
@@ -1195,6 +1213,91 @@ def _freeze_continuation(value: Mapping[str, object]) -> Mapping[str, object]:
     if not isinstance(cast(object, value), Mapping):
         raise ValueError("Continuation declaration must be a mapping")
     return cast(Mapping[str, object], freeze(value))
+
+
+def learner_slot_value(
+    value: object,
+) -> tuple[int, ...] | dict[tuple[int, ...], float]:
+    """Check one learner_slots value and return fixed slots or subset shares.
+
+    Parameters
+    ----------
+    value : object
+        A sequence of distinct physical slots 0 to 4; a mapping from such
+        slot subsets to finite positive shares; or that mapping's saved form,
+        a list of ``{"slots": [...], "weight": w}`` rows.
+
+    Returns
+    -------
+    tuple of int or dict
+        Fixed slots in their given order, or a dict from sorted slot subsets
+        to float shares in their given order. A mapping with one subset
+        returns that subset as fixed slots.
+
+    Raises
+    ------
+    ValueError
+        A slot, subset, row or share is invalid, or a subset repeats.
+    """
+
+    def subset(slots: object) -> tuple[int, ...]:
+        """Require distinct physical slots and keep their order."""
+        if isinstance(slots, (str, bytes)) or not isinstance(slots, Sequence):
+            raise ValueError("learner_slots needs distinct slots from 0 through 4")
+        result = tuple(cast(Sequence[object], slots))
+        if (
+            not result
+            or len(set(result)) != len(result)
+            or any(type(slot) is not int or not 0 <= slot < 5 for slot in result)
+        ):
+            raise ValueError("learner_slots needs distinct slots from 0 through 4")
+        return cast(tuple[int, ...], result)
+
+    if isinstance(value, Mapping):
+        pairs = list(cast(Mapping[object, object], value).items())
+    elif isinstance(value, Sequence) and value and isinstance(value[0], Mapping):
+        rows = cast(Sequence[object], value)
+        if any(
+            not isinstance(row, Mapping)
+            or set(cast(Mapping[object, object], row)) != {"slots", "weight"}
+            for row in rows
+        ):
+            raise ValueError("learner_slots rows need exactly slots and weight")
+        pairs = [
+            (row["slots"], row["weight"])
+            for row in cast(Sequence[Mapping[str, object]], rows)
+        ]
+    else:
+        return subset(cast(object, value))
+    shares: list[float] = []
+    for _, share in pairs:
+        if isinstance(share, bool) or not isinstance(share, (int, float)):
+            raise ValueError("learner_slots shares must be real numbers")
+        shares.append(float(share))
+    if not all(math.isfinite(share) and share > 0 for share in shares) or (
+        not math.isfinite(sum(shares))
+    ):
+        raise ValueError("learner_slots shares must be finite and positive")
+    subsets = {
+        tuple(sorted(subset(slots))): share
+        for (slots, _), share in zip(pairs, shares, strict=True)
+    }
+    if len(subsets) != len(pairs):
+        raise ValueError("learner_slots subsets must be distinct")
+    return next(iter(subsets)) if len(subsets) == 1 else subsets
+
+
+def saved_learner_slots(
+    value: tuple[int, ...] | Mapping[tuple[int, ...], float] | None,
+) -> list[int] | list[dict[str, Any]] | None:
+    """Return a learner_slots value as JSON, in its saved and logged form.
+
+    Fixed slots give a slot list, subset shares give one {"slots", "weight"}
+    row per subset in the mapping's order, and None stays None.
+    """
+    if value is None or not isinstance(value, Mapping):
+        return None if value is None else list(value)
+    return [{"slots": list(slots), "weight": share} for slots, share in value.items()]
 
 
 def opponent_selection_names(selection: object) -> tuple[str, ...]:

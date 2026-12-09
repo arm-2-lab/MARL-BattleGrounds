@@ -140,6 +140,7 @@ from marl_battlegrounds.baselines.actions import (
     action_log_prob,
     categorical_action_mask,
     decode_actions,
+    greedy_actions,
     mirror_action_indices,
     sample_actions,
 )
@@ -538,7 +539,9 @@ class PPOBatch(NamedTuple):
     learner_active : Array or None, default=None
         Bool (T,B,5) slots owned by this learner. None uses physical active.
         Partner slots keep their physical inputs but do not enter GAE, losses
-        or value statistics.
+        or value statistics, unless PPOConfig.critic_use_uncontrolled lets
+        them into GAE and the critic's loss and statistics (never the
+        actor's).
     sender_mask : Array or None, default=None
         TarMAC only: Bool (T,B,5,5) [receiver, sender] masks stored from
         collection (PPOLearningOutputs.sender_mask). Required for "tarmac"
@@ -580,15 +583,19 @@ class PPOBatch(NamedTuple):
     handed: PreviousTimestepActionObservation | None = None
 
 
-def _owned_ppo_batch(batch: PPOBatch) -> PPOBatch:
+def _owned_ppo_batch(
+    batch: PPOBatch, *, critic_use_uncontrolled: bool = False
+) -> PPOBatch:
     """Neutralize discarded partner outputs before finite checks or arithmetic.
 
     batch retains physical observations, activity and memories. With an owned
-    mask, replace unowned actions, probabilities, rewards and value anchors with
-    finite zeros. Mask final values using the last real row in each game, so a
-    padded suffix does not remove a continuing learner's bootstrap. None keeps
-    the original batch unchanged. Static ownership shape/dtype errors raise
-    ValueError. Pure JAX; inputs are unchanged.
+    mask, replace unowned actions and probabilities with finite zeros, and
+    unowned rewards and value anchors too unless critic_use_uncontrolled
+    (PPOConfig) keeps them for the critic. Mask final values using the last
+    real row in each game, so a padded suffix does not remove a continuing
+    learner's bootstrap. None keeps the original batch unchanged. Static
+    ownership shape/dtype errors raise ValueError. Pure JAX; inputs are
+    unchanged.
     """
     if batch.learner_active is None:
         return batch
@@ -598,13 +605,17 @@ def _owned_ppo_batch(batch: PPOBatch) -> PPOBatch:
     ):
         raise ValueError("learner_active must match Boolean active rows")
     owned = batch.active & batch.learner_active
+    batch = batch._replace(
+        actions=jnp.where(owned, batch.actions, 0),
+        old_log_prob=jnp.where(owned, batch.old_log_prob, 0.0),
+    )
+    if critic_use_uncontrolled:
+        return batch
     last = jnp.max(
         jnp.where(batch.valid, jnp.arange(batch.valid.shape[0])[:, None], 0), axis=0
     )
     final_owned = owned[last, jnp.arange(batch.valid.shape[1])]
     return batch._replace(
-        actions=jnp.where(owned, batch.actions, 0),
-        old_log_prob=jnp.where(owned, batch.old_log_prob, 0.0),
         old_values=jnp.where(owned, batch.old_values, 0.0),
         rewards=jnp.where(owned, batch.rewards, 0.0),
         final_values=jnp.where(final_owned, batch.final_values, 0.0),
@@ -2212,19 +2223,30 @@ def _handed_features(
 
 
 def _sampled_step(
-    logits: Array, mask: Array, keys: Array, flag: Array | None, memory: Tree
+    logits: Array,
+    mask: Array,
+    keys: Array,
+    flag: Array | None,
+    memory: Tree,
+    *,
+    greedy: bool = False,
 ) -> _ActorStep:
     """Sample each actor's index from masked logits and keep its distribution.
 
     logits are float32 (B,5,198) in the frame the actor sampled in; mask is that
     frame's bool (B,5,198) categorical mask; keys are B lane keys, split into five actor
     streams as every PPO hook does; flag is the bool (B,5) spawn-frame flag, or
-    None for world directions. Indices and probabilities are returned in world
-    directions; the log-probability stays in the sampling frame. The learning
-    values are the PPO hooks' PPOLearningOutputs(world indices, log-probability).
+    None for world directions. greedy (default False) chooses each actor's most
+    likely legal index (greedy_actions) instead of sampling, and then keys are
+    unused. Indices and probabilities are returned in world directions; the
+    log-probability stays in the sampling frame. The learning values are the PPO
+    hooks' PPOLearningOutputs(world indices, log-probability).
     """
-    actor_keys = jax.vmap(functools.partial(jax.random.split, num=5))(keys)
-    indices = sample_actions(logits, mask, actor_keys)
+    if greedy:
+        indices = greedy_actions(logits, mask)
+    else:
+        actor_keys = jax.vmap(functools.partial(jax.random.split, num=5))(keys)
+        indices = sample_actions(logits, mask, actor_keys)
     # The probability belongs to the reflected frame the actor sampled in; the
     # index is mapped back so the game and the stored rows see world directions.
     log_prob = action_log_prob(logits, mask, indices)
@@ -2266,13 +2288,16 @@ def _actor_step(  # pyright: ignore[reportUnusedFunction] - Used by the current-
     input_scale: float,
     spawn_frame_index: int,
     handed: PreviousTimestepActionObservation | None = None,
+    greedy: bool = False,
 ) -> _ActorStep:
     """Run the shared recurrent actor once: _apply_actor's work, with its distribution.
 
     Arguments are _apply_actor's (see there). handed is the current-action
     oracle's optional rows (B,5,[5,part]) in world directions; they are mirrored
     with the actor's view and enter only the post-memory layer. None, which every
-    ordinary System call uses, gives exactly _apply_actor's result.
+    ordinary System call uses, gives exactly _apply_actor's result. greedy
+    (default False) picks each actor's most likely legal index instead of
+    sampling (_sampled_step).
     """
     actors, frame_mask = inputs.actors, inputs.action_mask
     flag: Array | None = None
@@ -2303,7 +2328,12 @@ def _actor_step(  # pyright: ignore[reportUnusedFunction] - Used by the current-
         ),
     )
     return _sampled_step(
-        logits[0], categorical_action_mask(frame_mask), keys, flag, memory
+        logits[0],
+        categorical_action_mask(frame_mask),
+        keys,
+        flag,
+        memory,
+        greedy=greedy,
     )
 
 
@@ -2510,6 +2540,7 @@ def _grouped_step(  # pyright: ignore[reportUnusedFunction] - Used by the curren
     parameter_sharing_index: int,
     recurrent_actor: bool,
     handed: PreviousTimestepActionObservation | None = None,
+    greedy: bool = False,
 ) -> _ActorStep:
     """Run one grouped PPO actor (per-class or per-agent weights) with its distribution.
 
@@ -2518,7 +2549,9 @@ def _grouped_step(  # pyright: ignore[reportUnusedFunction] - Used by the curren
     the recurrent or feedforward network. handed is the current-action oracle's
     optional rows (B,5,[5,part]) in world directions, mirrored with the actor's
     view; each row's own group reads it at the post-memory layer. None, which
-    every ordinary System call uses, gives exactly the hook's result.
+    every ordinary System call uses, gives exactly the hook's result. greedy
+    (default False) picks each actor's most likely legal index instead of
+    sampling (_sampled_step).
     """
     features, mask, groups, flag = _grouped_actor_inputs(
         inputs, _PARAMETER_SHARING[parameter_sharing_index], spawn_frame_index
@@ -2549,7 +2582,7 @@ def _grouped_step(  # pyright: ignore[reportUnusedFunction] - Used by the curren
                 variables, features, actor_group=groups, handed=block
             ),
         )
-    return _sampled_step(logits, mask, keys, flag, memory)
+    return _sampled_step(logits, mask, keys, flag, memory, greedy=greedy)
 
 
 def _apply_tarmac_actor(
@@ -2653,6 +2686,7 @@ def _tarmac_step(  # pyright: ignore[reportUnusedFunction] - Used by the current
     spawn_frame_index: int,
     messages_index: int,
     handed: PreviousTimestepActionObservation | None = None,
+    greedy: bool = False,
 ) -> _ActorStep:
     """Run TarMAC's actor once, with last-tick messages and its distribution.
 
@@ -2661,7 +2695,8 @@ def _tarmac_step(  # pyright: ignore[reportUnusedFunction] - Used by the current
     mirrored with the actor's view; they enter after the memory and message
     rounds. None, which every ordinary System call uses, gives exactly
     _apply_tarmac_actor's result. The sender mask is rebuilt from inputs by the
-    caller that stores it.
+    caller that stores it. greedy (default False) picks each actor's most likely
+    legal index instead of sampling (_sampled_step).
     """
     senders = tarmac_sender_mask(inputs)
     actors, frame_mask = inputs.actors, inputs.action_mask
@@ -2696,7 +2731,12 @@ def _tarmac_step(  # pyright: ignore[reportUnusedFunction] - Used by the current
         ),
     )
     step = _sampled_step(
-        logits[0], categorical_action_mask(frame_mask), keys, flag, memory
+        logits[0],
+        categorical_action_mask(frame_mask),
+        keys,
+        flag,
+        memory,
+        greedy=greedy,
     )
     return step._replace(
         learning_outputs=PPOLearningOutputs(step.indices, step.log_prob, senders)
@@ -2906,6 +2946,7 @@ def _feedforward_step(  # pyright: ignore[reportUnusedFunction] - Used by the cu
     input_scale: float,
     spawn_frame_index: int,
     handed: PreviousTimestepActionObservation | None = None,
+    greedy: bool = False,
 ) -> _ActorStep:
     """Run the shared feedforward actor once, with its distribution.
 
@@ -2914,6 +2955,8 @@ def _feedforward_step(  # pyright: ignore[reportUnusedFunction] - Used by the cu
     oracle's optional rows (B,5,[5,part]) in world directions, mirrored with the
     actor's view; they enter the second torso layer only. None, which every
     ordinary System call uses, gives exactly _apply_feedforward_actor's result.
+    greedy (default False) picks each actor's most likely legal index instead
+    of sampling (_sampled_step).
     """
     actors, frame_mask = inputs.actors, inputs.action_mask
     flag: Array | None = None
@@ -2934,7 +2977,9 @@ def _feedforward_step(  # pyright: ignore[reportUnusedFunction] - Used by the cu
             handed=_handed_features(handed, flag),
         ),
     )
-    return _sampled_step(logits, categorical_action_mask(frame_mask), keys, flag, ())
+    return _sampled_step(
+        logits, categorical_action_mask(frame_mask), keys, flag, (), greedy=greedy
+    )
 
 
 @functools.lru_cache(maxsize=16)
@@ -3063,6 +3108,162 @@ def _feedforward_oracle_step(
     )
 
 
+def _greedy_step(  # pyright: ignore[reportUnusedFunction] - Used by the current-action oracle.
+    variables: Tree,
+    memory: Tree,
+    inputs: SystemInput,
+    keys: Array,
+    *,
+    input_scale: float,
+    spawn_frame_index: int,
+    parameter_sharing_index: int,
+    recurrent_actor: bool,
+    messages_index: int,
+    handed: PreviousTimestepActionObservation | None = None,
+) -> _ActorStep:
+    """Run any current-schema PPO actor once, choosing its most likely legal action.
+
+    Settings are the greedy hook's (see _greedy_actor_apply): indices into
+    SPAWN_FRAMES and _PARAMETER_SHARING, recurrent_actor for a recurrent network,
+    and messages_index into TARMAC_MESSAGES for TarMAC or -1 for every other
+    method. The step is the matching sampled step (_tarmac_step, _grouped_step,
+    _actor_step or _feedforward_step) with greedy=True, so keys are unused.
+    handed is the current-action oracle's optional rows, as there.
+    """
+    if messages_index >= 0:
+        return _tarmac_step(
+            variables,
+            memory,
+            inputs,
+            keys,
+            input_scale=input_scale,
+            spawn_frame_index=spawn_frame_index,
+            messages_index=messages_index,
+            handed=handed,
+            greedy=True,
+        )
+    if _PARAMETER_SHARING[parameter_sharing_index] != "all":
+        return _grouped_step(
+            variables,
+            memory,
+            inputs,
+            keys,
+            input_scale=input_scale,
+            spawn_frame_index=spawn_frame_index,
+            parameter_sharing_index=parameter_sharing_index,
+            recurrent_actor=recurrent_actor,
+            handed=handed,
+            greedy=True,
+        )
+    if recurrent_actor:
+        return _actor_step(
+            variables,
+            memory,
+            inputs,
+            keys,
+            input_scale=input_scale,
+            spawn_frame_index=spawn_frame_index,
+            handed=handed,
+            greedy=True,
+        )
+    return _feedforward_step(
+        variables,
+        inputs,
+        keys,
+        input_scale=input_scale,
+        spawn_frame_index=spawn_frame_index,
+        handed=handed,
+        greedy=True,
+    )
+
+
+@functools.lru_cache(maxsize=32)
+def _greedy_actor_apply(
+    scale: float, frame: str, sharing: str, recurrent: bool, messages: str | None
+) -> Callable[[Tree, Tree, SystemInput, Array], SystemOutput]:
+    """Cache a PPO hook that plays each actor's most likely legal action.
+
+    Parameters
+    ----------
+    scale : float
+        Already checked positive finite input scale.
+    frame : str
+        Already checked frame name, "world" or "left".
+    sharing : str
+        Already checked parameter sharing, "all", "class" or "none".
+    recurrent : bool
+        True for a recurrent actor (memory carried), False for a feedforward one.
+    messages : str or None
+        TarMAC's checked message choice, or None for every other method.
+
+    Returns
+    -------
+    Callable
+        An apply hook for current-schema actors that returns the joint argmax of
+        each actor's masked logits (greedy_actions) as native actions, with the
+        step's memory and PPO learning outputs. Its keyword defaults record every
+        setting, and its own name and code give it a registration ID distinct
+        from the sampled hooks', so greedy and sampled play never share one.
+
+    Notes
+    -----
+    Host-only construction; the hook captures no weights or live inputs, and
+    the action keys it receives are unused. Caching keeps one callable, and so
+    one compiled program, per setting.
+    """
+    frame_index = SPAWN_FRAMES.index(frame)
+    sharing_index = _PARAMETER_SHARING.index(sharing)
+    messages_index = -1 if messages is None else TARMAC_MESSAGES.index(messages)
+
+    def apply(
+        variables: Tree,
+        memory: Tree,
+        inputs: SystemInput,
+        keys: Array,
+        *,
+        input_scale: float = scale,
+        spawn_frame_index: int = frame_index,
+        parameter_sharing_index: int = sharing_index,
+        recurrent_actor: bool = recurrent,
+        messages_index: int = messages_index,
+    ) -> SystemOutput:
+        """Play the actor's most likely legal action with the recorded settings.
+
+        Inputs follow the sampled hook of the same method; M8 supplies the first
+        four arguments. Returns native actions, next memory (empty for a
+        feedforward actor) and world-frame learning outputs.
+        """
+        step = _greedy_step(
+            variables,
+            memory,
+            inputs,
+            keys,
+            input_scale=input_scale,
+            spawn_frame_index=spawn_frame_index,
+            parameter_sharing_index=parameter_sharing_index,
+            recurrent_actor=recurrent_actor,
+            messages_index=messages_index,
+        )
+        return SystemOutput(
+            decode_actions(step.indices),
+            step.memory,
+            learning_outputs=step.learning_outputs,
+        )
+
+    _declare_oracle_step(
+        apply,
+        functools.partial(
+            _greedy_step,
+            input_scale=scale,
+            spawn_frame_index=frame_index,
+            parameter_sharing_index=sharing_index,
+            recurrent_actor=recurrent,
+            messages_index=messages_index,
+        ),
+    )
+    return apply
+
+
 def make_ppo_system(
     actor_params: Tree,
     *,
@@ -3074,6 +3275,7 @@ def make_ppo_system(
     actor_input_schema: int = ACTOR_INPUT_SCHEMA_VERSION,
     parameter_sharing: str = "all",
     messages: str = "attention",
+    greedy: bool = False,
 ) -> System:
     """Wrap one PPO actor as the existing sampled-action M8 System.
 
@@ -3111,6 +3313,12 @@ default="mappo"
         (_schema_1_actor_apply or _schema_1_feedforward_actor_apply) once
         here, so the actor sees and acts exactly as before. The factory does
         not compare the weights' width with the schema.
+    greedy : bool, default=False
+        False samples each action, as in training. True plays each actor's most
+        likely legal action instead (the joint argmax of its masked logits) and
+        ignores the action keys; it uses its own cached hook
+        (_greedy_actor_apply), so its registration ID differs from the sampled
+        System's. Every method supports it; schema 1 does not.
 
     Returns
     -------
@@ -3124,7 +3332,8 @@ default="mappo"
     ValueError
         Method, scale, frame, actor_input_schema, sharing, messages or display
         name is invalid, or the settings do not suit the method
-        (``check_ppo_method_settings``; TarMAC also refuses schema 1).
+        (``check_ppo_method_settings``; TarMAC and greedy actors also refuse
+        schema 1).
 
     Notes
     -----
@@ -3138,6 +3347,27 @@ default="mappo"
     check_ppo_method_settings(
         method, PPOConfig(parameter_sharing=sharing, messages=messages)
     )
+    if greedy:
+        if _actor_input_schema(actor_input_schema) != ACTOR_INPUT_SCHEMA_VERSION:
+            raise ValueError("Greedy PPO actors use the current actor input schema")
+        recurrent = is_recurrent_method(method)
+        tarmac = method == "tarmac"
+        default = tarmac_name(messages) if tarmac else _METHODS[method][2]
+        return System(
+            default if name is None else name,
+            _declare_lane_independent(
+                _greedy_actor_apply(
+                    _input_scale(input_scale),
+                    _spawn_frame(spawn_frame),
+                    sharing,
+                    recurrent,
+                    messages if tarmac else None,
+                )
+            ),
+            variables=actor_params,
+            init=_initial_actor_memory if recurrent else None,
+            checkpoint=checkpoint,
+        )
     if method == "tarmac":
         if _actor_input_schema(actor_input_schema) != ACTOR_INPUT_SCHEMA_VERSION:
             raise ValueError("TarMAC actors use the current actor input schema")
@@ -4238,6 +4468,11 @@ default="mappo"
     config.input_scale scales the actor features and the physical critic view
     once, exactly as the networks would on their own.
 
+    With batch.learner_active, the actor's loss, entropy and advantage
+    standardization use the learner's active slots only. The critic's GAE,
+    value loss and value normalization use the same slots, or every active
+    slot when config.critic_use_uncontrolled is True.
+
     Compute GAE before shuffling. Recurrent updates keep whole game sequences
     and actor order. Feedforward updates shuffle time/game rows within each
     fixed group, retaining all five actors together. They require B divisible
@@ -4270,13 +4505,17 @@ default="mappo"
         for memory in (batch.actor_memory, batch.critic_memory)
     ):
         raise ValueError("Feedforward PPO batches require empty memory tuples")
-    batch = _owned_ppo_batch(batch)
+    batch = _owned_ppo_batch(
+        batch, critic_use_uncontrolled=config.critic_use_uncontrolled
+    )
     owned = (
         batch.active
         if batch.learner_active is None
         else batch.active & batch.learner_active
     )
-    samples = batch.valid[..., None] & owned
+    # The critic's slots: the learner's own, or every active teammate's.
+    scored = batch.active if config.critic_use_uncontrolled else owned
+    samples = batch.valid[..., None] & scored
     _check_value_norm(state.value_norm, config.value_normalization)
     if config.value_normalization:
         if batch.old_normalized_values is None:
@@ -4302,7 +4541,9 @@ default="mappo"
     if method == "happo":
         # HARL's per-agent mode (state_type "FP"): one mean and standard
         # deviation over every actor's eligible rows.
-        advantages = _standardized(advantages, samples & batch.alive, epsilon=1e-5)
+        advantages = _standardized(
+            advantages, batch.valid[..., None] & owned & batch.alive, epsilon=1e-5
+        )
     group_games = games // config.groups
     group_rows = group_games if recurrent else length * group_games
     minibatch_rows = group_rows // config.minibatches
@@ -4446,7 +4687,8 @@ default="mappo"
             starts,
             valid,
             valid & member & keep(pick(batch.alive)),
-            valid & member,
+            valid
+            & (keep(pick(batch.active)) if config.critic_use_uncontrolled else member),
             first(batch.actor_memory[selected]) if recurrent else (),
             first(batch.critic_memory[selected]) if recurrent else (),
             owners,

@@ -115,6 +115,9 @@ from marl_battlegrounds.training._checkpoint_metadata import (
 )
 from marl_battlegrounds.training._checkpoint_metadata import _SCHEMAS as _SCHEMAS
 from marl_battlegrounds.training._checkpoint_metadata import (
+    _actor_greedy as _actor_greedy,
+)
+from marl_battlegrounds.training._checkpoint_metadata import (
     _actor_input_scale as _actor_input_scale,
 )
 from marl_battlegrounds.training._checkpoint_metadata import (
@@ -205,6 +208,7 @@ from marl_battlegrounds.training._compilation import (
     continuation_compiler_change,
     execution_identity,
 )
+from marl_battlegrounds.training.config import saved_learner_slots
 
 if TYPE_CHECKING:
     from marl_battlegrounds.evaluation.policy_execution import System
@@ -923,7 +927,7 @@ def _collection_details(collection: TrainingCollection) -> dict[str, Any]:
     if collection.opponent_names:
         details["opponent_members"] = list(collection.opponent_records)
     if collection.learner_slots is not None:
-        details["learner_slots"] = list(collection.learner_slots)
+        details["learner_slots"] = saved_learner_slots(collection.learner_slots)
         details["partner_members"] = list(collection.partner_records)
     if collection.pinned_opponent is not None:
         details["pinned_opponent"] = collection.pinned_opponent
@@ -1997,8 +2001,9 @@ def export_system(
     task: TaskName = "tdm",
     messages: str = "attention",
     message_rounds: int = 1,
+    greedy: bool = False,
 ) -> Path:
-    """Publish a standalone immutable actor artifact (sampled PPO, greedy Q-values).
+    """Publish a standalone immutable actor (sampled or greedy PPO, greedy Q-values).
 
     Parameters
     ----------
@@ -2059,6 +2064,12 @@ def export_system(
         which the weights' layout must match. Only 2 writes a "message_rounds"
         key, so every earlier export keeps its description. Other methods
         accept only 1.
+    greedy : bool, default=False
+        PPO only (PPOConfig.greedy_eval). True writes a "greedy": true key, so
+        loading the export gives a System that plays each actor's most likely
+        legal action, and the choice is part of the inference identity. False
+        writes no key, so every sampled export keeps its description. QMIX and
+        PQN-VDN exports are always greedy and accept only False here.
 
     Returns
     -------
@@ -2071,7 +2082,8 @@ def export_system(
         PQN-VDN variables are not a PQNInferenceVariables record.
     ValueError
         Variables, scale, frame or provenance are invalid (for PQN-VDN this
-        includes a negative BatchNorm running variance), or the destination
+        includes a negative BatchNorm running variance), greedy is not a bool
+        or is True for a method other than PPO, or the destination
         conflicts. Weights shaped for historical actor input schema 1 (5,164
         features, saved before Red Zone) are refused with a message saying to
         keep the original artifact, which load_system reads directly.
@@ -2100,6 +2112,8 @@ def export_system(
         raise ValueError("Only TarMAC models have a messages choice")
     if tarmac_message_rounds(message_rounds) != 1 and method != "tarmac":
         raise ValueError("Only TarMAC models have message rounds")
+    if type(greedy) is not bool or (greedy and not is_ppo_method(method)):
+        raise ValueError("greedy must be a bool, and True only for PPO methods")
     if method == "tarmac" and _tarmac_rounds(actor_variables) != message_rounds:
         raise ValueError(
             f"The weights have {_tarmac_rounds(actor_variables)} message rounds; "
@@ -2153,6 +2167,7 @@ def export_system(
             and _actor_normalization(saved) == normalization
             and _actor_messages(saved) == messages
             and _actor_message_rounds(saved) == message_rounds
+            and _actor_greedy(saved) == greedy
             and saved["metadata"] == context
         ):
             return target
@@ -2179,6 +2194,8 @@ def export_system(
             details["messages"] = messages
         if message_rounds != 1:
             details["message_rounds"] = message_rounds
+        if greedy:
+            details["greedy"] = True
         if method in ("qmix", "pqn_vdn"):
             details["epsilon"] = 0.0
             details["tie_rule"] = QMIX_TIE_RULE
@@ -2239,8 +2256,8 @@ def export_actor(
     No arrays, optimizer, replay buffer or learner are restored. Full learner
     verification still reads its payload from disk. Only actor bytes are copied,
     including PQN running statistics. Q exports play greedily. Schema, sharing,
-    scale, frame, TarMAC's messages and known exposure provenance remain
-    unchanged. Published
+    scale, frame, TarMAC's messages, PPO's greedy choice and known exposure
+    provenance remain unchanged. Published
     artifacts survive later sync failures; unpublished writes clean themselves.
     The caller must serialize writers to the same destination.
     """
@@ -2306,6 +2323,8 @@ def export_actor(
             actor["messages"] = _actor_messages(details)
         if _actor_message_rounds(details) != 1:
             actor["message_rounds"] = _actor_message_rounds(details)
+        if _actor_greedy(details):
+            actor["greedy"] = True
         if method in ("qmix", "pqn_vdn"):
             actor.update(epsilon=0.0, tie_rule=QMIX_TIE_RULE)
         if frame != "world" or method == "pqn_vdn":
@@ -2417,7 +2436,8 @@ def load_system(checkpoint: str | Path) -> System:
         inference digest as the checkpoint label. The validated model schema
         chooses the actor architecture. Each evaluator creates fresh recurrent
         memory or empty feedforward memory. A PPO
-        actor samples legal masked actions; a QMIX or PQN-VDN actor plays
+        actor samples legal masked actions (or, saved greedy, plays its most
+        likely legal action); a QMIX or PQN-VDN actor plays
         greedily (epsilon 0, first legal maximum), PQN-VDN with its saved
         BatchNorm statistics. No critic, mixer, target, replay, optimizer,
         kept row or training-only input array is restored. Integrity checks still
@@ -2447,7 +2467,10 @@ def load_system(checkpoint: str | Path) -> System:
     config's ``pqn.normalization``); a missing value means "batch_norm". A
     TarMAC model is rebuilt with its saved message choice (an export's
     "messages" key or its learner config's ``ppo.messages``); a missing value
-    means "attention". Neither route rewrites weights. The saved actor input
+    means "attention". A PPO model plays its most likely legal action when it
+    was saved greedy (an export's "greedy" key or its learner config's
+    ``ppo.greedy_eval``); a missing value means it samples. Neither route
+    rewrites weights. The saved actor input
     schema picks the
     template and the System route: an artifact
     saved before Red Zone (schema 1, 5,164 features) is restored with the
@@ -2497,8 +2520,9 @@ def _actor_system(details: dict[str, Any], actor: Tree) -> System:
     -------
     System
         The same System load_system builds for that description: PPO samples
-        legal actions, QMIX and PQN-VDN play greedily, labelled with the
-        inference digest.
+        legal actions (or plays its most likely legal action when the saved
+        greedy choice is set), QMIX and PQN-VDN play greedily, labeled with
+        the inference digest.
 
     Raises
     ------
@@ -2556,6 +2580,7 @@ def _actor_system(details: dict[str, Any], actor: Tree) -> System:
         actor_input_schema=schema,
         parameter_sharing=sharing,
         messages=_actor_messages(details),
+        greedy=_actor_greedy(details),
     )
 
 

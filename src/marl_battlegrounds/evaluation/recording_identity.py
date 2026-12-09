@@ -438,7 +438,8 @@ def team_controller_names(
         ``team(...)`` System names each slot with the member that owns it,
         looking inside nested teams; class selectors (``slots=["Mage"]``) use
         ``class_ids``. A ``pool(...)`` System picks its member anew for each
-        game, so every slot gets the pool's own name.
+        game, so every slot gets the pool's own name; so does a slot whose
+        owner changes between the layouts of a team that draws one per game.
     class_ids : sequence of int
         The team's five class IDs in team-local slot order (slot 0 first):
         1 Mage, 2 Warrior, 3 Hunter, 4 Rogue, 5 Priest, and 0 for an unused
@@ -565,10 +566,14 @@ def _slot_names(
     table = np.asarray(jax.device_get(values.slots), dtype=np.bool_)
     names: list[str] = []
     for slot, class_id in enumerate(classes):
-        owners = [
-            index
-            for index in range(len(members))
-            if table[index, slot] or (1 <= class_id <= 5 and table[index, 4 + class_id])
-        ]
-        names.append(members[owners[0]][1][slot] if owners else name)
+        choices: set[str] = set()
+        for layout in table if table.ndim == 3 else table[None]:
+            owners = [
+                index
+                for index in range(len(members))
+                if layout[index, slot]
+                or (1 <= class_id <= 5 and layout[index, 4 + class_id])
+            ]
+            choices.add(members[owners[0]][1][slot] if owners else name)
+        names.append(choices.pop() if len(choices) == 1 else name)
     return name, tuple(names)

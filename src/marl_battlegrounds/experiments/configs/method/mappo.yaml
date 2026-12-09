@@ -20,3 +20,5 @@ ppo:
   value_normalization: true
   parameter_sharing: all
   agent_specific_state: false
+  critic_use_uncontrolled: false
+  greedy_eval: false

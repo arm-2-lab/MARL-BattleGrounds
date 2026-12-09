@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -59,6 +60,10 @@ from marl_battlegrounds.training.config import (
 )
 from marl_battlegrounds.training.config import (
     _collection_boundary as _collection_boundary,  # pyright: ignore[reportPrivateUsage]
+)
+from marl_battlegrounds.training.config import (
+    learner_slot_value,
+    saved_learner_slots,
 )
 
 if TYPE_CHECKING:
@@ -1011,13 +1016,12 @@ def _checked_deployment(value: Mapping[str, Any]) -> Record:
     if not isinstance(result["learner_slots"], list):
         raise ValueError("Validation learner_slots must be a list")
     slots = cast(list[Any], result["learner_slots"])
-    if (
-        not slots
-        or len(slots) > 4
-        or any(type(slot) is not int or not 0 <= slot < 5 for slot in slots)
-        or len(set(slots)) != len(slots)
-    ):
-        raise ValueError("Validation learner_slots needs one to four distinct slots")
+    rows = bool(slots) and isinstance(slots[0], dict)
+    if not slots or (not rows and len(slots) > 4) or slots != _validation_slots(slots):
+        raise ValueError(
+            "Validation learner_slots needs one to four distinct slots or "
+            "equal-share subset rows"
+        )
     if not isinstance(result["partners"], list) or not result["partners"]:
         raise ValueError("Validation deployment needs at least one partner")
     entries = cast(list[Any], result["partners"])
@@ -1047,10 +1051,25 @@ def _checked_deployment(value: Mapping[str, Any]) -> Record:
     return result
 
 
+def _validation_slots(value: object) -> list[Any]:
+    """Return validation's slots: fixed slots, or each subset at an equal share.
+
+    Accepts every config.learner_slot_value form. Validation weighs every
+    training subset alike, whatever its training share, so selection does too.
+    """
+    slots = learner_slot_value(value)
+    return cast(
+        list[Any],
+        saved_learner_slots(
+            slots if isinstance(slots, tuple) else dict.fromkeys(slots, 1.0)
+        ),
+    )
+
+
 def freeze_validation_partners(
     partners: Mapping[str, System | Policy | str],
     *,
-    learner_slots: Sequence[int],
+    learner_slots: Sequence[int] | Mapping[tuple[int, ...], float],
     partner_labels: Mapping[str, str] | None = None,
     expected: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], Record]:
@@ -1058,6 +1077,8 @@ def freeze_validation_partners(
 
     Names identify distinct ordered panel entries. learner_slots are physical
     Team A slots; each partner fills their complement through ordinary team().
+    A mapping from slot subsets to shares is declared as equal-share
+    {"slots", "weight"} rows, one per subset, which each game draws from.
     Labels are declared familiarity, not inferred training exposure. Missing
     labels mean unknown. Factories resolve once and opaque methods stay in this
     process. expected optionally names saved ordered partner registrations.
@@ -1107,7 +1128,7 @@ def freeze_validation_partners(
             }
         )
     declaration = _checked_deployment(
-        {"learner_slots": list(learner_slots), "partners": rows}
+        {"learner_slots": _validation_slots(learner_slots), "partners": rows}
     )
     return bindings, declaration
 
@@ -2074,6 +2095,8 @@ def _summarize_panel_rows(
     Partner tasks keep every matched map/seed and both spawn ends in the same
     uncertainty block. Separate per-partner summaries retain the panel's usual
     independent opponent roots. These intervals concern fixed Systems only.
+    When rows carry learner_subset (each game draws its subset), each partner
+    summary adds learner_subset_games: games per drawn subset, keyed "0,3".
     """
     paired = "partners" in task
     names = [member["name"] for member in task["members"]]
@@ -2119,6 +2142,10 @@ def _summarize_panel_rows(
             bootstrap_seed=bootstrap_seed,
             sampling_evidence=evidence,
         )
+        if selected and "learner_subset" in selected[0]:
+            summary["learner_subset_games"] = dict(
+                sorted(Counter(row["learner_subset"] for row in selected).items())
+            )
         partners.append({"name": partner["name"], "label": partner["label"], **summary})
     result["partner_results"] = partners
     result["mean_kill_difference"] = sum(
@@ -2136,7 +2163,10 @@ def prepare_validation_teams(
     opponents: Sequence[System | Policy | str],
     *,
     partners: Mapping[str, System | Policy] | None = None,
-    learner_slots: Sequence[int] | None = None,
+    learner_slots: Sequence[int]
+    | Mapping[tuple[int, ...], float]
+    | None
+    | Sequence[Mapping[str, Any]] = None,
     maps: Sequence[int] | None = None,
     system_roster: Sequence[AgentClassName] | None = None,
     opponent_roster: Sequence[AgentClassName] | None = None,
@@ -2147,7 +2177,8 @@ def prepare_validation_teams(
 
     actor is the frozen learner. opponents are live methods or load references.
     partners contains bindings from freeze_validation_partners; learner_slots
-    must be the slots that helper checked. Each partner fills their complement.
+    must be the slots that helper checked. Each partner fills their complement;
+    with subset rows or a mapping, each game draws one subset at an equal share.
     None keeps the bare actor. Return teams in partner order, or just the actor.
     Maps default to 42 through 46 and rosters to canonical 5v5. task ("tdm" or
     "ctf") is the mode the games play, with its own winning score, and
@@ -2184,12 +2215,22 @@ def prepare_validation_teams(
     if partners is not None:
         if learner_slots is None or not partners:
             raise ValueError("Partner validation needs learner_slots and partners")
-        if not any(slot < len(roster_a) for slot in learner_slots):
+        value = learner_slot_value(_validation_slots(learner_slots))
+        subsets = (value,) if isinstance(value, tuple) else tuple(value)
+        if not all(any(slot < len(roster_a) for slot in subset) for subset in subsets):
             raise ValueError("Validation roster has no active learner slot")
-        remaining = [slot for slot in range(5) if slot not in learner_slots]
+
+        def split(subset: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+            """Pair learner slots with the partner slots they leave."""
+            return subset, tuple(slot for slot in range(5) if slot not in subset)
+
+        layouts = (
+            split(value)
+            if isinstance(value, tuple)
+            else {split(subset): share for subset, share in value.items()}
+        )
         actors = tuple(
-            team(actor, partner, slots=[learner_slots, remaining])
-            for partner in partners.values()
+            team(actor, partner, slots=layouts) for partner in partners.values()
         )
     elif learner_slots is not None:
         raise ValueError("learner_slots needs partners")
@@ -2226,7 +2267,7 @@ def _validate_system_panel(
     system_roster: Sequence[AgentClassName] | None = None,
     opponent_roster: Sequence[AgentClassName] | None = None,
     partners: Mapping[str, System | Policy | str] | None = None,
-    learner_slots: Sequence[int] | None = None,
+    learner_slots: Sequence[int] | Mapping[tuple[int, ...], float] | None = None,
     partner_labels: Mapping[str, str] | None = None,
     expected_task: Mapping[str, Any] | None = None,
     task: TaskName = "tdm",
@@ -2307,7 +2348,7 @@ def _validate_system_panel(
         actor,
         panel.methods,
         partners=bindings,
-        learner_slots=learner_slots,
+        learner_slots=None if deployment is None else deployment["learner_slots"],
         maps=description["maps"],
         system_roster=description.get("system_roster"),
         opponent_roster=description.get("opponent_roster"),
@@ -2316,6 +2357,7 @@ def _validate_system_panel(
     )
     description = _task(directory, description, event_callback)
     map_ids = description["maps"]
+    drawn = deployment is not None and isinstance(deployment["learner_slots"][0], dict)
     rows: list[Record] = []
     paths: list[str] = []
     sampling_facts: dict[str, Record] = {}
@@ -2401,7 +2443,13 @@ def _validate_system_panel(
             pass_id=pass_id,
         )
         rows.extend(
-            _rows(run_dir, pass_id=pass_id, opponent=member["name"], kills=True)
+            _rows(
+                run_dir,
+                pass_id=pass_id,
+                opponent=member["name"],
+                kills=True,
+                learner_ids=_learner_ids(cast("System", actor)) if drawn else None,
+            )
         )
     result = {
         **description,
@@ -3070,6 +3118,7 @@ def _rows(
     opponent: str,
     focal_team: int | None = None,
     kills: bool = False,
+    learner_ids: frozenset[int] | None = None,
 ) -> list[Record]:
     """Join evaluation's complete saved rows to exact schedule conditions after resume.
 
@@ -3087,6 +3136,11 @@ def _rows(
         True also joins each game's recorded team_a_kills and team_b_kills
         from the pass's priority metrics (a missing value becomes None). Use
         it for tasks with a Red Zone depth, where points and kills differ.
+    learner_ids : frozenset of int or None, default=None
+        The learner's policy IDs in Team A's team() System (_learner_ids).
+        Given, each row gains learner_subset, the Team A slots the learner
+        played in that game as text such as "0,3", read from the pass's saved
+        policy_assignments table. None reads nothing more.
 
     Returns
     -------
@@ -3097,8 +3151,8 @@ def _rows(
     Raises
     ------
     ValueError
-        The pass is incomplete, or kills=True and a game has no priority
-        metrics row.
+        The pass is incomplete, kills=True and a game has no priority metrics
+        row, or learner_ids is given and a game has no recorded learner slot.
 
     Notes
     -----
@@ -3120,6 +3174,18 @@ def _rows(
                 recorded[int(batch["episode_id"][index])] = tuple(
                     value if math.isfinite(value) else None for value in values
                 )
+    subsets: dict[int, list[str]] = {}
+    if learner_ids is not None:
+        for batch in result.iter_table("policy_assignments"):
+            for index in range(len(batch["episode_id"])):
+                if (
+                    batch["team"][index] == "team_a"
+                    and int(batch["decision_start"][index]) == 0
+                    and int(batch["policy_id"][index]) in learner_ids
+                ):
+                    subsets.setdefault(int(batch["episode_id"][index]), []).append(
+                        str(int(batch["global_slot"][index]))
+                    )
     rows: list[Record] = []
     for batch in result.iter_table("episodes"):
         for index in range(len(batch["episode_id"])):
@@ -3137,8 +3203,33 @@ def _rows(
                 if row["episode_id"] not in recorded:
                     raise ValueError("Validation game has no recorded kills")
                 row.update(zip(_KILL_COLUMNS, recorded[row["episode_id"]], strict=True))
+            if learner_ids is not None:
+                if row["episode_id"] not in subsets:
+                    raise ValueError("Validation game has no recorded learner slot")
+                row["learner_subset"] = ",".join(sorted(subsets[row["episode_id"]]))
             rows.append(row)
     return rows
+
+
+def _learner_ids(system: System) -> frozenset[int]:
+    """Return the policy IDs evaluation records for team()'s first member.
+
+    system is a validation team from prepare_validation_teams, whose first
+    member is the learner: its fallback ID, if any, and its own components.
+    """
+    from marl_battlegrounds.evaluation.policy_execution import (
+        _composition,  # pyright: ignore[reportPrivateUsage]
+        _execution,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    owner = _composition(_execution(system))
+    assert owner is not None and not owner.pooled
+    start = owner.offsets[0]
+    ids = {
+        owner.fallback_ids[0],
+        *range(start, start + owner.members[0].component_count),
+    }
+    return frozenset(ids - {-1})
 
 
 def _validate(
@@ -3271,7 +3362,7 @@ def validate_checkpoint(
     system_roster: Sequence[AgentClassName] | None = None,
     opponent_roster: Sequence[AgentClassName] | None = None,
     partners: Mapping[str, System | Policy | str] | None = None,
-    learner_slots: Sequence[int] | None = None,
+    learner_slots: Sequence[int] | Mapping[tuple[int, ...], float] | None = None,
     partner_labels: Mapping[str, str] | None = None,
     expected_task: Mapping[str, Any] | None = None,
     task: TaskName = "tdm",
@@ -3298,9 +3389,12 @@ def validate_checkpoint(
         complement of learner_slots in a separate ordinary team() deployment.
         Every team faces the same panel, maps and seed pairs. Saved candidates
         retain their own checkpoint identity for selection.
-    learner_slots : sequence of int or None, default=None
+    learner_slots : sequence of int, mapping or None, default=None
         One to four distinct Team A slots in 0 through 4, required with partners.
-        At least one must be active in system_roster. Every decision keeps its
+        At least one must be active in system_roster. Or a mapping from slot
+        subsets to shares (TrainConfig.learner_slots' forms): each game then
+        draws one subset, every subset at an equal share whatever its given
+        share, and each must have an active slot. Every decision keeps its
         original input and opaque memory boundaries through team().
     partner_labels : mapping or None, default=None
         Optional name-to-label values: familiar, held_out or unknown. Missing
@@ -3493,7 +3587,7 @@ def validate_random(
     event_callback: EventCallback | None = None,
     red_zone_depth: float = DEFAULT_TDM_RED_ZONE_DEPTH,
     partners: Mapping[str, System | Policy | str] | None = None,
-    learner_slots: Sequence[int] | None = None,
+    learner_slots: Sequence[int] | Mapping[tuple[int, ...], float] | None = None,
     partner_labels: Mapping[str, str] | None = None,
     maps: Sequence[int] | None = None,
     system_roster: Sequence[AgentClassName] | None = None,

@@ -270,7 +270,8 @@ def method_sampling_fact(method: object) -> Record:
     for the games. Exact built-in callable objects and known actor factory hooks
     establish behavior; display names and checkpoint labels never do. Greedy
     Q-value hooks also require their factory's initializer, no custom reset hook,
-    and scalar epsilon zero. Positive epsilon and PPO hooks use actor keys. A
+    and scalar epsilon zero. Positive epsilon and PPO hooks use actor keys; the
+    greedy PPO hook (``make_ppo_system(greedy=True)``) is deterministic. A
     System that ``portable_models.load_portable_model`` built from a file of a
     built-in family gets that family's answer from ``portable_models`` (PPO
     families sample; QMIX and PQN-VDN files are greedy); a file made from a
@@ -371,6 +372,29 @@ def method_sampling_fact(method: object) -> Record:
             return {
                 "determinism": "stochastic",
                 "basis": "Exact installed sampled PPO actor hooks",
+            }
+        sharing = defaults.get("parameter_sharing_index")
+        memory = defaults.get("recurrent_actor")
+        messages = defaults.get("messages_index")
+        if (
+            type(sharing) is int
+            and 0 <= sharing < len(module._PARAMETER_SHARING)
+            and type(memory) is bool
+            and type(messages) is int
+            and -1 <= messages < len(module.TARMAC_MESSAGES)
+            and method.init is (module._initial_actor_memory if memory else None)
+            and method.apply
+            is module._greedy_actor_apply(
+                scale,
+                frame_name,
+                module._PARAMETER_SHARING[sharing],
+                memory,
+                None if messages < 0 else module.TARMAC_MESSAGES[messages],
+            )
+        ):
+            return {
+                "determinism": "deterministic",
+                "basis": "Exact installed greedy PPO actor hook",
             }
         return unknown
     initializer = "_initial_q_memory" if family == "qmix" else "_initial_pqn_memory"

@@ -15,7 +15,10 @@ with nothing handed, every step gives exactly its hook's actions, next memory an
 learning outputs, for both teams. Every System the PPO, QMIX and PQN-VDN
 factories build carries its own step through the oracle marker (the
 historical schema-1 and grouped PQN-VDN hooks carry none, so the oracle refuses
-them), and the marked step reproduces the System's own call.
+them), and the marked step reproduces the System's own call. A greedy PPO System
+(recurrent, per-class, TarMAC and feedforward) hands exactly its sampled twin's
+distribution, plays that distribution's most likely legal action whatever its
+keys, and has its own registration ID; schema 1 refuses greedy play.
 """
 
 import functools
@@ -54,6 +57,9 @@ from marl_battlegrounds.evaluation.policy_execution import (
     SystemInput,
     SystemOutput,
     system_inputs,
+)
+from marl_battlegrounds.evaluation.recording_identity import (
+    normalize_system_registration,
 )
 
 type Tree = Any
@@ -211,7 +217,7 @@ def test_value_methods_hand_their_epsilon_greedy_distribution(
 def _hook_pairs(
     inputs: SystemInput,
 ) -> dict[str, tuple[_ActorStep, SystemOutput]]:
-    """Run each step and its frozen hook on the same arguments."""
+    # Run each step and its frozen hook on the same arguments.
     recurrent = _ppo_params("mappo")
     feedforward = _ppo_params("ff_ippo")
     grouped = _ppo_params("happo", parameter_sharing="class")
@@ -338,6 +344,29 @@ def _marked_systems() -> dict[str, tuple[System, Tree]]:
             recurrent,
         ),
         "ff_ippo": (make_ppo_system(_ppo_params("ff_ippo"), method="ff_ippo"), ()),
+        "mappo_greedy": (
+            make_ppo_system(_ppo_params("mappo"), greedy=True),
+            recurrent,
+        ),
+        "happo_class_greedy": (
+            make_ppo_system(
+                _ppo_params("happo", parameter_sharing="class"),
+                method="happo",
+                parameter_sharing="class",
+                greedy=True,
+            ),
+            recurrent,
+        ),
+        "tarmac_greedy": (
+            make_ppo_system(
+                _ppo_params("tarmac", message_rounds=2), method="tarmac", greedy=True
+            ),
+            recurrent,
+        ),
+        "ff_ippo_greedy": (
+            make_ppo_system(_ppo_params("ff_ippo"), method="ff_ippo", greedy=True),
+            (),
+        ),
         "qmix": (
             qmix.make_qmix_system(q_state.online_q, epsilon=0.3),
             jnp.zeros((GAMES, 5, 256), jnp.float32),
@@ -387,6 +416,48 @@ def test_every_marked_system_reaches_its_own_step(
             strict=True,
         ):
             np.testing.assert_array_equal(left, right, err_msg=name)
+
+
+GREEDY_TWINS = {
+    "mappo_greedy": "mappo_left",
+    "happo_class_greedy": "happo_class",
+    "tarmac_greedy": "tarmac",
+    "ff_ippo_greedy": "ff_ippo",
+}
+
+
+@pytest.mark.parametrize("team", [0, 1])
+def test_a_greedy_system_plays_its_twins_most_likely_legal_action(
+    teams: tuple[SystemInput, SystemInput], team: int
+) -> None:
+    inputs = teams[team]
+    legal = np.asarray(categorical_action_mask(inputs.action_mask))
+    systems = _marked_systems()
+    for name, twin_name in GREEDY_TWINS.items():
+        system, memory = systems[name]
+        twin = systems[twin_name][0]
+        step = cast(Callable[..., _ActorStep], oracle_step(system.apply))
+        twin_step = cast(Callable[..., _ActorStep], oracle_step(twin.apply))
+        greedy = step(system.variables, memory, inputs, _keys(9))
+        sampled = twin_step(twin.variables, memory, inputs, _keys(9))
+        np.testing.assert_array_equal(
+            greedy.probabilities, sampled.probabilities, err_msg=name
+        )
+        indices = np.asarray(greedy.indices)[..., None]
+        probabilities = np.asarray(greedy.probabilities)
+        chosen = np.take_along_axis(probabilities, indices, -1)[..., 0]
+        np.testing.assert_array_equal(chosen, probabilities.max(-1), err_msg=name)
+        assert np.take_along_axis(legal, indices, -1).all(), name
+        first, second = (
+            cast(SystemOutput, system.apply(system.variables, memory, inputs, keys))
+            for keys in (_keys(9), _keys(10))
+        )
+        for left, right in zip(first.actions, second.actions, strict=True):
+            np.testing.assert_array_equal(left, right, err_msg=name)
+        registered = normalize_system_registration(system, phase="evaluation")[0]
+        assert registered != normalize_system_registration(twin, phase="evaluation")[0]
+    with pytest.raises(ValueError, match="Greedy PPO actors use the current actor"):
+        make_ppo_system(_ppo_params("mappo"), actor_input_schema=1, greedy=True)
 
 
 def test_historical_and_unbuilt_hooks_carry_no_step() -> None:

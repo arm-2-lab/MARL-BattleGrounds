@@ -119,6 +119,7 @@ from marl_battlegrounds.training._oracle import (
     oracle_member,
     oracle_ranks,
 )
+from marl_battlegrounds.training.config import learner_slot_value
 from marl_battlegrounds.training.curriculum import (
     ScheduleArrays,
     TrainingProgress,
@@ -390,7 +391,9 @@ class TrainingCollection:
     reward_component_keys names its fixed optional parts in sorted order.
     Empty keys disable component storage and reduction.
     learner_slots is None for the unchanged full-learner path, otherwise fixed
-    physical slots 0..4. learner_actor retains the native learner callbacks;
+    physical slots 0..4 or a dict from sorted slot subsets to shares, from
+    which each team draws one subset per game (its team layout choice).
+    learner_actor retains the native learner callbacks;
     actor is the deployed team. partner records and Systems follow the opponent
     binding contract. host_partners holds separate full-batch A/B memories.
     Named opponents control their whole team; only native self/past/permanent
@@ -433,7 +436,7 @@ class TrainingCollection:
     reward_identity: dict[str, object] | None = None
     vectorize_opponent_lanes: bool = True
     opponent_trace_rows: tuple[int, ...] = ()
-    learner_slots: tuple[int, ...] | None = None
+    learner_slots: tuple[int, ...] | dict[tuple[int, ...], float] | None = None
     learner_actor: System | None = None
     partner_names: tuple[str, ...] = ()
     partner_records: tuple[dict[str, Any], ...] = ()
@@ -464,28 +467,64 @@ def _frozen_host_values(
 
 
 def _check_learner_slots(
-    slots: tuple[int, ...] | None, schedule: TrainingSchedule
-) -> tuple[int, ...] | None:
-    """Check fixed physical learner slots and at least one learner in every stage."""
+    slots: tuple[int, ...] | Mapping[tuple[int, ...], float] | None,
+    schedule: TrainingSchedule,
+) -> tuple[int, ...] | dict[tuple[int, ...], float] | None:
+    """Check learner slots or subset shares and a learner in every stage.
+
+    Returns None for no slots or the full team, else config.learner_slot_value's
+    fixed slots or subset shares. Every subset needs an active slot on both
+    mirrored teams in every stage.
+    """
     if slots is None:
         return None
-    if (
-        not isinstance(cast(object, slots), (tuple, list))
-        or not slots
-        or any(type(slot) is not int or not 0 <= slot < 5 for slot in slots)
-        or len(set(slots)) != len(slots)
-    ):
-        raise ValueError(
-            "learner_slots must contain distinct physical slots 0 through 4"
-        )
-    if len(slots) == 5:
+    value = learner_slot_value(slots)
+    if isinstance(value, tuple) and len(value) == 5:
         return None
-    for stage, teams in enumerate(_stage_active_masks(schedule)):
-        if not np.all(np.any(teams[:, list(slots)], axis=-1)):
-            raise ValueError(
-                f"Training stage {stage} has no active learner slot on a mirrored team"
-            )
-    return tuple(slots)
+    for learners in _learner_table(value):
+        for stage, teams in enumerate(_stage_active_masks(schedule)):
+            if not np.all(np.any(teams[:, learners], axis=-1)):
+                raise ValueError(
+                    f"Training stage {stage} has no active learner slot on a "
+                    f"mirrored team for learner slots {tuple(np.flatnonzero(learners))}"
+                )
+    return value
+
+
+def _learner_table(
+    slots: tuple[int, ...] | Mapping[tuple[int, ...], float],
+) -> np.ndarray:
+    """Mark each layout's learner slots: one (5,) row per subset, in team order."""
+    subsets = tuple(slots) if isinstance(slots, Mapping) else (slots,)
+    return np.asarray(
+        [[slot in subset for slot in range(5)] for subset in subsets], np.bool_
+    )
+
+
+def _slot_rows(
+    slots: tuple[int, ...] | Mapping[tuple[int, ...], float],
+    layout: Array,
+    *,
+    partners: bool = False,
+) -> Array:
+    """Return the learner's slots, or with partners=True their complement.
+
+    Fixed slots give one static (5,) row. A subset mapping gives (B, 5) rows,
+    read with layout, the int32 (B,) layout each game drew.
+    """
+    table = _learner_table(slots) != partners
+    return jnp.asarray(table[0]) if len(table) == 1 else jnp.asarray(table)[layout]
+
+
+def _team_layouts(memory: Tree, pinned: bool) -> tuple[Array, Array]:
+    """Read each team's drawn layout, int32 (B,), from its native team memory.
+
+    pinned is True when the run pins a named opponent System: Team B is then a
+    pool of its native team and that System, so its native team's memory is
+    pool member 0 (_training_teams builds that pool).
+    """
+    native = memory.team_b.members[0] if pinned else memory.team_b
+    return memory.team_a.choice, native.choice
 
 
 def _stage_active_masks(schedule: TrainingSchedule) -> np.ndarray:
@@ -507,18 +546,20 @@ def _stage_active_masks(schedule: TrainingSchedule) -> np.ndarray:
 
 
 def _check_partner_rosters(
-    system: System, schedule: TrainingSchedule, slots: tuple[int, ...]
+    system: System,
+    schedule: TrainingSchedule,
+    slots: tuple[int, ...] | Mapping[tuple[int, ...], float],
 ) -> None:
-    """Use the shared adapter check on every controlled future-stage slot."""
-    active = jnp.asarray(_stage_active_masks(schedule).reshape(-1, 5))
-    controlled = active & jnp.asarray(
-        [slot not in slots for slot in range(5)], jnp.bool_
-    )
+    """Run the shared adapter check on controlled slots of every stage and subset."""
+    learners = _learner_table(slots)
+    stages = _stage_active_masks(schedule).reshape(-1, 5)
+    active = np.tile(stages, (len(learners), 1))
+    controlled = active & ~np.repeat(learners, len(stages), axis=0)
     _validate_adapter_roster(
         _execution(system),
-        active,
-        controlled=controlled,
-        valid=jnp.any(controlled, axis=1),
+        jnp.asarray(active),
+        controlled=jnp.asarray(controlled),
+        valid=jnp.asarray(np.any(controlled, axis=1)),
     )
 
 
@@ -573,18 +614,31 @@ def _select_partners(
 def _training_teams(
     learner: System,
     partners: System,
-    slots: tuple[int, ...],
+    slots: tuple[int, ...] | Mapping[tuple[int, ...], float],
     pinned: System | None,
     *,
     vectorize_lanes: bool,
 ) -> tuple[System, System]:
-    """Compose native learner slots, retaining whole-team external opponents."""
-    complement = tuple(slot for slot in range(5) if slot not in slots)
-    actor = team(learner, partners, slots=(slots, complement))
+    """Compose native learner slots, retaining whole-team external opponents.
+
+    Fixed slots give one layout, (slots, complement). Subset shares give one
+    weighted layout per subset, which each team's team() draws per game.
+    """
+
+    def split(subset: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        """Pair learner slots with the partner slots they leave."""
+        return subset, tuple(slot for slot in range(5) if slot not in subset)
+
+    layouts = (
+        {split(subset): share for subset, share in slots.items()}
+        if isinstance(slots, Mapping)
+        else split(slots)
+    )
+    actor = team(learner, partners, slots=layouts)
     native = team(
         make_opponent_system(learner, vectorize_lanes=vectorize_lanes),
         partners,
-        slots=(slots, complement),
+        slots=layouts,
     )
 
     # Templates keep selectors, not frozen weights. Carry owns the values once.
@@ -658,13 +712,17 @@ def _team_variables(
 
 
 def _learner_active(
-    collection: TrainingCollection, state: EnvironmentState
+    collection: TrainingCollection, state: EnvironmentState, memory: Tree
 ) -> Array | None:
-    """Keep physical activity separate from slots whose decisions train."""
+    """Keep physical activity separate from slots whose decisions train.
+
+    memory is the systems memory the decision used; under subset shares, Team
+    A's composition memory holds each game's drawn layout.
+    """
     if collection.learner_slots is None:
         return None
-    return state.config.agent_profile.active_mask[:, :5] & jnp.asarray(
-        [slot in collection.learner_slots for slot in range(5)], jnp.bool_
+    return state.config.agent_profile.active_mask[:, :5] & _slot_rows(
+        collection.learner_slots, memory.team_a.choice
     )
 
 
@@ -685,11 +743,14 @@ def learner_memory(carry: TrainingCarry) -> Tree:
 def _partner_inputs(
     observations: Observations,
     state: EnvironmentState,
-    slots: tuple[int, ...] | None,
+    slots: tuple[int, ...] | Mapping[tuple[int, ...], float] | None,
     side: int,
 ) -> Tree:
-    """Give a fixed partner full permitted inputs and only its complement slots."""
-    assert slots is not None
+    """Give a fixed partner full permitted inputs and only its complement slots.
+
+    Host partners only, which require fixed slots.
+    """
+    assert isinstance(slots, tuple)
     inputs = system_inputs(observations, state, team=side)
     owned = inputs.active_mask & jnp.asarray(
         [slot not in slots for slot in range(5)], jnp.bool_
@@ -1909,7 +1970,7 @@ def init_training_collection(
     vectorize_opponent_lanes: bool = True,
     reward: RewardFunction | None = None,
     reward_identity: dict[str, object] | None = None,
-    learner_slots: tuple[int, ...] | None = None,
+    learner_slots: tuple[int, ...] | Mapping[tuple[int, ...], float] | None = None,
     partner_population: Mapping[str, System | Policy | str] | None = None,
     partner_selection: Mapping[str, float] | Sequence[str] | None = None,
     task: TaskName = "tdm",
@@ -2029,9 +2090,12 @@ def init_training_collection(
         choice; unfinished games keep their chosen member. Game starts obey the
         environment's existing int32 allocation limit.
 
-    learner_slots : tuple[int, ...] or None, default=None
+    learner_slots : tuple[int, ...] or mapping or None, default=None
         Physical Team A slots whose decisions train. None or all five slots
-        keeps the full-learner route. Every stage needs an active learner slot.
+        keeps the full-learner route. A mapping from slot subsets to shares
+        (config.learner_slot_value's forms) makes each team draw one subset per
+        game; host partners need fixed slots. Every stage needs an active
+        learner slot under every subset.
         All other active slots use fixed partners; physical roster masks stay
         unchanged. Self/past/native pin opponents mirror this slot split.
     partner_population, partner_selection : mapping or sequence or None
@@ -2383,6 +2447,8 @@ def init_training_collection(
         partner_settings = (initial_selection, initial_selection)
         partner_settings = _select_partners(history, partner_settings, root, state)
         if partner_pool.execution == "host":
+            if isinstance(slots, Mapping):
+                raise ValueError("Host partners need fixed learner_slots")
             host_partners = (
                 HostOpponent(partner_pool, schedule.num_envs, external_selection=True),
                 HostOpponent(partner_pool, schedule.num_envs, external_selection=True),
@@ -2900,15 +2966,16 @@ def _real_step(
         assert (
             progress.partner_used is not None and collection.learner_slots is not None
         )
-        complement = jnp.asarray(
-            [slot not in collection.learner_slots for slot in range(5)], jnp.bool_
-        )
+        layouts = _team_layouts(memory, bool(len(carry.pinned_opponent)))
         used = progress.partner_used
         for side, settings in enumerate(carry.partner_selection):
             alive = before.core_state.alive_mask[:, side * 5 : (side + 1) * 5]
             active = before.config.agent_profile.active_mask[
                 :, side * 5 : (side + 1) * 5
             ]
+            complement = _slot_rows(
+                collection.learner_slots, layouts[side], partners=True
+            )
             played = valid & jnp.any(active & alive & complement, axis=1)
             if side == 1 and len(carry.pinned_opponent):
                 played &= carry.history.lane_snapshot != -2
@@ -2964,7 +3031,7 @@ def _real_step(
         custom = output.adjustments[:, :5]
         if collection.reward_component_keys:
             assert isinstance(reward_totals, _RewardTotals)
-            owned = _learner_active(collection, before)
+            owned = _learner_active(collection, before, memory)
             if owned is None:
                 owned = before.config.agent_profile.active_mask[:, :5]
             reward_totals = _add_reward_totals(reward_totals, output, owned, valid)
@@ -3008,7 +3075,7 @@ def _real_step(
         if collection.collect_training_state
         else None,
         custom_rewards=custom,
-        learner_active=_learner_active(collection, before),
+        learner_active=_learner_active(collection, before, memory),
         handed=handed,
     )
     policy_ids = jnp.full_like(memory.policy_trace.policy_ids, -1)
@@ -3022,14 +3089,14 @@ def _real_step(
         )
     if collection.recording and carry.partner_selection is not None:
         assert collection.learner_slots is not None
-        complement = jnp.asarray(
-            [slot not in collection.learner_slots for slot in range(5)], jnp.bool_
-        )
+        layouts = _team_layouts(memory, bool(len(carry.pinned_opponent)))
         for side, settings in enumerate(carry.partner_selection):
             active = before.config.agent_profile.active_mask[
                 :, side * 5 : (side + 1) * 5
             ]
-            owned = active & complement
+            owned = active & _slot_rows(
+                collection.learner_slots, layouts[side], partners=True
+            )
             if side == 1 and len(carry.pinned_opponent):
                 owned &= (carry.history.lane_snapshot != -2)[:, None]
             member_ids = jnp.asarray(collection.partner_trace_rows[side], jnp.int32)[
@@ -3254,7 +3321,7 @@ def _package(
         if collection.collect_training_state
         else None,
         carry.progress.rounds - initial.progress.rounds,
-        final_learner_active=_learner_active(collection, state),
+        final_learner_active=_learner_active(collection, state, carry.memory),
     )
 
 
@@ -3673,6 +3740,8 @@ def append_training_partners(
         ),
     )
     combined = pool({member: 1.0 for member in systems})
+    if combined.execution == "host" and isinstance(collection.learner_slots, Mapping):
+        raise ValueError("Host partners need fixed learner_slots")
     _, fresh_values, template = prepare_evaluation_system(combined)
     count = len(collection.partner_names)
     old_holders = collection.host_partners
@@ -3691,9 +3760,7 @@ def append_training_partners(
             if old_holders is None
             else old_holders[side].memory
         )
-        inputs = _partner_inputs(
-            carry.observations, carry.state, collection.learner_slots, side
-        )
+        inputs = system_inputs(carry.observations, carry.state, team=side)
         idle = inputs._replace(
             valid=jnp.zeros_like(inputs.valid),
             controlled_mask=jnp.zeros_like(inputs.active_mask),

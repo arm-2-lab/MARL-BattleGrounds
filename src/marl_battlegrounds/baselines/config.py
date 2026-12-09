@@ -587,6 +587,23 @@ class PPOConfig:
         The actor, its inputs and every export are unchanged; the critic stays
         training-only. False keeps today's critic bit for bit. Saved settings
         leave it out when it is False, so earlier runs keep their bytes.
+    critic_use_uncontrolled : bool, default=False
+        For runs where frozen partners play some of the learner's team slots
+        (TrainConfig.learner_slots). False trains the critic only on the
+        learner's own slots. True also trains it on the partners' active
+        slots: their rewards, values and bootstrap values enter GAE, the value
+        loss and value normalization, while the actor's loss, entropy and
+        advantage standardization still use the learner's slots only. It
+        changes nothing when the learner plays every active slot. Saved
+        settings leave it out when it is False, so earlier runs keep their
+        bytes.
+    greedy_eval : bool, default=False
+        True makes exported actors choose the most likely legal action
+        instead of sampling, so validation and later evaluation play
+        greedily; training collection always samples. The flag is saved with
+        each exported actor, so a test that loads one acts the same way, and
+        it is part of the actor's inference identity. Saved settings leave it
+        out when it is False, so earlier runs keep their bytes.
 
     Raises
     ------
@@ -595,8 +612,8 @@ class PPOConfig:
         or outside its stated range. Boolean counts and non-real/Boolean input
         scales are rejected, as is a spawn frame other than "world" or "left",
         a messages value other than the three choices, message_rounds other
-        than the int 1 or 2, or a value_normalization or agent_specific_state
-        that is not a Python bool.
+        than the int 1 or 2, or a value_normalization, agent_specific_state,
+        critic_use_uncontrolled or greedy_eval that is not a Python bool.
 
     Notes
     -----
@@ -625,6 +642,8 @@ class PPOConfig:
     messages: str = "attention"
     message_rounds: int = 1
     agent_specific_state: bool = False
+    critic_use_uncontrolled: bool = False
+    greedy_eval: bool = False
 
     def __post_init__(self) -> None:
         """Reject invalid static update counts and numerical settings on the host."""
@@ -633,7 +652,12 @@ class PPOConfig:
         _parameter_sharing(self.parameter_sharing)
         tarmac_messages(self.messages)
         tarmac_message_rounds(self.message_rounds)
-        for name in ("value_normalization", "agent_specific_state"):
+        for name in (
+            "value_normalization",
+            "agent_specific_state",
+            "critic_use_uncontrolled",
+            "greedy_eval",
+        ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be a Python bool")
         for name in ("rollout_length", "epochs", "minibatches", "groups"):
@@ -956,6 +980,8 @@ _LATER_SETTING_DEFAULTS: dict[type, dict[str, object]] = {
         "messages": "attention",
         "message_rounds": 1,
         "agent_specific_state": False,
+        "critic_use_uncontrolled": False,
+        "greedy_eval": False,
     },
     QMIXConfig: {"reward_scale": 1.0},
     PQNConfig: {"reward_scale": 1.0, "normalization": "batch_norm"},
@@ -976,14 +1002,13 @@ def saved_settings(settings: PPOConfig | QMIXConfig | PQNConfig) -> dict[str, ob
     dict[str, object]
         A new JSON-ready dictionary of every field in field order (after a
         JSON round trip). Settings added after runs were first saved (PPO
-        ``messages``, ``message_rounds`` and ``agent_specific_state``; QMIX
-        and PQN ``reward_scale``; PQN ``normalization``) are left out while
-        they hold the value older runs used ("attention", 1, False, 1.0 and
-        "batch_norm").
-        So
-        a run that does not use them saves the same bytes as before they
-        existed, and an older saved block compares equal to the record it
-        reads back as.
+        ``messages``, ``message_rounds``, ``agent_specific_state``,
+        ``critic_use_uncontrolled`` and ``greedy_eval``; QMIX and PQN
+        ``reward_scale``; PQN ``normalization``) are left out while they hold
+        the value older runs used ("attention", 1, False, 1.0 and
+        "batch_norm"). So a run that does not use them saves the same bytes
+        as before they existed, and an older saved block compares equal to
+        the record it reads back as.
 
     Notes
     -----
@@ -1015,8 +1040,9 @@ def with_later_settings(
     -------
     dict[str, object]
         A new dictionary: the block with each setting added after runs were
-        first saved (PPO ``messages``, ``message_rounds`` and
-        ``agent_specific_state``; QMIX and PQN ``reward_scale``; PQN
+        first saved (PPO ``messages``, ``message_rounds``,
+        ``agent_specific_state``, ``critic_use_uncontrolled`` and
+        ``greedy_eval``; QMIX and PQN ``reward_scale``; PQN
         ``normalization``) set to the value older runs used, when the block
         omits it. A block that states a value keeps it. So a block written
         before the setting existed, one written by ``saved_settings`` and one stating

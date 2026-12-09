@@ -1308,6 +1308,7 @@ def _shareable_description(raw: bytes) -> bytes:
 def _export_builtin(folder: Path, path: Path) -> Path:
     """Export a saved built-in actor folder (see export_model)."""
     from marl_battlegrounds.training._checkpoint_metadata import (
+        _actor_greedy,  # pyright: ignore[reportPrivateUsage]
         _actor_input_scale,  # pyright: ignore[reportPrivateUsage]
         _actor_normalization,  # pyright: ignore[reportPrivateUsage]
         _actor_parameter_sharing,  # pyright: ignore[reportPrivateUsage]
@@ -1333,6 +1334,11 @@ def _export_builtin(folder: Path, path: Path) -> Path:
         raise ValueError(
             f"{folder} was trained with parameter_sharing={sharing!r}; format 1 "
             "exports only actors whose agents share one set of weights"
+        )
+    if _actor_greedy(details):
+        raise ValueError(
+            f"{folder} plays its most likely action; format 1 PPO models always "
+            "sample, so share or load the actor folder instead"
         )
     settings = {
         "input_scale": _actor_input_scale(details),
@@ -1481,8 +1487,9 @@ def export_model(source: Policy | str | Path, path: str | Path) -> Path:
         1 has no per-slot or per-class weights), it is a TarMAC actor
         (TARMAC_REFUSAL: "TarMAC actors exchange messages, so they cannot be
         saved as a portable model file yet; share or load the actor folder
-        (load_system, opponent pools, tournaments)"), or the Policy runs on
-        the host (for example a language-model team).
+        (load_system, opponent pools, tournaments)"), it is a greedy PPO
+        actor (format 1 PPO models always sample), or the Policy runs on the
+        host (for example a language-model team).
     TypeError
         source is neither a Policy nor a folder path.
     OSError

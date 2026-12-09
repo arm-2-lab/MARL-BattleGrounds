@@ -295,7 +295,11 @@ def _pass_rows(
     path names the recorded pass directory. task is the checked validation task,
     actor is its verified frozen actor, and index selects the opponent in panel.
     snapshot tracks the manifest and raw tables. Return completed game rows from
-    validation's reader, with actual kills when the task records Red Zone rules.
+    validation's reader, with actual kills when the task records Red Zone rules,
+    and each game's learner_subset when its partners draw learner slots per game
+    (the learner's recorded components are those carrying its checkpoint digest;
+    a partner carrying that digest too miscounts the subsets, so the caller's
+    comparison with the saved summary rejects the pass).
     The pass must have played the task's mode (its "task"; absent means Team
     Deathmatch) to that mode's winning score, and each exchanged game must
     reverse every SPAWN_EXCHANGE_FIELDS field its record holds (pads, and flag
@@ -458,8 +462,19 @@ def _pass_rows(
             or source["agent_profile"]["active_mask"] != active
         ):
             raise ValueError("Saved validation configuration or spawn pair differs")
+    drawn = "partners" in task and isinstance(task["learner_slots"][0], dict)
     rows = validation._rows(
-        path, pass_id=pass_id, opponent=cell["name"], kills="red_zone_depth" in task
+        path,
+        pass_id=pass_id,
+        opponent=cell["name"],
+        kills="red_zone_depth" in task,
+        learner_ids=frozenset(
+            index
+            for index, component in enumerate(focal.get("components", []))
+            if component.get("checkpoint") == actor["actor_digest"]
+        )
+        if drawn
+        else None,
     )
     if len(rows) != games or len({row["episode_id"] for row in rows}) != games:
         raise ValueError("Saved validation rows have missing or extra games")

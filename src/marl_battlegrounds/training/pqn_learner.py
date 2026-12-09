@@ -696,7 +696,7 @@ def init_pqn_learner(
     capture_interval_rounds: int = 0,
     opponent_population: Mapping[str, System | Policy | str] | None = None,
     opponent_selection: Mapping[str, float] | Sequence[str] | None = None,
-    learner_slots: tuple[int, ...] | None = None,
+    learner_slots: tuple[int, ...] | Mapping[tuple[int, ...], float] | None = None,
     partner_population: Mapping[str, System | Policy | str] | None = None,
     partner_selection: Mapping[str, float] | Sequence[str] | None = None,
     pqn: PQNConfig = DEFAULT_PQN_CONFIG,
@@ -753,8 +753,9 @@ def init_pqn_learner(
         Forwarded to init_training_collection; None keeps the existing recipe.
         Open member resources around setup and training, as public train does.
 
-    learner_slots : tuple[int, ...] or None, default=None
-        Physical Team A slots trained by this learner. None owns all slots.
+    learner_slots : tuple[int, ...] or mapping or None, default=None
+        Physical Team A slots trained by this learner, or a mapping from slot
+        subsets to shares, drawn per game. None owns all slots.
     partner_population, partner_selection : mapping, sequence or None
         Frozen named partners and their future-game shares or repeating order.
         Forwarded to init_training_collection with learner_slots.

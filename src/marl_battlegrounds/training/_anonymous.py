@@ -36,6 +36,7 @@ from marl_battlegrounds.training._checkpoint_metadata import (
     read_checkpoint_description,
     saved_training_config,
 )
+from marl_battlegrounds.training.config import learner_slot_value
 
 # This is part of the private checkpoint owner, not a general privacy framework.
 # pyright: reportPrivateUsage=false
@@ -769,9 +770,11 @@ def _learner(details: Record) -> None:
         },
         "origin.collection",
     )
-    for name in ("root_bits", "reward_settings", "learner_slots"):
+    for name in ("root_bits", "reward_settings"):
         if name in collection:
             _numeric_tree(collection[name], "origin.collection." + name)
+    if "learner_slots" in collection:
+        learner_slot_value(collection["learner_slots"])
     for name in (
         "score_threshold_curriculum",
         "shaping",

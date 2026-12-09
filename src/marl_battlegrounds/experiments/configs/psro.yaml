@@ -20,6 +20,7 @@ learner_slots: null
 partners: null
 validation_partners: null
 validation_partner_labels: null
+validate_training_partners: true
 keep_past: 20
 past_capture_interval: null
 history_capture_env_steps: null

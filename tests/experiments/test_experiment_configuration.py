@@ -11,8 +11,10 @@ unchanged, except that TarMAC's recipe sets the paper's two message rounds;
 HAPPO's method group adds one actor per class and TarMAC's lists its message
 choices.
 Cover all original fields (plus actor retention, the Q methods' reward_scale,
-PQN normalization, TarMAC's messages and message_rounds, and validation_maps and
-task, whose defaults are left out of saved configs), eight method groups,
+PQN normalization, TarMAC's messages and message_rounds, PPO's
+critic_use_uncontrolled and greedy_eval, and validation_maps, task and
+validate_training_partners, whose defaults are left out of saved configs),
+eight method groups,
 complete pool replacement, ordinary Hydra overrides and rejection paths. Each method's
 software_check settings file also builds a valid TrainConfig on its own, as the
 every-method software check reads it without the method group. Subprocess probes
@@ -217,6 +219,10 @@ def test_every_api_field_is_available(record: str, field: str, tmp_path: Path) -
         # Every recipe trains Team Deathmatch, which saved configs leave out.
         assert cfg[field] == resolved.task == "tdm"
         assert field not in effective
+    elif field == "validate_training_partners":
+        # Every recipe checks its training partners, which saved configs leave out.
+        assert cfg[field] is True and resolved.validate_training_partners is True
+        assert field not in effective
     else:
         assert field in cfg
         assert field in effective
@@ -225,8 +231,9 @@ def test_every_api_field_is_available(record: str, field: str, tmp_path: Path) -
 def test_original_census_and_generated_presets_do_not_drift() -> None:
     # Original 88 fields, opt-in actor retention, QMIX and PQN reward_scale,
     # PQN normalization, the validation map choice, the task, TarMAC's
-    # messages and message_rounds and the MAPPO critic's agent_specific_state.
-    assert len(FIELDS) == 97
+    # messages and message_rounds, the MAPPO critic's agent_specific_state,
+    # the training-partner check and PPO's critic_use_uncontrolled and greedy_eval.
+    assert len(FIELDS) == 100
     result = subprocess.run(
         [
             sys.executable,

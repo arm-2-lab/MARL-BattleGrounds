@@ -484,6 +484,25 @@ def _actor_messages(details: dict[str, Any]) -> str:
     return _config_messages(details["metadata"]["config"])
 
 
+def _actor_greedy(details: dict[str, Any]) -> bool:
+    """Read whether a saved PPO actor plays its most likely legal action.
+
+    details is a checked actor or learner description. Actor exports carry an
+    explicit "greedy": true only for a greedy actor; learner checkpoints read
+    "greedy_eval" from their PPO settings, which leave it out when False. Every
+    saved model without the key (every other method, and every sampled PPO
+    actor) means False. Raises ValueError for a value that is not a bool.
+    """
+    value = (
+        details.get("greedy", False)
+        if details["kind"] == "actor"
+        else _settings_block(details["metadata"]["config"]).get("greedy_eval", False)
+    )
+    if type(value) is not bool:
+        raise ValueError("Saved greedy choice must be true or false")
+    return value
+
+
 def _directory(path: Path) -> Path:
     """Reject symbolic links along an existing directory's complete path."""
     absolute = path.absolute()
@@ -632,6 +651,8 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
         required.add("messages")
     if details["kind"] == "actor" and "message_rounds" in details:
         required.add("message_rounds")
+    if details["kind"] == "actor" and "greedy" in details:
+        required.add("greedy")
     if set(details) != required:
         raise ValueError("Checkpoint description fields differ from its schema")
     _actor_parameter_sharing(details)
@@ -641,6 +662,10 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
         raise ValueError("Only TarMAC models have a messages choice")
     if _actor_message_rounds(details) != 1 and method != "tarmac":
         raise ValueError("Only TarMAC models have message rounds")
+    if details.get("greedy", True) is not True or (
+        _actor_greedy(details) and not is_ppo_method(method)
+    ):
+        raise ValueError("Only greedy PPO actors carry a greedy choice")
     if method in ("qmix", "pqn_vdn") and details["kind"] == "actor":
         steps = _object(details["metadata"], "Actor provenance").get("optimizer_steps")
         if (
@@ -953,6 +978,7 @@ def _check_actor_origin(actor: dict[str, Any], learner: dict[str, Any]) -> None:
         or _actor_normalization(actor) != _actor_normalization(learner)
         or _actor_messages(actor) != _actor_messages(learner)
         or _actor_message_rounds(actor) != _actor_message_rounds(learner)
+        or _actor_greedy(actor) != _actor_greedy(learner)
     ):
         raise ValueError("Saved actor differs from its originating checkpoint")
 
@@ -977,8 +1003,11 @@ def _inference_digest(details: dict[str, Any]) -> str:
     so every earlier identity is unchanged. A TarMAC model trained with "mean"
     or "blocked" binds "messages" in its ppo_inference envelope the same way,
     so equal weights played with different message choices are different
-    Systems; "attention" adds no key. A synthetic historical MAPPO
-    identity may omit schemas; saved artifacts cannot omit it.
+    Systems; "attention" adds no key. A greedy PPO actor binds "greedy": true
+    in its grouped_actor_inference or ppo_inference envelope (greedy MAPPO
+    always uses ppo_inference), so equal weights played greedily and sampled
+    are different Systems; a sampled actor adds no key. A synthetic historical
+    MAPPO identity may omit schemas; saved artifacts cannot omit it.
     """
     scale = _actor_input_scale(details)
     frame = _actor_spawn_frame(details)
@@ -989,6 +1018,7 @@ def _inference_digest(details: dict[str, Any]) -> str:
         if _actor_normalization(details) == "batch_norm"
         else {"normalization": _actor_normalization(details)}
     )
+    greedy = {"greedy": True} if _actor_greedy(details) else {}
     if sharing != "all":
         return sha256(
             _json_bytes(
@@ -1006,6 +1036,7 @@ def _inference_digest(details: dict[str, Any]) -> str:
                         else {"epsilon": 0.0, "tie_rule": QMIX_TIE_RULE}
                     ),
                     **normalization,
+                    **greedy,
                 }
             )
         ).hexdigest()
@@ -1042,7 +1073,7 @@ def _inference_digest(details: dict[str, Any]) -> str:
                 }
             )
         ).hexdigest()
-    if method != "mappo":
+    if method != "mappo" or greedy:
         return sha256(
             _json_bytes(
                 {
@@ -1057,6 +1088,7 @@ def _inference_digest(details: dict[str, Any]) -> str:
                         if _actor_messages(details) == "attention"
                         else {"messages": _actor_messages(details)}
                     ),
+                    **greedy,
                 }
             )
         ).hexdigest()

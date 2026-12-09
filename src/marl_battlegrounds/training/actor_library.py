@@ -61,6 +61,8 @@ def _actor_facts(details: Record) -> Record:
             if checkpoints._actor_messages(details) == "attention"  # pyright: ignore[reportPrivateUsage]
             else {"messages": checkpoints._actor_messages(details)}  # pyright: ignore[reportPrivateUsage]
         ),
+        # Only a greedy PPO actor adds this fact.
+        **({"greedy": True} if checkpoints._actor_greedy(details) else {}),  # pyright: ignore[reportPrivateUsage]
     }
 
 
@@ -637,6 +639,7 @@ def collect_actors(
                         optimizer_steps=metadata.get("optimizer_steps"),
                         action_behavior="Greedy"
                         if entry["method"] in ("qmix", "pqn_vdn")
+                        or checkpoints._actor_greedy(actor)  # pyright: ignore[reportPrivateUsage]
                         else "Sampled",
                         captured_epsilon=metadata.get("capture_origin", {}).get(
                             "epsilon"

@@ -20,6 +20,10 @@ runtime identity and recording provenance stay fixed while other source files
 change, so these checks do not qualify source compatibility.
 A shared factory reference is loaded once across training and validation roles;
 its reload reference and nested resource cleanup survive a setup interruption.
+Learner slot shares validate every subset at an equal share: unequal or
+unsorted saved rows are refused, and each partner summary counts its games per
+subset drawn, read from the saved per-game member record. A fresh partner run
+with drawn subsets also passes selection evidence, reselection and confirmation.
 """
 
 # pyright: reportPrivateUsage=false
@@ -1733,8 +1737,65 @@ def test_custom_random_deployment_verifies_actual_saved_rows_and_declared_condit
         assert statistics["score"] == result["score"]
 
 
+def test_drawn_partner_validation_weighs_subsets_alike_and_counts_each_game(
+    tmp_path: Path,
+) -> None:
+    from marl_battlegrounds.evaluation.results import load_results
+
+    actor = checkpoints.export_system(
+        initialize_ppo(jax.random.key(11), method="ff_ippo").actor_params,
+        tmp_path / "actor",
+        metadata={
+            "run_id": "drawn-team",
+            "seed": 11,
+            "env_steps": 0,
+            "checkpoint_id": "d" * 64,
+        },
+        spawn_frame="left",
+        method="ff_ippo",
+    )
+    shares = {(1,): 3.0, (0,): 1.0}
+    bindings, declared = validation.freeze_validation_partners(
+        {"Training Partner": policy("random")}, learner_slots=shares
+    )
+    assert declared["learner_slots"] == [
+        {"slots": [1], "weight": 1.0},
+        {"slots": [0], "weight": 1.0},
+    ]
+    for rows in (
+        [{"slots": [1], "weight": 3.0}, {"slots": [0], "weight": 1.0}],
+        [{"slots": [1, 0], "weight": 1.0}, {"slots": [2], "weight": 1.0}],
+    ):
+        with pytest.raises(ValueError, match="equal-share subset rows"):
+            validation._checked_deployment({**declared, "learner_slots": rows})
+    result = validation.validate_random(
+        actor,
+        output_dir=tmp_path / "task",
+        num_envs=2,
+        seed_pairs=4,
+        maps=[42],
+        system_roster=["mage", "priest"],
+        opponent_roster=["warrior"],
+        partners=bindings,
+        learner_slots=shares,
+    )
+    (partner,) = result["partner_results"]
+    games = partner["learner_subset_games"]
+    assert set(games) == {"0", "1"} and sum(games.values()) == 8
+    (path,) = result["pass_paths"]
+    table = load_results(path).table("policy_assignments")
+    learner = (table["team"] == "team_a") & (table["policy_id"] == 0)
+    assert np.sum(learner) == 8
+    assert np.sum(table["global_slot"][learner] == 1) == games["1"]
+
+
+@pytest.mark.parametrize(
+    "learner_slots", [(0,), {(0,): 3.0, (0, 1): 1.0}], ids=["fixed", "drawn"]
+)
 def test_fresh_partner_run_records_native_actor_validation_and_resumes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    learner_slots: tuple[int, ...] | dict[tuple[int, ...], float],
 ) -> None:
     from tests.helpers.training_continuation_helpers import fixed_source
 
@@ -1767,7 +1828,7 @@ def test_fresh_partner_run_records_native_actor_validation_and_resumes(
                 "rosters": {"system": ["mage", "priest"], "opponent": ["warrior"]},
             }
         ],
-        learner_slots=(0,),
+        learner_slots=learner_slots,
         partners={"Training Partner": 1.0},
         validation_partners={"New Partner": "tdm-alpha"},
         validation_partner_labels={"New Partner": "held_out"},
@@ -1799,6 +1860,15 @@ def test_fresh_partner_run_records_native_actor_validation_and_resumes(
     assert all(
         [part["label"] for part in row["partner_results"]] == ["familiar", "held_out"]
         for row in records
+    )
+    drawn = isinstance(learner_slots, dict)
+    assert all(
+        set(part["learner_subset_games"]) <= {"0", "0,1"}
+        and sum(part["learner_subset_games"].values()) > 0
+        if drawn
+        else "learner_subset_games" not in part
+        for row in records
+        for part in row["partner_results"]
     )
     evidence = _selection_evidence.read_run_evidence(result.run_dir)
     assert evidence["status"] == "complete" and evidence["records"]
@@ -1834,7 +1904,11 @@ def test_fresh_partner_run_records_native_actor_validation_and_resumes(
         }
         assert arguments["system_roster"] == ["mage", "priest"]
         assert arguments["opponent_roster"] == ["warrior"]
-        assert arguments["learner_slots"] == [0]
+        assert arguments["learner_slots"] == (
+            [{"slots": [0], "weight": 1.0}, {"slots": [0, 1], "weight": 1.0}]
+            if drawn
+            else [0]
+        )
         wrong = dict(
             arguments,
             partners={"Training Partner": "tdm-alpha", "New Partner": "tdm-alpha"},

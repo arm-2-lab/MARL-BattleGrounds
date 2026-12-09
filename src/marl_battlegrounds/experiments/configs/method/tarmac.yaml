@@ -22,3 +22,5 @@ ppo:
   messages: attention
   message_rounds: 2
   agent_specific_state: false
+  critic_use_uncontrolled: false
+  greedy_eval: false
