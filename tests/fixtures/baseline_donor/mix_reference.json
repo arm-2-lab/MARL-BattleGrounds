@@ -1,0 +1,130 @@
+{
+  "donor_repo": "https://github.com/sypneiwski/Generalized-Intention-Modeling",
+  "donor_commit": "0d9ad4499c98a8e25c78eb8ca4f2be1d5ead77dc",
+  "donor_license": "MIT",
+  "donor_files_sha256": {
+    "intention_modeling/intention_models/encoder_decoder.py": "a4bd2574f1432ec0b66cc3c9673818d7e48755cfffe617f5a64be1a4e5d8656c",
+    "intention_modeling/mixers/nd_mixer.py": "eea00caa25d79ace78542d25f6fc8ca54d1dc8981d22590155630380b63ab23a"
+  },
+  "generator_script": "scripts/paper_experiments/implementation_checks/generate_mix_reference.py",
+  "generator_sha256": "64131ed67976401caf8687b8d0c95853d4ad5bf16024de5da2877cbe98aea5b1",
+  "archive_sha256": "92f62c71b9069733653bacf2818af19da6dcf9edbbab22b3ae7ff7df73f0e933",
+  "array_count": 2151,
+  "dtype": "float64",
+  "torch_version": "2.15.0+cpu",
+  "numpy_version": "2.5.4",
+  "shapes": {
+    "t_train": 4,
+    "t_total": 6,
+    "games": 3,
+    "slots": 4,
+    "n_opps": 3,
+    "obs_dim": 6,
+    "act_dim": 5,
+    "feat_dim": 11,
+    "hidden_dim": 8,
+    "embed_dim": 4,
+    "reward_out_dim": 5,
+    "state_horizon": 2,
+    "reward_horizon": 3,
+    "temperature": 0.2
+  },
+  "optimizer": {
+    "name": "Adam",
+    "lr": 0.05,
+    "eps": 1e-08,
+    "grad_norm_clip": 0.5
+  },
+  "cases": [
+    {
+      "name": "w0_b0",
+      "w_idx": 0,
+      "b_idx": 0,
+      "actions_loss": 5.077546066258069,
+      "observations_loss": 3.615279042662019,
+      "future_state_loss": 6.210555314049047,
+      "rewards_loss": 2.520380275633098,
+      "total_loss": 17.423760698602234
+    },
+    {
+      "name": "w0_b1",
+      "w_idx": 0,
+      "b_idx": 1,
+      "actions_loss": 5.123920457581433,
+      "observations_loss": 3.593481397743529,
+      "future_state_loss": 6.4758091159396285,
+      "rewards_loss": 2.540670707863054,
+      "total_loss": 17.733881679127645
+    },
+    {
+      "name": "w0_b2",
+      "w_idx": 0,
+      "b_idx": 2,
+      "actions_loss": 5.001479985530021,
+      "observations_loss": 3.316185352149592,
+      "future_state_loss": 5.624258439432879,
+      "rewards_loss": 2.5019651275088926,
+      "total_loss": 16.443888904621385
+    },
+    {
+      "name": "w1_b0",
+      "w_idx": 1,
+      "b_idx": 0,
+      "actions_loss": 4.963777122091765,
+      "observations_loss": 4.30727158999052,
+      "future_state_loss": 5.812190524981163,
+      "rewards_loss": 2.8764104802351054,
+      "total_loss": 17.95964971729855
+    },
+    {
+      "name": "w1_b1",
+      "w_idx": 1,
+      "b_idx": 1,
+      "actions_loss": 4.9722444475369265,
+      "observations_loss": 3.848849928019391,
+      "future_state_loss": 5.14344242205701,
+      "rewards_loss": 2.6083851851568673,
+      "total_loss": 16.572921982770193
+    },
+    {
+      "name": "w1_b2",
+      "w_idx": 1,
+      "b_idx": 2,
+      "actions_loss": 5.14940300869013,
+      "observations_loss": 4.20639950000597,
+      "future_state_loss": 5.670753635840146,
+      "rewards_loss": 2.741213796689418,
+      "total_loss": 17.767769941225666
+    },
+    {
+      "name": "w2_b0",
+      "w_idx": 2,
+      "b_idx": 0,
+      "actions_loss": 4.827242844376283,
+      "observations_loss": 3.7362792087291203,
+      "future_state_loss": 3.8573799627998184,
+      "rewards_loss": 3.633214014796367,
+      "total_loss": 16.05411603070159
+    },
+    {
+      "name": "w2_b1",
+      "w_idx": 2,
+      "b_idx": 1,
+      "actions_loss": 4.897550849506085,
+      "observations_loss": 3.6728093327885336,
+      "future_state_loss": 4.011863193003944,
+      "rewards_loss": 3.1540760783777757,
+      "total_loss": 15.736299453676336
+    },
+    {
+      "name": "w2_b2",
+      "w_idx": 2,
+      "b_idx": 2,
+      "actions_loss": 4.8969128064452745,
+      "observations_loss": 3.662529515013551,
+      "future_state_loss": 3.5213658705411404,
+      "rewards_loss": 2.5899388666039527,
+      "total_loss": 14.670747058603919
+    }
+  ]
+}

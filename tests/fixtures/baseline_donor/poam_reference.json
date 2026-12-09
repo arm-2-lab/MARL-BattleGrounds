@@ -1,0 +1,135 @@
+{
+  "donor_repo": "https://github.com/carolinewang01/naht",
+  "donor_commit": "7599442046d6d55f452e6f7a58a22895f1aadb62",
+  "donor_license": "MIT",
+  "donor_files_sha256": {
+    "src/utils/encoder_decoder.py": "35246bca810608056d4531150f07551d04efd3b069625ecaba3889a13b9a43ef",
+    "src/learners/poam_learner.py": "0c44d7276d00a58a0c32b0f9123b2baa8408fe428f37baf493f0902e1d9a684c",
+    "src/components/action_selectors.py": "9e9eb65552781a8add7a43e4d2cf940931394f02fc1c279b66d883df51b11af8"
+  },
+  "generator_script": "scripts/paper_experiments/implementation_checks/generate_poam_reference.py",
+  "generator_sha256": "dded5d9c1fd9df171aa359e88555a460c4d2f04bd8a07c82d850c7c0fede79da",
+  "archive_sha256": "192a23b63644dc9c77cf8cef45fd541d08779005f66de4df7320b041ac9b3150",
+  "array_count": 648,
+  "dtype": "float64",
+  "torch_version": "2.15.0+cpu",
+  "numpy_version": "2.5.4",
+  "shapes": {
+    "batch_size": 2,
+    "t_full": 6,
+    "t_train": 5,
+    "n_agents": 3,
+    "obs_dim": 6,
+    "act_dim": 4,
+    "ed_hidden_dim": 8,
+    "embed_dim": 6,
+    "n_ed_hidden_layers": 1
+  },
+  "optimizer": {
+    "name": "Adam",
+    "lr": 0.05,
+    "eps": 1e-05,
+    "grad_norm_clip": 1.0
+  },
+  "cases": [
+    {
+      "name": "w0_b0",
+      "w_idx": 0,
+      "b_idx": 0,
+      "ed_model_uncontrolled_only": false,
+      "ed_bce_loss": false,
+      "obs_loss": 7.069742238657281,
+      "act_loss": 1.4422679308746564,
+      "ed_loss": 8.512010169531937,
+      "grad_norm": 2.83049943693524
+    },
+    {
+      "name": "w0_b1",
+      "w_idx": 0,
+      "b_idx": 1,
+      "ed_model_uncontrolled_only": true,
+      "ed_bce_loss": false,
+      "obs_loss": 5.592659860902537,
+      "act_loss": 1.44144223207603,
+      "ed_loss": 7.034102092978567,
+      "grad_norm": 1.9424637038853887
+    },
+    {
+      "name": "w0_b2",
+      "w_idx": 0,
+      "b_idx": 2,
+      "ed_model_uncontrolled_only": false,
+      "ed_bce_loss": true,
+      "obs_loss": 4.224955233666269,
+      "act_loss": 1.3665776701921686,
+      "ed_loss": 5.591532903858438,
+      "grad_norm": 0.4118436825870121
+    },
+    {
+      "name": "w1_b0",
+      "w_idx": 1,
+      "b_idx": 0,
+      "ed_model_uncontrolled_only": false,
+      "ed_bce_loss": false,
+      "obs_loss": 5.213746311214134,
+      "act_loss": 1.3675207084613326,
+      "ed_loss": 6.581267019675467,
+      "grad_norm": 2.130907124290812
+    },
+    {
+      "name": "w1_b1",
+      "w_idx": 1,
+      "b_idx": 1,
+      "ed_model_uncontrolled_only": true,
+      "ed_bce_loss": false,
+      "obs_loss": 5.284446562713485,
+      "act_loss": 1.4088282196835478,
+      "ed_loss": 6.693274782397032,
+      "grad_norm": 2.741447474505801
+    },
+    {
+      "name": "w1_b2",
+      "w_idx": 1,
+      "b_idx": 2,
+      "ed_model_uncontrolled_only": false,
+      "ed_bce_loss": true,
+      "obs_loss": 4.226573621933128,
+      "act_loss": 1.4565736642563905,
+      "ed_loss": 5.683147286189518,
+      "grad_norm": 0.4967135334989274
+    },
+    {
+      "name": "w2_b0",
+      "w_idx": 2,
+      "b_idx": 0,
+      "ed_model_uncontrolled_only": false,
+      "ed_bce_loss": false,
+      "obs_loss": 6.100324400928598,
+      "act_loss": 1.4484711614836423,
+      "ed_loss": 7.5487955624122405,
+      "grad_norm": 1.9861732707207909
+    },
+    {
+      "name": "w2_b1",
+      "w_idx": 2,
+      "b_idx": 1,
+      "ed_model_uncontrolled_only": true,
+      "ed_bce_loss": false,
+      "obs_loss": 6.505709751679512,
+      "act_loss": 1.3165245394218068,
+      "ed_loss": 7.822234291101319,
+      "grad_norm": 1.4070965163669216
+    },
+    {
+      "name": "w2_b2",
+      "w_idx": 2,
+      "b_idx": 2,
+      "ed_model_uncontrolled_only": false,
+      "ed_bce_loss": true,
+      "obs_loss": 4.25196158833313,
+      "act_loss": 1.4263561343071869,
+      "ed_loss": 5.678317722640317,
+      "grad_norm": 0.5374007890896025
+    }
+  ]
+}

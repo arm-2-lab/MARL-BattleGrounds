@@ -1,5 +1,9 @@
-# Exact environment for the HAPPO (HARL) and TarMAC (XuanCe) reference generators: Python 3.12, processor only.
+# Exact environment for the HAPPO (HARL), TarMAC (XuanCe), POAM (carolinewang01/naht), and MIX (Generalized-Intention-Modeling) reference generators: Python 3.12, processor only.
 # Install every package exactly as listed: pip install --no-deps -r requirements.txt
+# POAM (carolinewang01/naht) and MIX (sypneiwski/Generalized-Intention-Modeling) ship no pip-installable
+# wheel metadata; clone each at its pinned commit and pass --naht-repo / --mix-repo:
+#   POAM: https://github.com/carolinewang01/naht @ 7599442046d6d55f452e6f7a58a22895f1aadb62
+#   MIX:  https://github.com/sypneiwski/Generalized-Intention-Modeling @ 0d9ad4499c98a8e25c78eb8ca4f2be1d5ead77dc
 --extra-index-url https://download.pytorch.org/whl/cpu
 absl-py==2.5.1
 annotated-types==0.8.0
