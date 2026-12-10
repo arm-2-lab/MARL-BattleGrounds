@@ -29,56 +29,24 @@ import numpy as np
 from flax import linen as nn
 from jax.core import Tracer
 
+from marl_battlegrounds.baselines.agent_models.config import (
+    _VALID_CAPABILITY_MODES,  # pyright: ignore[reportPrivateUsage]
+)
+from marl_battlegrounds.baselines.agent_models.config import (
+    CapabilityMode as CapabilityMode,
+)
+from marl_battlegrounds.baselines.agent_models.config import (
+    HyperMARLConfig as HyperMARLConfig,
+)
+from marl_battlegrounds.baselines.agent_models.config import (
+    validate_hypermarl_config as validate_hypermarl_config,
+)
+
 HyperNetKind = Literal["actor", "critic"]
-CapabilityMode = Literal["fixed", "learned_embeddings"]
 
 _VALID_HYPERNET_KINDS: frozenset[str] = frozenset({"actor", "critic"})
-_VALID_CAPABILITY_MODES: frozenset[str] = frozenset({"fixed", "learned_embeddings"})
 _ACTOR_FINAL_GAIN: float = 0.01
 _CRITIC_FINAL_GAIN: float = 1.0
-
-
-@dataclass(frozen=True)
-class HyperMARLConfig:
-    """Configuration for HyperMARL post-GRU hypernetwork layers.
-
-    Attributes
-    ----------
-    enabled : bool, default=False
-        Whether to generate post-GRU actor and critic feedforward layers
-        with ``MLPHyperNetwork``. When ``False``, hosts bypass this module.
-    hypernet_hidden_dims : tuple[int, ...], default=(64,)
-        Hidden widths for each weight-generator and bias-generator MLP.
-    init_scale : float, default=sqrt(2)
-        Orthogonal gain used by ``hypernet_init`` for generated hidden
-        layers and for initializing ``AgentEmbeddingTable`` when
-        ``capability_mode="learned_embeddings"``. Final actor heads always
-        use ``0.01`` and final critic heads always use ``1.0``, matching
-        upstream HyperMARL.
-    use_bias : bool, default=True
-        Whether dense layers inside the hypernetwork include bias terms.
-    strip_slices : tuple[tuple[int, int], ...], default=()
-        Half-open ``(start, end)`` feature slices zeroed in observations
-        before the shared trunk to decouple observation gradients from
-        capability conditioning. An empty tuple leaves observations
-        unchanged.
-    capability_mode : {"fixed", "learned_embeddings"}, default="fixed"
-        Conditioning source for the hypernetwork. ``"fixed"`` conditions on
-        host-supplied static per-class capability vectors;
-        ``"learned_embeddings"`` conditions on a trained orthogonal
-        ``AgentEmbeddingTable`` matching upstream ``USE_AGENT_ID_EMBEDDINGS``.
-    embedding_dim : int, default=4
-        Width of each row in ``AgentEmbeddingTable`` when
-        ``capability_mode="learned_embeddings"``. Ignored in ``"fixed"`` mode.
-    """
-
-    enabled: bool = False
-    hypernet_hidden_dims: tuple[int, ...] = (64,)
-    init_scale: float = math.sqrt(2.0)
-    use_bias: bool = True
-    strip_slices: tuple[tuple[int, int], ...] = ()
-    capability_mode: CapabilityMode = "fixed"
-    embedding_dim: int = 4
 
 
 @dataclass(frozen=True)
@@ -103,56 +71,6 @@ class UniformRoster:
 
     class_ids: tuple[int, ...]
     num_classes: int
-
-
-def validate_hypermarl_config(config: HyperMARLConfig) -> None:
-    """Validate a ``HyperMARLConfig`` instance.
-
-    Parameters
-    ----------
-    config : HyperMARLConfig
-        Configuration to validate.
-
-    Raises
-    ------
-    ValueError
-        If any hypernetwork hidden width is non-positive, ``init_scale`` is
-        not finite and positive, ``capability_mode`` is unsupported,
-        ``embedding_dim < 1``, or any entry in ``strip_slices`` does not
-        satisfy ``0 <= start < end``.
-    """
-    if len(config.hypernet_hidden_dims) == 0:
-        raise ValueError("hypernet_hidden_dims must contain at least one hidden width.")
-    for width in config.hypernet_hidden_dims:
-        if isinstance(width, bool) or width < 1:
-            raise ValueError(
-                "Every hypernet_hidden_dims entry must be an integer >= 1, "
-                f"got {width!r}."
-            )
-    if not math.isfinite(config.init_scale) or config.init_scale <= 0.0:
-        raise ValueError(
-            f"init_scale must be finite and > 0, got {config.init_scale!r}."
-        )
-    if config.capability_mode not in _VALID_CAPABILITY_MODES:
-        raise ValueError(
-            f"capability_mode must be one of {sorted(_VALID_CAPABILITY_MODES)}, "
-            f"got {config.capability_mode!r}."
-        )
-    if isinstance(config.embedding_dim, bool) or config.embedding_dim < 1:
-        raise ValueError(
-            f"embedding_dim must be an integer >= 1, got {config.embedding_dim!r}."
-        )
-    for start, end in config.strip_slices:
-        if (
-            isinstance(start, bool)
-            or isinstance(end, bool)
-            or start < 0
-            or end <= start
-        ):
-            raise ValueError(
-                "Each strip_slices entry must satisfy 0 <= start < end, "
-                f"got {(start, end)!r}."
-            )
 
 
 def validate_uniform_roster(

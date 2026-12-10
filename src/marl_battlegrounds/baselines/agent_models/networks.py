@@ -19,56 +19,6 @@ from jax import Array
 
 from marl_battlegrounds.baselines.agent_models.interface import Tree
 
-_BLOCK_ROWS = 256
-
-
-def product(x: Array, kernel: Array) -> Array:
-    """Compute ``x @ kernel`` with 256-row blocked kernel gradients on GPU.
-
-    Parameters
-    ----------
-    x : Array
-        Input tensor of shape ``(..., N)``.
-    kernel : Array
-        Weight matrix of shape ``(N, M)``.
-
-    Returns
-    -------
-    Array
-        Matrix product ``x @ kernel`` of shape ``(..., M)``.
-
-    Notes
-    -----
-    For tall-skinny matrices whose flattened row count is divisible by 256,
-    blocking the backward contraction avoids slow single-block GPU reductions.
-    """
-    rows = x.size // x.shape[-1]
-    return x @ kernel if rows % _BLOCK_ROWS else _blocked(x, kernel)
-
-
-@jax.custom_vjp
-def _blocked(x: Array, kernel: Array) -> Array:
-    """Return ``x @ kernel`` with a custom 256-row blocked VJP."""
-    return x @ kernel
-
-
-def _blocked_forward(x: Array, kernel: Array) -> tuple[Array, tuple[Array, Array]]:
-    """Forward pass saving operands for blocked backward contraction."""
-    return x @ kernel, (x, kernel)
-
-
-def _blocked_backward(
-    kept: tuple[Array, Array], gradient: Array
-) -> tuple[Array, Array]:
-    """Compute input and kernel gradients by summing 256-row blocks."""
-    x, kernel = kept
-    blocks = [part.reshape(-1, _BLOCK_ROWS, part.shape[-1]) for part in (x, gradient)]
-    each = jnp.einsum("bri,bro->bio", *blocks)
-    return gradient @ kernel.T, jnp.sum(each, axis=0)
-
-
-_blocked.defvjp(_blocked_forward, _blocked_backward)
-
 
 def _uniform(inputs: int) -> Callable[[Array, tuple[int, ...]], Array]:
     """Return PyTorch's default uniform initializer within ``+/- 1/sqrt(inputs)``."""
@@ -104,7 +54,7 @@ class Linear(nn.Module):
         """Map ``(..., N)`` inputs to ``(..., size)`` outputs."""
         inputs = x.shape[-1]
         draw = _uniform(self.fan_in or inputs)
-        outputs = product(x, self.param("kernel", draw, (inputs, self.size)))
+        outputs = x @ self.param("kernel", draw, (inputs, self.size))
         return (
             outputs + self.param("bias", draw, (self.size,)) if self.bias else outputs
         )
@@ -140,7 +90,7 @@ class _Cell(nn.Module):
     def __call__(self, memory: Tree, x: Array) -> tuple[Tree, Array]:
         """Run one step on ``(..., N)`` input ``x``."""
         into, back, b_into, b_back = self.weights(x.shape[-1])
-        return self.step(memory, product(x, into) + b_into, back, b_back)
+        return self.step(memory, x @ into + b_into, back, b_back)
 
     def sequence(
         self, memory: Tree, x: Array, resets: Array, valid: Array
@@ -194,7 +144,7 @@ class LSTMCell(_Cell):
     ) -> tuple[tuple[Array, Array], Array]:
         """Run one LSTM step in PyTorch ``(i, f, g, o)`` gate order."""
         cell, hidden = memory
-        flat = inward + product(hidden, kernel) + bias
+        flat = inward + hidden @ kernel + bias
         i, f, g, o = jnp.split(flat, 4, axis=-1)
         cell = jax.nn.sigmoid(f) * cell + jax.nn.sigmoid(i) * jnp.tanh(g)
         hidden = jax.nn.sigmoid(o) * jnp.tanh(cell)
@@ -211,7 +161,7 @@ class GRUCell(_Cell):
         memory: Array, inward: Array, kernel: Array, bias: Array
     ) -> tuple[Array, Array]:
         """Run one GRU step in PyTorch ``(r, z, n)`` gate order."""
-        outward = product(memory, kernel) + bias
+        outward = memory @ kernel + bias
         r_in, z_in, n_in = jnp.split(inward, 3, axis=-1)
         r_out, z_out, n_out = jnp.split(outward, 3, axis=-1)
         reset = jax.nn.sigmoid(r_in + r_out)

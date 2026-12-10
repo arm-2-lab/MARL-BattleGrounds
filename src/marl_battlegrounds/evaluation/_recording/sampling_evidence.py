@@ -322,6 +322,19 @@ def method_sampling_fact(method: object) -> Record:
     if method.reset_memory is not None or not isinstance(method.apply, FunctionType):
         return unknown
     module_name = method.apply.__module__
+    if module_name == "marl_battlegrounds.baselines.agent_models.hosts":
+        hosts = importlib.import_module(module_name)
+        if not hosts.is_model_ppo_system(method):
+            return unknown
+        if hosts.is_greedy_model_ppo_system(method):
+            return {
+                "determinism": "deterministic",
+                "basis": "Exact installed greedy PPO actor hooks with an agent model",
+            }
+        return {
+            "determinism": "stochastic",
+            "basis": "Exact installed sampled PPO actor hooks with an agent model",
+        }
     if module_name not in {
         "marl_battlegrounds.baselines.qmix",
         "marl_battlegrounds.baselines.pqn",
@@ -395,6 +408,23 @@ def method_sampling_fact(method: object) -> Record:
             return {
                 "determinism": "deterministic",
                 "basis": "Exact installed greedy PPO actor hook",
+            }
+        hyper = defaults.get("hypermarl_config")
+        greedy_eval = defaults.get("greedy_eval")
+        if (
+            isinstance(hyper, tuple)
+            and type(greedy_eval) is bool
+            and method.init is module._initial_actor_memory
+            and method.apply
+            is module._hypermarl_actor_apply(scale, frame_name, greedy_eval, hyper)
+        ):
+            return {
+                "determinism": "deterministic" if greedy_eval else "stochastic",
+                "basis": (
+                    "Exact installed greedy HyperMARL PPO actor hook"
+                    if greedy_eval
+                    else "Exact installed sampled HyperMARL PPO actor hook"
+                ),
             }
         return unknown
     initializer = "_initial_q_memory" if family == "qmix" else "_initial_pqn_memory"

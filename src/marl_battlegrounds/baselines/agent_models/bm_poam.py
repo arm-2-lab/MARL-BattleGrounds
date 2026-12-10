@@ -33,7 +33,6 @@ Deliberate departures from upstream PyTorch ``poam_shapley_learner.py``:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from typing import Literal
 
 import jax
@@ -41,110 +40,17 @@ import jax.numpy as jnp
 from jax import Array
 from jax.typing import DTypeLike
 
-BoundaryMode = Literal["bootstrap_last", "zero"]
+from marl_battlegrounds.baselines.agent_models.config import (
+    BMPOAMConfig as BMPOAMConfig,
+)
+from marl_battlegrounds.baselines.agent_models.config import (
+    BoundaryMode as BoundaryMode,
+)
+from marl_battlegrounds.baselines.agent_models.config import (
+    validate_bm_poam_config as validate_bm_poam_config,
+)
+
 AnnealSchedule = Literal["linear", "exp", "cosine"]
-
-
-@dataclass(frozen=True)
-class BMPOAMConfig:
-    """Configuration for BM-POAM truncated returns and optional SM-POAM terms.
-
-    Attributes
-    ----------
-    truncated_td_lambda : bool, default=False
-        When ``True``, replace standard GAE with horizon-``horizon_m`` truncated
-        ``TTD(lambda, m)`` returns. When ``False`` and both SM-POAM coefficients
-        are zero, callers bypass this module at trace time.
-    horizon_m : int, default=31
-        Positive integer truncation horizon ``m`` for ``TTD(lambda, m)``.
-    reverse_geometric_distr : bool, default=False
-        When ``True``, reverse the truncated geometric weight vector over
-        horizons ``1..m`` (matches upstream ``reverse_geometric_distr``).
-    boundary_mode : {"bootstrap_last", "zero"}, default="bootstrap_last"
-        How horizons reaching past the end of a rollout chunk are handled.
-        ``"bootstrap_last"`` clamps continuing episodes to ``final_values`` and
-        skips ``valid=False`` gaps (matching ``ppo.calculate_gae`` when
-        ``horizon_m >= T``). ``"zero"`` zero-pads rewards and values past the
-        chunk end for pre-masked full-episode upstream parity.
-    shaped_reward_coef : float, default=0.0
-        Nonnegative weight ``alpha`` on SM-POAM's other-agent potential reward
-        shaping term. ``0.0`` disables reward shaping at trace time.
-    shapley_loss_coef : float, default=0.0
-        Nonnegative weight on SM-POAM's team-sum Efficiency value loss. ``0.0``
-        disables the Efficiency loss term at trace time.
-    standardize_shaped_values : bool, default=False
-        When ``True`` and ``shaped_reward_coef > 0``, standardize the expanded
-        other-agent value tensors with Bessel ``ddof=1`` and ``1e-5`` denominator
-        epsilon before computing potential differences (matching upstream
-        ``shape_rewards``).
-    average_value_diff : bool, default=False
-        When ``True``, divide the other-agent potential sum by the agent count
-        ``M`` instead of summing (matching upstream ``.mean(dim=3)``).
-    huber_delta : float or None, default=None
-        When set to a positive float, compute the Efficiency value loss with a
-        symmetric Huber loss of threshold ``huber_delta``; ``None`` uses
-        half-squared error.
-    """
-
-    truncated_td_lambda: bool = False
-    horizon_m: int = 31
-    reverse_geometric_distr: bool = False
-    boundary_mode: BoundaryMode = "bootstrap_last"
-    shaped_reward_coef: float = 0.0
-    shapley_loss_coef: float = 0.0
-    standardize_shaped_values: bool = False
-    average_value_diff: bool = False
-    huber_delta: float | None = None
-
-    @property
-    def enabled(self) -> bool:
-        """Whether any BM-POAM or SM-POAM mechanism is active."""
-        return (
-            self.truncated_td_lambda
-            or self.shaped_reward_coef > 0.0
-            or self.shapley_loss_coef > 0.0
-        )
-
-
-def validate_bm_poam_config(config: BMPOAMConfig) -> None:
-    """Validate every field of a ``BMPOAMConfig`` before tracing or training.
-
-    Parameters
-    ----------
-    config : BMPOAMConfig
-        Configuration instance to check.
-
-    Raises
-    ------
-    ValueError
-        If ``horizon_m < 1``, ``boundary_mode`` is unrecognized, either SM-POAM
-        coefficient is negative or non-finite, or ``huber_delta`` is non-positive
-        or non-finite.
-    """
-    if isinstance(config.horizon_m, bool) or config.horizon_m < 1:
-        raise ValueError(f"horizon_m must be an integer >= 1, got {config.horizon_m!r}")
-    if config.boundary_mode not in ("bootstrap_last", "zero"):
-        raise ValueError(
-            f"boundary_mode must be 'bootstrap_last' or 'zero', "
-            f"got {config.boundary_mode!r}"
-        )
-    if not math.isfinite(config.shaped_reward_coef) or config.shaped_reward_coef < 0.0:
-        raise ValueError(
-            "shaped_reward_coef must be finite and >= 0, "
-            f"got {config.shaped_reward_coef!r}"
-        )
-    if not math.isfinite(config.shapley_loss_coef) or config.shapley_loss_coef < 0.0:
-        raise ValueError(
-            "shapley_loss_coef must be finite and >= 0, "
-            f"got {config.shapley_loss_coef!r}"
-        )
-    if config.huber_delta is not None and (
-        not math.isfinite(config.huber_delta) or config.huber_delta <= 0.0
-    ):
-        raise ValueError(
-            f"huber_delta must be None or a positive finite float, "
-            f"got {config.huber_delta!r}"
-        )
 
 
 def truncated_td_lambda_weights(

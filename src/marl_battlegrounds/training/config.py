@@ -34,7 +34,9 @@ from marl_battlegrounds.baselines.config import (
     PQNConfig,
     QMIXConfig,
     check_ppo_method_settings,
+    is_recurrent_method,
     pqn_planned_learning_blocks,
+    read_ppo_settings,
     saved_settings,
     validate_ppo_batch_size,
     validate_pqn_batch_size,
@@ -586,6 +588,7 @@ class TrainConfig:
                 json.loads(json.dumps(self.curriculum, allow_nan=False)),
             )
         _check_happo_rosters(self.method, self.ppo, self.curriculum)
+        _check_ppo_rivals(self)
         if self.curriculum and self.score_threshold_curriculum:
             raise ValueError("Choose team/map curriculum or score-threshold curriculum")
         if self.score_threshold_curriculum and self.task != "tdm":
@@ -1024,7 +1027,7 @@ def config_from_dict(value: dict[str, Any]) -> TrainConfig:
     if "ppo" in data:
         if not isinstance(data["ppo"], dict):
             raise TypeError("ppo must be a JSON object")
-        data["ppo"] = PPOConfig(**cast(dict[str, Any], data["ppo"]))
+        data["ppo"] = read_ppo_settings(cast(dict[str, Any], data["ppo"]))
     if "qmix" in data and data["qmix"] is not None:
         if not isinstance(data["qmix"], dict):
             raise TypeError("qmix must be a JSON object")
@@ -1068,6 +1071,80 @@ _STAGES = 17
 
 
 _MAPS = 42
+
+
+def _check_ppo_rivals(config: TrainConfig) -> None:
+    """Validate optional PPOConfig rival settings against ``TrainConfig``.
+
+    Parameters
+    ----------
+    config : TrainConfig
+        Training configuration whose ``ppo`` optional blocks (``agent_model``,
+        ``bm_poam``, ``hypermarl``, ``aux_ppo``) are checked against the run's
+        method, task, batch size, rollout length, and initial actor.
+
+    Raises
+    ------
+    ValueError
+        Any optional rival setting is paired with an incompatible method, task,
+        batch size, rollout length, parameter sharing mode, or ``initial_actor``.
+    """
+    ppo = config.ppo
+    if ppo.agent_model is not None:
+        if not is_ppo_method(config.method):
+            raise ValueError("ppo.agent_model needs a PPO-family method")
+        if config.task != "tdm":
+            raise ValueError('ppo.agent_model needs task "tdm"')
+        if config.num_envs % ppo.minibatches:
+            raise ValueError(
+                "ppo.agent_model needs num_envs divisible by ppo.minibatches"
+            )
+        if not ppo.agent_model.grouped and ppo.parameter_sharing != "all":
+            raise ValueError('this ppo.agent_model needs ppo.parameter_sharing "all"')
+        if ppo.agent_model.lookahead >= ppo.rollout_length:
+            raise ValueError(
+                f"ppo.agent_model looks {ppo.agent_model.lookahead} steps ahead, "
+                f"so ppo.rollout_length ({ppo.rollout_length}) must be larger"
+            )
+        if config.initial_actor is not None:
+            raise ValueError(
+                "ppo.agent_model cannot start from an initial actor's weights"
+            )
+    if (
+        ppo.bm_poam is not None
+        and ppo.bm_poam.enabled
+        and not is_ppo_method(config.method)
+    ):
+        raise ValueError("ppo.bm_poam needs a PPO-family method")
+    if ppo.hypermarl is not None and ppo.hypermarl.enabled:
+        if not is_recurrent_method(config.method) or config.method in (
+            "happo",
+            "tarmac",
+        ):
+            raise ValueError('ppo.hypermarl needs recurrent "mappo" or "ippo"')
+        if config.task != "tdm":
+            raise ValueError('ppo.hypermarl needs task "tdm"')
+        if config.initial_actor is not None:
+            raise ValueError(
+                "ppo.hypermarl cannot start from an initial actor's weights"
+            )
+    if ppo.aux_ppo is not None:
+        if not is_recurrent_method(config.method) or config.method in (
+            "happo",
+            "tarmac",
+        ):
+            raise ValueError('ppo.aux_ppo needs recurrent "mappo" or "ippo"')
+        if config.task != "tdm":
+            raise ValueError('ppo.aux_ppo needs task "tdm"')
+        if config.num_envs % ppo.minibatches:
+            raise ValueError("ppo.aux_ppo needs num_envs divisible by ppo.minibatches")
+        if ppo.aux_ppo.lookahead >= ppo.rollout_length:
+            raise ValueError(
+                f"ppo.aux_ppo looks {ppo.aux_ppo.lookahead} steps ahead, "
+                f"so ppo.rollout_length ({ppo.rollout_length}) must be larger"
+            )
+        if config.initial_actor is not None:
+            raise ValueError("ppo.aux_ppo cannot start from an initial actor's weights")
 
 
 def _check_happo_rosters(method: str, ppo: PPOConfig, curriculum: object) -> None:

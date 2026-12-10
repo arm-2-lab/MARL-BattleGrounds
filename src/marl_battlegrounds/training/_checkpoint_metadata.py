@@ -13,11 +13,20 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
 
 from marl_battlegrounds._task_settings import TASK_NAMES, TaskName
+from marl_battlegrounds.baselines.agent_models.config import (
+    AgentModelConfig,
+    HyperMARLConfig,
+    acting_settings,
+    read_agent_model,
+    read_hypermarl_config,
+    saved_hypermarl,
+)
 from marl_battlegrounds.baselines.config import (
     ACTION_SCHEMA_VERSION,
     ACTOR_INPUT_SCHEMA_VERSION,
@@ -484,6 +493,32 @@ def _actor_messages(details: dict[str, Any]) -> str:
     return _config_messages(details["metadata"]["config"])
 
 
+def _config_agent_model(config: object) -> AgentModelConfig | None:
+    """Read a saved learner config's PPO ``agent_model``; absence is None."""
+    return read_agent_model(_settings_block(config).get("agent_model"))
+
+
+def _actor_agent_model(details: dict[str, Any]) -> AgentModelConfig | None:
+    """Read a saved actor or learner description's ``agent_model``; absence is None."""
+    if details["kind"] == "actor":
+        return read_agent_model(details.get("agent_model"))
+    return _config_agent_model(details["metadata"]["config"])
+
+
+def _config_hypermarl(config: object) -> HyperMARLConfig | None:
+    """Read a saved learner config's enabled PPO ``hypermarl``, or None."""
+    cfg = read_hypermarl_config(_settings_block(config).get("hypermarl"))
+    return cfg if (cfg is not None and cfg.enabled) else None
+
+
+def _actor_hypermarl(details: dict[str, Any]) -> HyperMARLConfig | None:
+    """Read a saved actor or learner description's enabled ``hypermarl``; else None."""
+    if details["kind"] == "actor":
+        cfg = read_hypermarl_config(details.get("hypermarl"))
+        return cfg if (cfg is not None and cfg.enabled) else None
+    return _config_hypermarl(details["metadata"]["config"])
+
+
 def _actor_greedy(details: dict[str, Any]) -> bool:
     """Read whether a saved PPO actor plays its most likely legal action.
 
@@ -690,6 +725,10 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
         required.add("message_rounds")
     if details["kind"] == "actor" and "greedy" in details:
         required.add("greedy")
+    if details["kind"] == "actor" and "agent_model" in details:
+        required.add("agent_model")
+    if details["kind"] == "actor" and "hypermarl" in details:
+        required.add("hypermarl")
     if set(details) != required:
         raise ValueError("Checkpoint description fields differ from its schema")
     _actor_parameter_sharing(details)
@@ -703,6 +742,10 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
         _actor_greedy(details) and not is_ppo_method(method)
     ):
         raise ValueError("Only greedy PPO actors carry a greedy choice")
+    if _actor_agent_model(details) is not None and not is_ppo_method(method):
+        raise ValueError("Only PPO models have an agent model")
+    if _actor_hypermarl(details) is not None and not is_ppo_method(method):
+        raise ValueError("Only PPO models have HyperMARL heads")
     if method in ("qmix", "pqn_vdn") and details["kind"] == "actor":
         steps = _object(details["metadata"], "Actor provenance").get("optimizer_steps")
         if (
@@ -1016,6 +1059,8 @@ def _check_actor_origin(actor: dict[str, Any], learner: dict[str, Any]) -> None:
         or _actor_messages(actor) != _actor_messages(learner)
         or _actor_message_rounds(actor) != _actor_message_rounds(learner)
         or _actor_greedy(actor) != _actor_greedy(learner)
+        or _actor_agent_model(actor) != _actor_agent_model(learner)
+        or _actor_hypermarl(actor) != _actor_hypermarl(learner)
     ):
         raise ValueError("Saved actor differs from its originating checkpoint")
 
@@ -1046,6 +1091,46 @@ def _inference_digest(details: dict[str, Any]) -> str:
     are different Systems; a sampled actor adds no key. A synthetic historical
     MAPPO identity may omit schemas; saved artifacts cannot omit it.
     """
+    agent_model = _actor_agent_model(details)
+    if agent_model is not None:
+        host = {key: value for key, value in details.items() if key != "agent_model"}
+        if details["kind"] == "learner":
+            cfg = dict(details["metadata"]["config"])
+            if isinstance(cfg.get("ppo"), Mapping):
+                ppo_block = dict(cfg["ppo"])
+                ppo_block.pop("agent_model", None)
+                cfg["ppo"] = ppo_block
+            host["metadata"] = {**details["metadata"], "config": cfg}
+        return sha256(
+            _json_bytes(
+                {
+                    "kind": "agent_model_inference",
+                    "version": 1,
+                    "host": _inference_digest(host),
+                    "agent_model": acting_settings(agent_model),
+                }
+            )
+        ).hexdigest()
+    hypermarl = _actor_hypermarl(details)
+    if hypermarl is not None:
+        host = {key: value for key, value in details.items() if key != "hypermarl"}
+        if details["kind"] == "learner":
+            cfg = dict(details["metadata"]["config"])
+            if isinstance(cfg.get("ppo"), Mapping):
+                ppo_block = dict(cfg["ppo"])
+                ppo_block.pop("hypermarl", None)
+                cfg["ppo"] = ppo_block
+            host["metadata"] = {**details["metadata"], "config": cfg}
+        return sha256(
+            _json_bytes(
+                {
+                    "kind": "hypermarl_inference",
+                    "version": 1,
+                    "host": _inference_digest(host),
+                    "hypermarl": saved_hypermarl(hypermarl),
+                }
+            )
+        ).hexdigest()
     scale = _actor_input_scale(details)
     frame = _actor_spawn_frame(details)
     method = _schema_method(details.get("schemas", _SCHEMAS))

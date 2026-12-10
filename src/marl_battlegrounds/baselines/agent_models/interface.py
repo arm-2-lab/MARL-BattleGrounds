@@ -16,6 +16,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, NamedTuple, Protocol, cast
 
+import jax
+import optax  # pyright: ignore[reportMissingTypeStubs]
 from jax import Array
 
 type Tree = Any
@@ -41,6 +43,7 @@ class GameSizes(NamedTuple):
     slots: int = 10
     actions: int = 198
     observation: int = 1480
+    team_agents: int = 5
 
     @property
     def observations(self) -> int:
@@ -207,6 +210,10 @@ class AgentModelBase:
         """Number of optimizer steps per pass over a rollout."""
         return host_minibatches
 
+    def epochs(self, host_epochs: int) -> int:
+        """Number of optimization epochs per rollout given ``host_epochs``."""
+        return host_epochs
+
     @property
     def sampled(self) -> bool:
         """Whether the embedding joined to the host is stochastically sampled."""
@@ -287,6 +294,10 @@ class AgentModel(Protocol):
         """Optimizer steps per epoch given ``host_minibatches``."""
         ...
 
+    def epochs(self, host_epochs: int) -> int:
+        """Optimization epochs per rollout given ``host_epochs``."""
+        ...
+
     def clip_labels(self) -> ModelParams:
         """Prefix pytree naming each parameter leaf's gradient-clipping group."""
         ...
@@ -315,3 +326,57 @@ class AgentModel(Protocol):
     ) -> tuple[Array, dict[str, Array]]:
         """Return scalar modeling loss and per-part metric dictionary."""
         ...
+
+
+def clipped_adam(
+    learning_rate: float, grad_norm_clip: float, adam_eps: float = 1e-8
+) -> optax.GradientTransformation:
+    """Build the single shared clipped-Adam optimizer used by all agent models.
+
+    Parameters
+    ----------
+    learning_rate : float
+        Positive Adam step size.
+    grad_norm_clip : float
+        Positive global L2 gradient-norm clip threshold.
+    adam_eps : float, default=1e-8
+        Positive Adam denominator epsilon.
+
+    Returns
+    -------
+    optax.GradientTransformation
+        Chained ``optax.clip_by_global_norm(grad_norm_clip)`` and
+        ``optax.adam(learning_rate=learning_rate, eps=adam_eps)``.
+    """
+    return optax.chain(
+        optax.clip_by_global_norm(grad_norm_clip),
+        optax.adam(learning_rate=learning_rate, eps=adam_eps),
+    )
+
+
+def build_agent_model_optimizer(model: AgentModel) -> optax.GradientTransformation:
+    """Build the per-clipping-group clipped-Adam optimizer for an ``AgentModel``.
+
+    Parameters
+    ----------
+    model : AgentModel
+        Frozen agent-modeling method supplying ``clip_labels()``,
+        ``learning_rate``, ``grad_norm_clip``, and ``adam_eps``.
+
+    Returns
+    -------
+    optax.GradientTransformation
+        ``optax.multi_transform`` assigning every clipping group in
+        ``model.clip_labels()`` its own ``clipped_adam`` transformation.
+    """
+    labels = model.clip_labels()
+    names = sorted(set(jax.tree.leaves(labels)))
+    return optax.multi_transform(
+        {
+            name: clipped_adam(
+                model.learning_rate, model.grad_norm_clip, model.adam_eps
+            )
+            for name in names
+        },
+        labels,
+    )

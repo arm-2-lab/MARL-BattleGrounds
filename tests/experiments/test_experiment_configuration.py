@@ -12,7 +12,8 @@ HAPPO's method group adds one actor per class and TarMAC's lists its message
 choices.
 Cover all original fields (plus actor retention, the Q methods' reward_scale,
 PQN normalization, TarMAC's messages and message_rounds, PPO's
-critic_use_uncontrolled and greedy_eval, and validation_maps, task and
+critic_use_uncontrolled, greedy_eval, agent_model, bm_poam, hypermarl and
+aux_ppo, and validation_maps, task and
 validate_training_partners, whose defaults are left out of saved configs),
 eight method groups,
 complete pool replacement, ordinary Hydra overrides and rejection paths. Each method's
@@ -232,8 +233,9 @@ def test_original_census_and_generated_presets_do_not_drift() -> None:
     # Original 88 fields, opt-in actor retention, QMIX and PQN reward_scale,
     # PQN normalization, the validation map choice, the task, TarMAC's
     # messages and message_rounds, the MAPPO critic's agent_specific_state,
-    # the training-partner check and PPO's critic_use_uncontrolled and greedy_eval.
-    assert len(FIELDS) == 100
+    # the training-partner check, PPO's critic_use_uncontrolled and greedy_eval,
+    # and PPO's optional agent_model, bm_poam, hypermarl and aux_ppo settings.
+    assert len(FIELDS) == 104
     result = subprocess.run(
         [
             sys.executable,

@@ -27,6 +27,11 @@
   },
   "reserved_reason": "Hosted CI runs Pyright before the tests of shard 19.",
   "files": {
+    "tests/baselines/agent_models/test_bm_poam.py": 24,
+    "tests/baselines/agent_models/test_host_wiring.py": 1346,
+    "tests/baselines/agent_models/test_hypermarl.py": 30,
+    "tests/baselines/agent_models/test_mix_and_aux_ppo.py": 60,
+    "tests/baselines/agent_models/test_poam.py": 24,
     "tests/baselines/test_baseline_actions.py": 31,
     "tests/baselines/test_baseline_actor_steps.py": 494,
     "tests/baselines/test_baseline_agent_specific_critic.py": 172,

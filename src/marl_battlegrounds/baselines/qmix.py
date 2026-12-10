@@ -40,7 +40,7 @@ in MARL-BGs.
 
 import dataclasses
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
@@ -119,10 +119,12 @@ from marl_battlegrounds.baselines.ppo import (
     _declare_oracle_step,  # pyright: ignore[reportPrivateUsage]
     _group_dense,  # pyright: ignore[reportPrivateUsage]
     _group_gru,  # pyright: ignore[reportPrivateUsage]
-    _group_handed,  # pyright: ignore[reportPrivateUsage]
+    _group_joined,  # pyright: ignore[reportPrivateUsage]
     _grouped_actor_inputs,  # pyright: ignore[reportPrivateUsage]
+    _handed_blocks,  # pyright: ignore[reportPrivateUsage]
     _handed_features,  # pyright: ignore[reportPrivateUsage]
     _input_scale,  # pyright: ignore[reportPrivateUsage]
+    _merge_joined,  # pyright: ignore[reportPrivateUsage]
     _parameter_sharing,  # pyright: ignore[reportPrivateUsage]
     _scanned_gru,  # pyright: ignore[reportPrivateUsage]
     _spawn_frame,  # pyright: ignore[reportPrivateUsage]
@@ -384,6 +386,7 @@ class RecurrentQNetwork(nn.Module):
         *,
         actor_group: Array | None = None,
         handed: Array | None = None,
+        joined: Mapping[str, Array] | None = None,
     ) -> tuple[Array, Array]:
         """Read feature sequences with independent actor memory.
 
@@ -404,8 +407,11 @@ class RecurrentQNetwork(nn.Module):
             leading axis of five independent actor groups. None keeps the
             shared network. Initialize groups by mapping the shared init.
         handed : Array or None, default=None
-            Optional float32 (T,E,5,K) current-action oracle block. It enters
-            the post-memory layer only (MLPTorso in baselines/ppo.py), never the
+            Optional float32 (T,E,5,K) current-action oracle block, equivalent
+            to ``joined={"handed": handed}``; enters the post-memory layer only.
+        joined : mapping of str to Array, or None, default=None
+            Optional float32 (T,E,5,K) blocks by name (MLPTorso in
+            baselines/ppo.py). They enter the post-memory layer only, never the
             memory. None, the default, adds no parameter.
 
         Returns
@@ -417,9 +423,10 @@ class RecurrentQNetwork(nn.Module):
         Raises
         ------
         ValueError
-            input_scale is not a finite positive real number, or handed does
-            not match whether the variables hold a "handed" weight.
+            input_scale is not a finite positive real number, or joined does
+            not match the weights the variables hold.
         """
+        joined = _merge_joined(joined, handed)
         scale = _input_scale(self.input_scale)
         if scale != 1.0:
             features = features * scale
@@ -437,12 +444,12 @@ class RecurrentQNetwork(nn.Module):
                 actor_group,
             )
             x = nn.relu(
-                _group_handed(
+                _group_joined(
                     _group_dense(
                         embedding, params["post_torso"]["Dense_0"], actor_group
                     ),
                     params["post_torso"],
-                    handed,
+                    joined,
                     actor_group,
                 )
             )
@@ -452,7 +459,7 @@ class RecurrentQNetwork(nn.Module):
             carry, (embedding, resets, valid)
         )
         embedding = MLPTorso((QMIX_HIDDEN_SIZE,), name="post_torso")(
-            embedding, handed=handed
+            embedding, joined=joined
         )
         values = nn.Dense(NUM_ACTIONS, kernel_init=nn.initializers.orthogonal(0.01))(
             embedding
@@ -1078,7 +1085,7 @@ def _q_step(  # pyright: ignore[reportUnusedFunction] - Used by the current-acti
             features[None],
             starts[None],
             valid[None],
-            handed=None if block is None else block[None],
+            joined=_handed_blocks(None if block is None else block[None]),
         ),
     )
     return _epsilon_greedy_step(
@@ -1319,7 +1326,7 @@ def _grouped_q_step(
             starts[None],
             valid[None],
             actor_group=groups[None],
-            handed=None if block is None else block[None],
+            joined=_handed_blocks(None if block is None else block[None]),
         ),
     )
     return _epsilon_greedy_step(

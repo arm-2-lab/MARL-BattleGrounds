@@ -7,8 +7,9 @@ PQNConfig accepts only finite positive real numbers and PQNConfig's
 whose rewards were multiplied by 10, for both QMIX and PQN-VDN, and differs
 from the unscaled update. ``saved_settings`` leaves these later settings out
 while they hold the value older runs used (and PPOConfig's ``messages`` while
-it holds "attention", and its ``critic_use_uncontrolled`` and ``greedy_eval``
-while False), so config_to_dict keeps historical
+it holds "attention", its ``critic_use_uncontrolled`` and ``greedy_eval``
+while False, and its ``agent_model``, ``bm_poam``, ``hypermarl`` and
+``aux_ppo`` while None), so config_to_dict keeps historical
 bytes, and the checkpoint settings checks accept a block saved before the
 settings existed or one stating their old values, while a changed value is
 written, read back and rejected against the old block. A LayerNorm network
@@ -198,6 +199,10 @@ def test_saved_settings_keep_old_bytes_and_old_blocks_still_match() -> None:
             "agent_specific_state",
             "critic_use_uncontrolled",
             "greedy_eval",
+            "agent_model",
+            "bm_poam",
+            "hypermarl",
+            "aux_ppo",
         )
     }
     old_qmix, old_pqn = (

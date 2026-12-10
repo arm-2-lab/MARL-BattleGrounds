@@ -1340,6 +1340,18 @@ def _export_builtin(folder: Path, path: Path) -> Path:
             f"{folder} plays its most likely action; format 1 PPO models always "
             "sample, so share or load the actor folder instead"
         )
+    if details.get("agent_model") is not None:
+        raise ValueError(
+            f"{folder} was trained with an agent model (PPOConfig.agent_model); "
+            "format 1 exports do not carry agent-model encoders, so share or load "
+            "the actor folder instead"
+        )
+    if details.get("hypermarl") is not None:
+        raise ValueError(
+            f"{folder} was trained with HyperMARL (PPOConfig.hypermarl); format 1 "
+            "exports do not carry hypernetwork heads, so share or load the actor "
+            "folder instead"
+        )
     settings = {
         "input_scale": _actor_input_scale(details),
         "spawn_frame": _actor_spawn_frame(details),

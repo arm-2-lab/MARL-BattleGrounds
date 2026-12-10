@@ -21,3 +21,7 @@ ppo:
   parameter_sharing: all
   critic_use_uncontrolled: false
   greedy_eval: false
+  agent_model: null
+  bm_poam: null
+  hypermarl: null
+  aux_ppo: null

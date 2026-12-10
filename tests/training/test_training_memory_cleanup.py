@@ -122,6 +122,10 @@ def _writer_owner(tmp_path: Path) -> Any:  # noqa: ANN401
         messages="attention",
         message_rounds=1,
         greedy_eval=False,
+        agent_model=None,
+        bm_poam=None,
+        hypermarl=None,
+        aux_ppo=None,
     )
     owner.config = SimpleNamespace(
         method="mappo",
@@ -256,7 +260,13 @@ def test_update_branches_drop_old_owners_before_cleanup(
         total_env_steps=2,
         checkpoint_interval_updates=10,
         checkpoint_env_steps=(),
-        ppo=SimpleNamespace(value_normalization=True),
+        ppo=SimpleNamespace(
+            value_normalization=True,
+            agent_model=None,
+            bm_poam=None,
+            hypermarl=None,
+            aux_ppo=None,
+        ),
     )
     owner.qmix = object() if method == "qmix" else None
     owner.pqn = object() if method == "pqn_vdn" else None

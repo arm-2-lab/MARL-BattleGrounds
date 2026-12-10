@@ -1,6 +1,8 @@
 """Encode permitted actor inputs and separate physical training state.
 
-The two encoders provide fixed float32 feature layouts for baseline networks.
+The actor and training-state encoders provide fixed float32 feature layouts for
+baseline networks; a third, encode_observation_target, gives an agent-modeling
+method's training targets, with every number divided by a bound the game states.
 spawn_frame_flag names the rows a baseline reflects before encoding when its
 spawn frame is "left"; "world" encodes raw coordinates.
 team_obstacle_partners makes the obstacle mirror decision once per game for a
@@ -34,7 +36,7 @@ therefore not a lossless serialization of the full supported Core integer range.
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import cast
+from typing import NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -53,20 +55,32 @@ from marl_battlegrounds.baselines.config import (
 from marl_battlegrounds.baselines.config import (
     training_state_schema as training_state_schema,
 )
+from marl_battlegrounds.core import combat
+from marl_battlegrounds.core import types as core_types
 from marl_battlegrounds.core.types import (
     AGENT_FEATURE_ACTIVE,
     AGENT_FEATURE_CLASS_ID,
+    AGENT_FEATURE_EFFECTIVE_MOVEMENT_SPEED,
+    AGENT_FEATURE_X,
+    AGENT_FEATURE_Y,
     CONTEXT_FEATURE_ACTIVE_OBJECTIVE_COUNT,
+    CONTEXT_FEATURE_ALLY_TEAM_SIZE,
     CONTEXT_FEATURE_CTF_ALLY_SCORE,
     CONTEXT_FEATURE_CTF_ENEMY_SCORE,
     CONTEXT_FEATURE_CTF_SCORE_THRESHOLD,
+    CONTEXT_FEATURE_CURRENT_TIMESTEP,
+    CONTEXT_FEATURE_ENEMY_TEAM_SIZE,
+    CONTEXT_FEATURE_EPISODE_HORIZON,
     CONTEXT_FEATURE_IS_CTF,
     CONTEXT_FEATURE_IS_KOTH,
     CONTEXT_FEATURE_IS_TDM,
     CONTEXT_FEATURE_KOTH_ALLY_SCORE,
     CONTEXT_FEATURE_KOTH_ENEMY_SCORE,
     CONTEXT_FEATURE_KOTH_SCORE_THRESHOLD,
+    CONTEXT_FEATURE_MAP_HEIGHT,
     CONTEXT_FEATURE_MAP_WIDTH,
+    CONTEXT_FEATURE_TDM_ALLY_SCORE,
+    CONTEXT_FEATURE_TDM_ENEMY_SCORE,
     CONTEXT_FEATURE_TDM_RED_ZONE_DEPTH,
     CONTEXT_FEATURE_TDM_SCORE_THRESHOLD,
     MAX_AGENT_SLOTS,
@@ -76,12 +90,20 @@ from marl_battlegrounds.core.types import (
     NUM_TARGET_ACTIONS,
     NUM_ULTIMATE_ACTIONS,
     OBSTACLE_FEATURE_ACTIVE,
+    OBSTACLE_FEATURE_HEIGHT,
+    OBSTACLE_FEATURE_RADIUS,
+    OBSTACLE_FEATURE_THETA,
     OBSTACLE_FEATURE_TYPE,
+    OBSTACLE_FEATURE_WIDTH,
+    OBSTACLE_FEATURE_X,
+    OBSTACLE_FEATURE_Y,
     OBSTACLE_TYPE_WALL,
     TASK_MODE_CTF,
     TEAM_B_ID,
+    UNIT_FEATURES,
     EnvConfig,
     EnvState,
+    Observation,
     PreviousTimestepActionObservation,
 )
 from marl_battlegrounds.policies.input import (
@@ -704,6 +726,41 @@ def _pack(
     ).astype(jnp.float32)
 
 
+def _observation_fields(
+    inputs: object, layout: _Layout, leading: tuple[int, ...]
+) -> dict[str, Array]:
+    """Check and encode the fields one layout reads from one agent's observation.
+
+    inputs holds an ``observation`` attribute (an ActorInput, or _ObservationOnly);
+    layout is an actor layout or _OBSERVATION_LAYOUT; leading are the shared axes.
+    Return every layout field by name, checked, with the observation's class IDs,
+    obstacle types and own index turned into masked indicators. Fields outside the
+    observation (the shared source bank) are only checked.
+    """
+    fields = {
+        name: _checked_array(_read_field(inputs, name), leading, shape, name)
+        for name, shape, _ in layout
+    }
+    self_name = "observation.self_features"
+    active = fields[self_name][..., AGENT_FEATURE_ACTIVE] > 0
+    fields[self_name] = _unit_features(fields[self_name], active)
+    for relation in ("ally", "enemy"):
+        name = f"observation.{relation}_unit_features"
+        fields[name] = _unit_features(
+            fields[name], fields[f"observation.{relation}_visibility_mask"]
+        )
+    obstacle_name = "observation.map_obstacle_features"
+    fields[obstacle_name] = _obstacle_features(fields[obstacle_name])
+    roster = "observation.spawn_lifecycle."
+    class_name = roster + "class_ids_by_agent_by_team"
+    fields[class_name] = _categories(
+        fields[class_name], NUM_CLASSES, fields[roster + "active_mask_by_agent_by_team"]
+    )
+    index_name = "observation.self_ally_index"
+    fields[index_name] = _categories(fields[index_name], MAX_AGENTS_PER_TEAM, active)
+    return fields
+
+
 def encode_actor_inputs(inputs: ActorInput) -> Array:
     """Turn each actor's permitted current input into 5,165 float32 features.
 
@@ -749,27 +806,7 @@ def encode_actor_inputs(inputs: ActorInput) -> Array:
     """
     layout = _ACTOR_LAYOUTS[_view_schema(inputs)]
     leading = inputs.observation.self_features.shape[:-1]
-    fields = {
-        name: _checked_array(_read_field(inputs, name), leading, shape, name)
-        for name, shape, _ in layout
-    }
-    self_name = "observation.self_features"
-    active = fields[self_name][..., AGENT_FEATURE_ACTIVE] > 0
-    fields[self_name] = _unit_features(fields[self_name], active)
-    for relation in ("ally", "enemy"):
-        name = f"observation.{relation}_unit_features"
-        fields[name] = _unit_features(
-            fields[name], fields[f"observation.{relation}_visibility_mask"]
-        )
-    obstacle_name = "observation.map_obstacle_features"
-    fields[obstacle_name] = _obstacle_features(fields[obstacle_name])
-    roster = "observation.spawn_lifecycle."
-    class_name = roster + "class_ids_by_agent_by_team"
-    fields[class_name] = _categories(
-        fields[class_name], NUM_CLASSES, fields[roster + "active_mask_by_agent_by_team"]
-    )
-    index_name = "observation.self_ally_index"
-    fields[index_name] = _categories(fields[index_name], MAX_AGENTS_PER_TEAM, active)
+    fields = _observation_fields(inputs, layout, leading)
     permission = fields["source_availability"]
     visibility_name = "source_bank.unit_visibility_by_source_and_candidate"
     visibility = fields[visibility_name] & permission[..., :, None]
@@ -781,6 +818,253 @@ def encode_actor_inputs(inputs: ActorInput) -> Array:
         permission[..., :, None, None], fields[objective_name], 0.0
     )
     return _pack(fields, layout, leading)
+
+
+_OBSERVATION_LAYOUT: _Layout = tuple(
+    entry for entry in _ACTOR_LAYOUT if entry[0].startswith("observation.")
+)
+"""The fields of one agent's own observation, in the actor layout's order."""
+
+OBSERVATION_TARGET_SIZE = sum(width for _, _, width in _OBSERVATION_LAYOUT)
+"""Width of encode_observation_target's vector (1,480)."""
+
+
+class _ObservationOnly(NamedTuple):
+    """One agent's observation under the attribute name the layouts read."""
+
+    observation: Observation
+
+
+def _unit_bounds() -> Array:
+    """The largest value of each raw unit column in any game, float32 (58,).
+
+    Every value is Core's own: a class table's largest entry, an effect's duration
+    or multiplier, or 1 for flags, class IDs (encoded as categories, never divided)
+    and multipliers that never pass 1. X, Y and the effective movement speed get 1
+    here because their bounds belong to one game (``_scaled_units`` applies them).
+    """
+    cooldown = jnp.max(combat.ULTIMATE_COOLDOWN_BY_CLASS)
+    health = jnp.max(combat.MAX_HEALTH_BY_CLASS)
+    delay = jnp.max(combat.OUT_OF_COMBAT_DELAY_STEPS_BY_CLASS)
+    slow = {
+        "WARRIOR_CHARGE": combat.WARRIOR_CHARGE_SLOW_DURATION_TICKS,
+        "HUNTER_BASIC": combat.HUNTER_BASIC_SLOW_DURATION_TICKS,
+        "ROGUE_POISON": combat.ROGUE_POISON_SLOW_DURATION_TICKS,
+    }
+    stun = {
+        "WARRIOR_CHARGE": combat.WARRIOR_CHARGE_STUN_DURATION_TICKS,
+        "HUNTER_TRAP": combat.HUNTER_TRAP_STUN_DURATION_TICKS,
+        "ROGUE_POISON": combat.ROGUE_POISON_STUN_DURATION_TICKS,
+    }
+    capability = "CAPABILITY_"
+    bounds: dict[str, Array | float] = {
+        "RADIUS": jnp.max(combat.BODY_RADIUS_BY_CLASS),
+        "BASE_MOVEMENT_SPEED": jnp.max(combat.BASE_MOVEMENT_SPEED_BY_CLASS),
+        "OBSERVATION_RADIUS": jnp.max(combat.OBSERVATION_RADIUS_BY_CLASS),
+        "BASIC_INTERACTION_RADIUS": jnp.max(combat.BASIC_INTERACTION_RADIUS_BY_CLASS),
+        "ULTIMATE_INTERACTION_RADIUS": jnp.max(
+            combat.ULTIMATE_INTERACTION_RADIUS_BY_CLASS
+        ),
+        "CURRENT_HEALTH": health,
+        "MAX_HEALTH": health,
+        "ULTIMATE_COOLDOWN_REMAINING": cooldown,
+        "ANTI_HEAL_ROGUE_POISON_DURATION": combat.ROGUE_POISON_ANTI_HEAL_DURATION_TICKS,
+        "DAMAGE_AMPLIFICATION_MAGE_BURST_DURATION": (
+            combat.MAGE_BURST_DAMAGE_DURATION_TICKS
+        ),
+        "SLOW_FLOOR_PRIEST_BLESSING_OF_FREEDOM_DURATION": (
+            combat.PRIEST_HEAL_SPEED_FLOOR_DURATION_TICKS
+        ),
+        "STEPS_UNTIL_OUT_OF_COMBAT": delay,
+        "DAMAGE_AMPLIFICATION_MAGE_AURA_MULTIPLIER": (
+            combat.MAGE_DAMAGE_AMPLIFICATION_AURA_MULTIPLIER_CEILING
+        ),
+        capability + "BASIC_DAMAGE": jnp.max(combat.BASIC_DAMAGE_BY_CLASS),
+        capability + "BASIC_HEALING": jnp.max(combat.BASIC_HEALING_BY_CLASS),
+        capability + "ULTIMATE_COOLDOWN_DURATION": cooldown,
+        capability + "ANTI_HEAL_ROGUE_POISON_DURATION": (
+            combat.ROGUE_POISON_ANTI_HEAL_DURATION_TICKS
+        ),
+        capability + "DAMAGE_AMPLIFICATION_MAGE_BURST_DURATION": (
+            combat.MAGE_BURST_DAMAGE_DURATION_TICKS
+        ),
+        capability + "DAMAGE_AMPLIFICATION_MAGE_BURST_MULTIPLIER": (
+            combat.MAGE_BURST_DAMAGE_MULTIPLIER
+        ),
+        capability + "SLOW_FLOOR_PRIEST_BLESSING_OF_FREEDOM_DURATION": (
+            combat.PRIEST_HEAL_SPEED_FLOOR_DURATION_TICKS
+        ),
+        capability + "DAMAGE_AMPLIFICATION_MAGE_AURA_RADIUS": (
+            combat.MAGE_DAMAGE_AMPLIFICATION_AURA_RADIUS
+        ),
+        capability + "DAMAGE_AMPLIFICATION_MAGE_AURA_MULTIPLIER": (
+            combat.MAGE_DAMAGE_AMPLIFICATION_AURA_MULTIPLIER
+        ),
+        capability + "DAMAGE_MITIGATION_WARRIOR_AURA_RADIUS": (
+            combat.WARRIOR_DAMAGE_MITIGATION_AURA_RADIUS
+        ),
+        capability + "ULTIMATE_HEALING": jnp.max(combat.ULTIMATE_HEALING_BY_CLASS),
+        capability + "ULTIMATE_DAMAGE": jnp.max(combat.ULTIMATE_DAMAGE_BY_CLASS),
+        capability + "OUT_OF_COMBAT_DELAY_STEPS": delay,
+        capability + "OUT_OF_COMBAT_HEALTH_REGEN_FRACTION_PER_STEP": jnp.max(
+            combat.OUT_OF_COMBAT_HEALTH_REGENERATION_FRACTION_PER_STEP_BY_CLASS
+        ),
+    }
+    for prefix in ("", capability):
+        for effect, ticks in slow.items():
+            bounds[f"{prefix}SLOW_{effect}_DURATION"] = ticks
+        for effect, ticks in stun.items():
+            bounds[f"{prefix}STUN_{effect}_DURATION"] = ticks
+    table = jnp.ones(UNIT_FEATURES, jnp.float32)
+    for name, bound in bounds.items():
+        table = table.at[getattr(core_types, f"AGENT_FEATURE_{name}")].set(bound)
+    return table
+
+
+def _over(values: Array, bound: Array) -> Array:
+    """Divide values by their bound; 0 where the bound is 0 (the value is then 0)."""
+    return jnp.where(bound > 0, values / jnp.where(bound > 0, bound, 1), 0).astype(
+        jnp.float32
+    )
+
+
+def _scaled_units(values: Array, observation: Observation) -> Array:
+    """Scale raw unit rows ending in (rows, 58), or (58,), to [0, 1] values.
+
+    values' leading axes match observation's. X and Y are divided by the game's map
+    size and the effective movement speed by the larger of the fastest class's base
+    speed and the game's spawn-shield speed; every other column by _unit_bounds.
+    """
+    context = observation.context_features
+    bounds = jnp.broadcast_to(_unit_bounds(), (*context.shape[:-1], UNIT_FEATURES))
+    speed = jnp.maximum(
+        jnp.max(combat.BASE_MOVEMENT_SPEED_BY_CLASS),
+        observation.spawn_lifecycle.spawn_shield_speed_by_agent,
+    )
+    bounds = (
+        bounds.at[..., AGENT_FEATURE_X]
+        .set(context[..., CONTEXT_FEATURE_MAP_WIDTH])
+        .at[..., AGENT_FEATURE_Y]
+        .set(context[..., CONTEXT_FEATURE_MAP_HEIGHT])
+        .at[..., AGENT_FEATURE_EFFECTIVE_MOVEMENT_SPEED]
+        .set(speed)
+    )
+    if values.ndim > context.ndim:
+        bounds = bounds[..., None, :]
+    return _over(values, bounds)
+
+
+def _scaled_observation(observation: Observation) -> Observation:
+    """Divide every numeric field of Team Deathmatch observation rows by its largest
+    possible value in that game.
+
+    The largest values come from Core's tables and from the game's own settings in the
+    row (map size, tick limit, score threshold, shield and wave settings), never from
+    data. Flags, one-hots, class IDs, obstacle types and objective rows (zero in Team
+    Deathmatch) are unchanged. Every result lies in [0, 1], except an obstacle's angle,
+    which lies in [-1, 1].
+    """
+    context, lifecycle = observation.context_features, observation.spawn_lifecycle
+    width = context[..., CONTEXT_FEATURE_MAP_WIDTH]
+    height = context[..., CONTEXT_FEATURE_MAP_HEIGHT]
+    threshold = context[..., CONTEXT_FEATURE_TDM_SCORE_THRESHOLD]
+    arena = jnp.maximum(width, height)
+    teams = jnp.full_like(width, MAX_AGENTS_PER_TEAM)
+    context_bounds = jnp.ones_like(context)
+    for column, bound in {
+        CONTEXT_FEATURE_CURRENT_TIMESTEP: context[..., CONTEXT_FEATURE_EPISODE_HORIZON],
+        CONTEXT_FEATURE_EPISODE_HORIZON: context[..., CONTEXT_FEATURE_EPISODE_HORIZON],
+        CONTEXT_FEATURE_MAP_WIDTH: arena,
+        CONTEXT_FEATURE_MAP_HEIGHT: arena,
+        CONTEXT_FEATURE_ALLY_TEAM_SIZE: teams,
+        CONTEXT_FEATURE_ENEMY_TEAM_SIZE: teams,
+        CONTEXT_FEATURE_TDM_ALLY_SCORE: threshold,
+        CONTEXT_FEATURE_TDM_ENEMY_SCORE: threshold,
+        CONTEXT_FEATURE_TDM_SCORE_THRESHOLD: threshold,
+        CONTEXT_FEATURE_TDM_RED_ZONE_DEPTH: arena,
+    }.items():
+        context_bounds = context_bounds.at[..., column].set(bound)
+    obstacles = observation.map_obstacle_features
+    obstacle_bounds = jnp.ones_like(obstacles[..., :1, :])
+    for column, bound in {
+        OBSTACLE_FEATURE_X: width,
+        OBSTACLE_FEATURE_Y: height,
+        OBSTACLE_FEATURE_RADIUS: arena,
+        OBSTACLE_FEATURE_WIDTH: arena,
+        OBSTACLE_FEATURE_HEIGHT: arena,
+        OBSTACLE_FEATURE_THETA: jnp.full_like(width, jnp.pi),
+    }.items():
+        obstacle_bounds = obstacle_bounds.at[..., 0, column].set(bound)
+    pads = lifecycle.spawn_pad_positions_by_agent_by_team
+    pad_bounds = jnp.stack((width, height), axis=-1)[..., None, None, :]
+    shield = lifecycle.spawn_shield_configured_duration_by_agent
+    speed = jnp.maximum(
+        jnp.max(combat.BASE_MOVEMENT_SPEED_BY_CLASS),
+        lifecycle.spawn_shield_speed_by_agent,
+    )
+    period = lifecycle.respawn_wave_period_step_count_by_agent_by_team
+    return observation._replace(
+        self_features=_scaled_units(observation.self_features, observation),
+        ally_unit_features=_scaled_units(observation.ally_unit_features, observation),
+        enemy_unit_features=_scaled_units(observation.enemy_unit_features, observation),
+        map_obstacle_features=_over(obstacles, obstacle_bounds),
+        context_features=_over(context, context_bounds),
+        spawn_lifecycle=lifecycle._replace(
+            spawn_pad_positions_by_agent_by_team=_over(pads, pad_bounds),
+            spawn_shield_actual_durations_by_agent_by_team=_over(
+                lifecycle.spawn_shield_actual_durations_by_agent_by_team,
+                shield[..., None, None],
+            ),
+            spawn_shield_configured_duration_by_agent=_over(shield, shield),
+            spawn_shield_speed_by_agent=_over(
+                lifecycle.spawn_shield_speed_by_agent, speed
+            ),
+            respawn_wave_period_step_count_by_agent_by_team=_over(period, period),
+            respawn_wave_countdowns_by_agent_by_team=_over(
+                lifecycle.respawn_wave_countdowns_by_agent_by_team, period
+            ),
+        ),
+    )
+
+
+def encode_observation_target(observation: Observation) -> Array:
+    """Turn agents' own Team Deathmatch observations into scaled float32 vectors.
+
+    Parameters
+    ----------
+    observation : Observation
+        Observation rows with any leading shape L, for example (T, B, 10). Training
+        data only: a row may belong to an agent of the other team. Reflect rows with
+        ``policies.input.mirror_observation`` first when the learner plays in a
+        reflected view.
+
+    Returns
+    -------
+    Array
+        Float32 (*L, OBSERVATION_TARGET_SIZE), 1,480 values: the fields of the row's
+        own observation in the actor input layout's order, with class IDs, obstacle
+        types and the own roster index as indicators, and every numeric field divided
+        by its largest possible value in that game. Values lie in [0, 1], except an
+        obstacle's angle, in [-1, 1]. Hidden and unused rows stay zero, as the agent
+        saw them.
+
+    Raises
+    ------
+    ValueError
+        A field's static shape disagrees with the shared leading axes or the layout.
+
+    Notes
+    -----
+    For models of the other agents (baselines/agent_models), which reconstruct it in
+    training. It never enters an actor. Pure JAX: no host data checks, I/O or random
+    draws. Only Team Deathmatch's bounds are here: other modes' objective rows and
+    scores are not scaled, so TrainConfig refuses those modes (a run built by hand must
+    too).
+    """
+    leading = observation.self_features.shape[:-1]
+    rows = _ObservationOnly(_scaled_observation(observation))
+    fields = _observation_fields(rows, _OBSERVATION_LAYOUT, leading)
+    return _pack(fields, _OBSERVATION_LAYOUT, leading)
 
 
 _HANDED_PART_WIDTH = NUM_MOVE_ACTIONS + NUM_TARGET_ACTIONS + NUM_ULTIMATE_ACTIONS
@@ -932,3 +1216,66 @@ def encode_training_state(
             owners - 1, 2, owners > 0
         )
     return _pack(fields, layout, leading)
+
+
+def tdm_hypermarl_strip_slices() -> tuple[tuple[int, int], tuple[int, int]]:
+    """Return the TDM self-identity feature slices zeroed by HyperMARL.
+
+    Derives both half-open slices programmatically from ``ACTOR_FEATURE_OFFSETS``
+    on the current 5,165-feature actor layout:
+
+    1. The 6-d self-class one-hot inside ``observation.self_features``
+       (``[6:12]``).
+    2. The 5-d ``observation.self_ally_index`` one-hot (``[1475:1480]``).
+
+    Returns
+    -------
+    tuple[tuple[int, int], tuple[int, int]]
+        Half-open ``(start, end)`` feature index pairs ``((6, 12), (1475, 1480))``.
+    """
+    self_feat = ACTOR_FEATURE_OFFSETS["observation.self_features"]
+    self_ally = ACTOR_FEATURE_OFFSETS["observation.self_ally_index"]
+    assert self_feat.start is not None
+    assert self_ally.start is not None and self_ally.stop is not None
+    return (
+        (self_feat.start + 6, self_feat.start + 12),
+        (self_ally.start, self_ally.stop),
+    )
+
+
+def encode_class_capabilities() -> Array:
+    """Return the static ``(5, 13)`` physical capability table for classes 1..5.
+
+    Rows correspond to Mage, Warrior, Hunter, Rogue, and Priest in class-ID
+    order (``0..4``). Columns are the 13 continuous public class capability
+    tables in ``core.combat`` (max health, base movement speed, body radius,
+    observation radius, basic range/damage/healing, ultimate range/cooldown/
+    damage/healing, and out-of-combat delay and regeneration fraction), each
+    divided by its positive maximum across classes so every entry lies in
+    ``[0, 1]``. Contains no arbitrary slot IDs or hidden state.
+
+    Returns
+    -------
+    Array
+        Float32 array of shape ``(5, 13)`` with pairwise-distinct rows.
+    """
+    tables = (
+        combat.MAX_HEALTH_BY_CLASS,
+        combat.BASE_MOVEMENT_SPEED_BY_CLASS,
+        combat.BODY_RADIUS_BY_CLASS,
+        combat.OBSERVATION_RADIUS_BY_CLASS,
+        combat.BASIC_INTERACTION_RADIUS_BY_CLASS,
+        combat.BASIC_DAMAGE_BY_CLASS,
+        combat.BASIC_HEALING_BY_CLASS,
+        combat.ULTIMATE_INTERACTION_RADIUS_BY_CLASS,
+        combat.ULTIMATE_COOLDOWN_BY_CLASS,
+        combat.ULTIMATE_DAMAGE_BY_CLASS,
+        combat.ULTIMATE_HEALING_BY_CLASS,
+        combat.OUT_OF_COMBAT_DELAY_STEPS_BY_CLASS,
+        combat.OUT_OF_COMBAT_HEALTH_REGENERATION_FRACTION_PER_STEP_BY_CLASS,
+    )
+    cols = [
+        _over(table[1:6].astype(jnp.float32), jnp.max(table).astype(jnp.float32))
+        for table in tables
+    ]
+    return jnp.stack(cols, axis=-1)

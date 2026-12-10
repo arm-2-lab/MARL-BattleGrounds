@@ -33,6 +33,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from marl_battlegrounds._task_settings import DEFAULT_SCORE_THRESHOLDS
+from marl_battlegrounds.baselines.agent_models.config import (
+    saved_agent_model,
+    saved_hypermarl,
+    team_name,
+)
 from marl_battlegrounds.baselines.config import (
     QMIXConfig,
     pqn_planned_learning_blocks,
@@ -863,17 +868,16 @@ def _checkpoint_memory_scope() -> Generator[None]:
 
 
 def _actor_label(config: TrainConfig) -> str:
-    """Return the method label that begins a saved actor's display name.
-
-    config is the run's checked TrainConfig. Every method keeps its upper-case
-    name (for example "MAPPO" or "PQN-VDN"), so earlier display names are
-    unchanged. TarMAC uses ``tarmac_name``: "TarMAC", or "TarMAC (mean of
-    messages)" and "TarMAC (trained without messages)" for its controls, so a
-    trained control never reads as TarMAC. Host-only.
-    """
-    if config.method == "tarmac":
-        return tarmac_name(config.ppo.messages)
-    return config.method.replace("_", "-").upper()
+    """Return the method label that begins a saved actor's display name."""
+    tarmac_label = (
+        tarmac_name(config.ppo.messages) if config.method == "tarmac" else None
+    )
+    return team_name(
+        config.method,
+        config.ppo.messages,
+        config.ppo.agent_model,
+        tarmac_label=tarmac_label,
+    )
 
 
 def train(
@@ -1897,7 +1901,7 @@ def _train(
                 if config.pqn is not None
                 else current
             )
-            initial = {
+            initial: dict[str, Any] = {
                 "kind": "actor",
                 "actor_digest": tree_digest(payload),
                 "input_scale": settings.input_scale,
@@ -1905,6 +1909,14 @@ def _train(
                 "schemas": checkpoints.checkpoint_schemas(config.method, config.task),
                 "parameter_sharing": settings.parameter_sharing,
             }
+            if is_ppo_method(config.method) and config.ppo.agent_model is not None:
+                initial["agent_model"] = saved_agent_model(config.ppo.agent_model)
+            if (
+                is_ppo_method(config.method)
+                and config.ppo.hypermarl is not None
+                and config.ppo.hypermarl.enabled
+            ):
+                initial["hypermarl"] = saved_hypermarl(config.ppo.hypermarl)
             if not is_ppo_method(config.method):
                 initial.update(epsilon=0.0, tie_rule=QMIX_TIE_RULE)
             initial_digest = checkpoints._inference_digest(initial)  # pyright: ignore[reportPrivateUsage]
@@ -4487,6 +4499,8 @@ class _Run:
             messages=self.config.ppo.messages,
             message_rounds=self.config.ppo.message_rounds,
             greedy=self.config.ppo.greedy_eval,
+            agent_model=self.config.ppo.agent_model,
+            hypermarl=self.config.ppo.hypermarl,
         )
         self.host["actors"][self.checkpoint_id] = str(destination)
         self.event(
@@ -4598,6 +4612,8 @@ class _Run:
             messages=self.config.ppo.messages,
             message_rounds=self.config.ppo.message_rounds,
             greedy=self.config.ppo.greedy_eval,
+            agent_model=self.config.ppo.agent_model,
+            hypermarl=self.config.ppo.hypermarl,
         )
         self.host["past_copies"][str(capture_id)] = {
             "env_steps": steps,
@@ -5257,6 +5273,13 @@ class _Run:
                                 "factor_min",
                                 "factor_max",
                             )
+                        }
+                    )
+                if self.config.ppo.agent_model is not None:
+                    row.update(
+                        {
+                            f"agent_model_{name}": float(np.asarray(values).mean())
+                            for name, values in host_result.model_metrics.items()
                         }
                     )
                 self._write_update(row, summary)

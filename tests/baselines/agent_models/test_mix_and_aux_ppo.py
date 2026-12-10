@@ -46,6 +46,7 @@ from marl_battlegrounds.baselines.agent_models import (
     ModelParams,
     ModelRows,
     aux_ppo_param_counts,
+    build_agent_model_optimizer,
     infonce_contrast,
     match_aux_hidden_size,
     mix_extra_param_count,
@@ -62,7 +63,7 @@ MIX_META_PATH = FIXTURE_DIR / "mix_reference.json"
 
 FWD_TOL = 1e-11
 GRAD_TOL = 1e-9
-STEP_TOL = 1e-6
+STEP_TOL = 1e-7
 
 T, E, AGENTS = 4, 3, 5
 SIZES_SMALL = GameSizes(slots=8, actions=7, observation=12)
@@ -431,18 +432,8 @@ def test_mix_float64_parity_against_upstream_pytorch(case_name: str) -> None:
         )
         assert _max_rel_err_tree(grads, ref_grad) <= GRAD_TOL
 
-        # 4. Per-head clipped Adam step parity (Optax norm vs PyTorch norm+1e-6)
-        labels = model.clip_labels()
-        tx = optax.multi_transform(
-            {
-                h: optax.chain(
-                    optax.clip_by_global_norm(float(opt_cfg["grad_norm_clip"])),
-                    optax.adam(float(opt_cfg["lr"]), eps=float(opt_cfg["eps"])),
-                )
-                for h in HEADS
-            },
-            labels,
-        )
+        # 4. Per-head clipped Adam step parity via shared build_agent_model_optimizer
+        tx = build_agent_model_optimizer(model)
         updates, _ = tx.update(grads, tx.init(params), params)
         after = optax.apply_updates(params, updates)
         assert _max_rel_err_tree(after, ref_after) <= STEP_TOL

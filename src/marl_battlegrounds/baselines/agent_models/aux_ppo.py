@@ -20,13 +20,19 @@ This module has no imports from ``marl_battlegrounds.core``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite, isqrt
-from typing import Any, ClassVar, cast
+from math import isqrt
+from typing import cast
 
 import jax
 import jax.numpy as jnp
 from jax import Array
 
+from marl_battlegrounds.baselines.agent_models.config import (
+    AuxPPOConfig as AuxPPOConfig,
+)
+from marl_battlegrounds.baselines.agent_models.config import (
+    validate_aux_ppo_config as validate_aux_ppo_config,
+)
 from marl_battlegrounds.baselines.agent_models.interface import (
     MARL_BGS_SIZES,
     GameSizes,
@@ -54,84 +60,6 @@ def _check_positive_int(value: int, name: str) -> None:
     """Validate that ``value`` is a positive plain Python int."""
     if type(value) is not int or value < 1:
         raise ValueError(f"{name} must be a positive integer, got {value!r}")
-
-
-def _check_finite_float(value: float, name: str, *, allow_zero: bool = False) -> None:
-    """Validate that ``value`` is a finite positive (or nonnegative) real."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(cast(Any, value), (int, float))
-        or not isfinite(value)
-        or (value < 0.0 if allow_zero else value <= 0.0)
-    ):
-        bound = ">= 0" if allow_zero else "> 0"
-        raise ValueError(f"{name} must be a finite number {bound}, got {value!r}")
-
-
-@dataclass(frozen=True)
-class AuxPPOConfig:
-    """Configuration for the parameter-matched aux-PPO auxiliary heads.
-
-    Parameters
-    ----------
-    aux_hidden_size : int, default=128
-        Hidden width of all four training-only auxiliary decoders and the
-        contrastive reward-key network. Sized by ``match_aux_hidden_size`` to
-        match MIX's total parameter count without changing the host actor.
-    aux_loss_weight : float, default=1.0
-        Scalar weight multiplying the sum of the four auxiliary losses when
-        added to the host trunk update. Setting ``0.0`` disables auxiliary
-        gradients (and omitting ``aux_ppo`` compiles them out completely).
-    reward_horizon : int, default=5
-        Number of steps of own reward summed for the contrastive return head.
-    state_horizon : int, default=2
-        Look-ahead steps for the future-state observation head.
-    contrastive_temperature : float, default=0.2
-        InfoNCE softmax temperature for the rewards head.
-
-    Raises
-    ------
-    ValueError
-        Any integer dimension/horizon is not a positive int, or any real
-        hyperparameter is out of range.
-    """
-
-    aux_hidden_size: int = 128
-    aux_loss_weight: float = 1.0
-    reward_horizon: int = 5
-    state_horizon: int = 2
-    contrastive_temperature: float = 0.2
-    acting: ClassVar[tuple[str, ...]] = ()
-    grouped: ClassVar[bool] = True
-
-    def __post_init__(self) -> None:
-        """Validate all aux-PPO fields on construction."""
-        validate_aux_ppo_config(self)
-
-    @property
-    def lookahead(self) -> int:
-        """Number of future steps needed beyond the current training step."""
-        return max(self.reward_horizon - 1, self.state_horizon)
-
-
-def validate_aux_ppo_config(config: AuxPPOConfig) -> None:
-    """Validate every field of an ``AuxPPOConfig``.
-
-    Parameters
-    ----------
-    config : AuxPPOConfig
-        Configuration to validate.
-
-    Raises
-    ------
-    ValueError
-        Any field is invalid.
-    """
-    _check_positive_int(config.aux_hidden_size, "aux_hidden_size")
-    _check_positive_int(config.reward_horizon, "reward_horizon")
-    _check_positive_int(config.state_horizon, "state_horizon")
-    _check_finite_float(config.aux_loss_weight, "aux_loss_weight", allow_zero=True)
-    _check_finite_float(config.contrastive_temperature, "contrastive_temperature")
 
 
 def _aux_param_formula(hidden_size: int, trunk_dim: int, sizes: GameSizes) -> int:

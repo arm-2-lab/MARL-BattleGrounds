@@ -72,8 +72,9 @@ formula; learners always train on the current schema 2.
 
 import dataclasses
 import functools
-from collections.abc import Callable
-from typing import Any, NamedTuple, cast
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
+from typing import Any, Literal, NamedTuple, cast, overload
 
 import jax
 import jax.numpy as jnp
@@ -144,6 +145,23 @@ from marl_battlegrounds.baselines.actions import (
     mirror_action_indices,
     sample_actions,
 )
+from marl_battlegrounds.baselines.agent_models.aux_ppo import AuxPPODecoders
+from marl_battlegrounds.baselines.agent_models.bm_poam import (
+    compute_truncated_td_lambda_returns,
+    shape_other_agent_rewards,
+    shapley_efficiency_value_loss,
+)
+from marl_battlegrounds.baselines.agent_models.config import HyperMARLConfig
+from marl_battlegrounds.baselines.agent_models.gate import MixGate, gate_layer
+from marl_battlegrounds.baselines.agent_models.hypermarl import (
+    HyperMARLHead,
+    strip_identity_columns,
+)
+from marl_battlegrounds.baselines.agent_models.interface import (
+    MARL_BGS_SIZES,
+    JoinedSizes,
+    ModelRows,
+)
 from marl_battlegrounds.baselines.inputs import (
     _HANDED_WIDTH,  # pyright: ignore[reportPrivateUsage]
     ACTOR_FEATURE_SIZE,
@@ -155,6 +173,7 @@ from marl_battlegrounds.baselines.inputs import (
     _compact_obstacle_partners,  # pyright: ignore[reportPrivateUsage]
     _encode_handed_rows,  # pyright: ignore[reportPrivateUsage]
     encode_actor_inputs,
+    encode_class_capabilities,
     schema_1_actor_input,
     spawn_frame_flag,
     team_obstacle_partners,
@@ -461,6 +480,8 @@ class PPOTrainState(NamedTuple):
     actor_opt_state: Tree
     critic_opt_state: Tree
     value_norm: ValueNormState | None = None
+    aux_params: Tree = None
+    aux_opt_state: Tree = None
 
 
 class PPOLearningOutputs(NamedTuple):
@@ -479,6 +500,13 @@ class PPOLearningOutputs(NamedTuple):
         this tick (``tarmac_sender_mask``), so the update replays exactly the
         messages each actor heard. None for every other method, whose outputs
         keep their two fields' values.
+    model_output : Array or None, default=None
+        Runs with a model of the other agents only: float32 (B,5,K) the model's
+        output each actor read this tick. Its critic row reads it too, unless
+        critic_output is given. None otherwise.
+    critic_output : Array or None, default=None
+        Runs with MIX only: float32 (B,5,Z) the gated embedding each actor's critic
+        row reads, as the acting gate computed it. None otherwise.
 
     Notes
     -----
@@ -490,6 +518,8 @@ class PPOLearningOutputs(NamedTuple):
     action_indices: Array
     log_prob: Array
     sender_mask: Array | None = None
+    model_output: Array | None = None
+    critic_output: Array | None = None
 
 
 class PPOBatch(NamedTuple):
@@ -581,6 +611,9 @@ class PPOBatch(NamedTuple):
     learner_active: Array | None = None
     sender_mask: Array | None = None
     handed: PreviousTimestepActionObservation | None = None
+    model_output: Array | None = None
+    critic_output: Array | None = None
+    aux_batch: Tree = None
 
 
 def _owned_ppo_batch(
@@ -713,6 +746,11 @@ class PPOMinibatch(NamedTuple):
     actor_weight: Array | None = None
     sender_mask: Array | None = None
     handed: Array | None = None
+    model_output: Array | None = None
+    critic_output: Array | None = None
+    class_ids: Array | None = None
+    aux_rows: Tree | None = None
+    aux_key: Array | None = None
 
 
 class PPOMetrics(NamedTuple):
@@ -782,6 +820,57 @@ class PPOMetrics(NamedTuple):
     factor_max: Array
 
 
+_JOINED_INITIALIZERS: Mapping[str, nn.initializers.Initializer] = MappingProxyType(
+    {
+        "handed": nn.initializers.zeros,
+        "agent_model": nn.initializers.orthogonal(2**0.5),
+        "mix_experts": nn.initializers.orthogonal(2**0.5),
+    }
+)
+"""Inputs joining a torso's last layer, by name, and their weight initializers."""
+
+
+def _checked_joined(joined: Mapping[str, Array] | None) -> Mapping[str, Array]:
+    """Return joined blocks as a mapping (empty for None), refusing unknown names."""
+    joined = {} if joined is None else joined
+    unknown = sorted(set(joined) - set(_JOINED_INITIALIZERS))
+    if unknown:
+        raise ValueError(f"Unknown joined inputs: {unknown}")
+    return joined
+
+
+def _merge_joined(
+    joined: Mapping[str, Array] | None, handed: Array | None
+) -> Mapping[str, Array]:
+    """Return validated joined blocks merged with the optional ``handed`` shorthand."""
+    merged = dict(_checked_joined(joined))
+    if handed is not None:
+        if "handed" in merged:
+            raise ValueError(
+                "Supply handed either as handed=... or inside joined['handed'], "
+                "not both"
+            )
+        merged["handed"] = handed
+    return merged
+
+
+def _require_joined(joined: Mapping[str, Array], params: Tree) -> None:
+    """Refuse a torso holding the weight of a joined input that was not supplied."""
+    missing = [
+        name for name in _JOINED_INITIALIZERS if name in params and name not in joined
+    ]
+    if missing:
+        if missing == ["handed"]:
+            raise ValueError(
+                "This actor was initialized to read handed actions (the "
+                "'handed' block); supply handed (zeros leave out an oracle's help)"
+            )
+        raise ValueError(
+            f"This network was initialized to read the joined inputs {missing}; "
+            "supply their blocks (zeros leave out an oracle's help or a model's output)"
+        )
+
+
 class MLPTorso(nn.Module):
     """Apply the donor's orthogonal Dense layers and ReLU.
 
@@ -799,6 +888,8 @@ class MLPTorso(nn.Module):
         features: Array,
         own_view: Array | None = None,
         handed: Array | None = None,
+        *,
+        joined: Mapping[str, Array] | None = None,
     ) -> Array:
         """Map each feature row to 128 values without mixing rows.
 
@@ -808,46 +899,29 @@ class MLPTorso(nn.Module):
             Float32 (...,F) inputs. F must match the initialized weight width.
         own_view : Array or None, default=None
             Optional float32 (...,5,F_A) second input for an agent-specific
-            critic: each actor row's own permitted view. A separate bias-free
-            Dense layer, named "own_view", projects it to the first layer's
-            width and adds it before the first ReLU. As a function this equals
-            one Dense layer over the joined input, without storing that input;
-            the two weight blocks start separately orthogonal (gain root 2),
-            not as one orthogonal matrix over the joined width. features must
-            then omit the actor axis ((...,F), one row per game): its
-            projection is computed once and broadcast to own_view's rows (five,
-            or one in a HAPPO group pass). None, the default, adds no parameter
-            and leaves the computation unchanged.
+            critic: each actor row's own permitted view.
         handed : Array or None, default=None
-            Optional float32 (...,K) block for an actor torso: the current-action
-            oracle's rows, holding what the other agents chose earlier in the same
-            tick. Its leading axes match features'. A separate bias-free Dense
-            layer, named "handed", projects it to the last layer's width and adds
-            it before the last ReLU, so a torso of several layers reads it after
-            its first layers. The weight starts at zero, so a freshly initialized
-            oracle actor computes exactly what its control computes, whatever it
-            is handed; it still learns, because the weight's gradient is the
-            block times the error. A block of zeros always adds exactly nothing.
-            None, the default, adds no parameter and leaves the computation
-            unchanged.
+            Optional float32 (...,K) current-action oracle block, equivalent to
+            ``joined={"handed": handed}``; projected with zero-initialized
+            bias-free weights into the last layer before ReLU.
+        joined : mapping of str to Array, or None, default=None
+            Optional float32 (...,K) blocks by name (``"handed"``,
+            ``"agent_model"``, ``"mix_experts"``), projected into the last layer
+            before ReLU.
 
         Returns
         -------
         Array
-            Float32 (...,layer_sizes[-1]) output after the dense layers and ReLU,
-            with own_view's actor axis when it is supplied.
+            Float32 (...,layer_sizes[-1]) output after the dense layers and ReLU.
 
         Raises
         ------
         ValueError
-            own_view (or handed) is None but the parameters hold an "own_view"
-            (or "handed") weight, so the network would silently run without an
-            input it was trained on. Pass a block of zeros to give an oracle
-            actor no help. The check reads only the parameter tree's structure,
-            so it costs nothing at run time. The opposite case (an input supplied
-            to parameters without its weight) fails in Flax as a missing
-            parameter.
+            ``own_view`` or a joined block is missing when the parameters hold
+            its weight, ``joined`` holds an unknown name, or both ``handed``
+            and ``joined["handed"]`` are supplied.
         """
+        joined = _merge_joined(joined, handed)
         if not self.is_initializing():
             params = self.variables.get("params", {})
             if own_view is None and "own_view" in params:
@@ -856,11 +930,7 @@ class MLPTorso(nn.Module):
                     "PPOConfig.agent_specific_state; supply each row's own actor "
                     "view (own_view)"
                 )
-            if handed is None and "handed" in params:
-                raise ValueError(
-                    "This actor was initialized to read handed actions (the "
-                    "current-action oracle); supply its block, zeros for no help"
-                )
+            _require_joined(joined, params)
         last = len(self.layer_sizes) - 1
         for index, size in enumerate(self.layer_sizes):
             features = nn.Dense(size, kernel_init=nn.initializers.orthogonal(2**0.5))(
@@ -874,55 +944,38 @@ class MLPTorso(nn.Module):
                     name="own_view",
                 )(own_view)
                 features = features[..., None, :] + own
-            if index == last and handed is not None:
-                features = features + nn.Dense(
-                    size,
-                    use_bias=False,
-                    kernel_init=nn.initializers.zeros,
-                    name="handed",
-                )(handed)
+            if index == last:
+                for name, block in joined.items():
+                    if block.ndim > features.ndim:
+                        features = features[..., None, :]
+                    if name == "mix_experts":
+                        block = MixGate(name="mix_gate")(block)
+                    features = features + nn.Dense(
+                        size,
+                        use_bias=False,
+                        kernel_init=_JOINED_INITIALIZERS[name],
+                        name=name,
+                    )(block)
             features = nn.relu(features)
         return features
 
 
-def _group_handed(
-    pre_activation: Array, layer_owner: Tree, handed: Array | None, groups: Array
+def _group_joined(
+    pre_activation: Array,
+    layer_owner: Tree,
+    joined: Mapping[str, Array] | None,
+    groups: Array,
 ) -> Array:
-    """Add a grouped torso's handed-block term, as MLPTorso does for shared weights.
-
-    Parameters
-    ----------
-    pre_activation : Array
-        Float32 (...,H) output of the torso's last Dense layer, before its ReLU.
-    layer_owner : Tree
-        That torso's parameters, holding "Dense_k" layers and, for an oracle
-        actor, a bias-free "handed" layer with kernel (5,K,H).
-    handed : Array or None
-        Float32 (...,K) block with pre_activation's leading axes, or None.
-    groups : Array
-        Int32 (...) group IDs 0..4 for those leading axes.
-
-    Returns
-    -------
-    Array
-        pre_activation plus each row's own group's projection of its block, or
-        pre_activation unchanged when there is no "handed" weight and no block.
-
-    Raises
-    ------
-    ValueError
-        One of the block and the "handed" weight is present without the other.
-    """
-    if "handed" not in layer_owner:
-        if handed is not None:
-            raise ValueError("This actor has no weight for handed actions")
-        return pre_activation
-    if handed is None:
-        raise ValueError(
-            "This actor was initialized to read handed actions (the "
-            "current-action oracle); supply its block, zeros for no help"
-        )
-    return pre_activation + _group_dense(handed, layer_owner["handed"], groups)
+    """Add a grouped torso's joined terms, as MLPTorso does for shared weights."""
+    joined = _checked_joined(joined)
+    _require_joined(joined, layer_owner)
+    for name, block in joined.items():
+        if name not in layer_owner:
+            if name == "handed":
+                raise ValueError("This actor has no weight for handed actions")
+            raise ValueError(f"This actor has no weight for the joined {name!r} input")
+        pre_activation = pre_activation + _group_dense(block, layer_owner[name], groups)
+    return pre_activation
 
 
 def _flax_gru_step(
@@ -1241,6 +1294,7 @@ class RecurrentActor(nn.Module):
     """
 
     input_scale: float = 1.0
+    hypermarl: HyperMARLConfig | None = None
 
     @nn.compact
     def __call__(
@@ -1252,7 +1306,10 @@ class RecurrentActor(nn.Module):
         *,
         actor_group: Array | None = None,
         handed: Array | None = None,
-    ) -> tuple[Array, Array]:
+        joined: Mapping[str, Array] | None = None,
+        class_ids: Array | None = None,
+        return_trunk: bool = False,
+    ) -> tuple[Array, Array] | tuple[Array, Array, Array]:
         """Read permitted feature sequences with independent actor memory.
 
         Parameters
@@ -1260,41 +1317,32 @@ class RecurrentActor(nn.Module):
         carry : Array
             Float32 (E,5,128) memory immediately before the sequence.
         features : Array
-            Float32 (T,E,5,F) encoded actor inputs. F must match the initialized
-            width, normally ACTOR_FEATURE_SIZE. Each actor row is read on its
-            own: no row's features reach another row's memory or logits.
+            Float32 (T,E,5,F) encoded actor inputs.
         resets : Array
             Boolean (T,E,5) true only when a new episode starts before a decision.
         valid : Array
             Boolean (T,E,5) valid decisions. Invalid rows retain prior memory.
-
         actor_group : Array or None, default=None
-            Optional int32 (T,E,5) group IDs 0..4. Variables then have a
-            leading axis of five independent actor groups. None preserves
-            the shared network. Initialize groups by mapping the shared init.
+            Optional int32 (T,E,5) group IDs 0..4 for grouped parameter sharing.
         handed : Array or None, default=None
-            Optional float32 (T,E,5,K) current-action oracle block. It enters the
-            post-memory layer only (see MLPTorso), never the memory, so the memory
-            is the same whatever is handed. None, the default, adds no parameter.
+            Optional float32 (T,E,5,K) current-action oracle block, equivalent
+            to ``joined={"handed": handed}``; enters after the GRU only.
+        joined : mapping of str to Array, or None, default=None
+            Optional float32 (T,E,5,K) blocks by name joining after the GRU.
+        class_ids : Array or None, default=None
+            Optional int32 (T,E,5) class indices 0..4 required when ``hypermarl``
+            is enabled.
+        return_trunk : bool, default=False
+            When True, also return the post-GRU hidden sequence ``(T,E,5,128)``
+            before ``post_torso`` (used by ``aux-PPO`` during training).
 
         Returns
         -------
-        tuple[Array, Array]
-            Final float32 (E,5,128) memory and float32 (T,E,5,198) raw logits.
-            Ignore logits for invalid rows. No action is sampled here.
-
-        Raises
-        ------
-        ValueError
-            input_scale is invalid, or handed does not match whether the
-            variables hold a "handed" weight (see MLPTorso).
-
-        Notes
-        -----
-        Shapes, dtypes and information rights are caller preconditions. This
-        Flax module works inside jit; its parameters are shared across time and
-        actors. It reads no critic state and writes no external state.
+        tuple[Array, Array] or tuple[Array, Array, Array]
+            ``(carry, logits)``, or ``(carry, logits, trunk_h)`` when
+            ``return_trunk=True``.
         """
+        joined = _merge_joined(joined, handed)
         scale = _input_scale(self.input_scale)
         if scale != 1.0:
             features = features * scale
@@ -1312,20 +1360,61 @@ class RecurrentActor(nn.Module):
                 actor_group,
             )
             x = nn.relu(
-                _group_handed(
+                _group_joined(
                     _group_dense(
                         embedding, params["post_torso"]["Dense_0"], actor_group
                     ),
                     params["post_torso"],
-                    handed,
+                    joined,
                     actor_group,
                 )
             )
-            return carry, _group_dense(x, params["action_head"]["Dense_0"], actor_group)
+            logits = _group_dense(x, params["action_head"]["Dense_0"], actor_group)
+            return (carry, logits, embedding) if return_trunk else (carry, logits)
+        active_hyper = (
+            self.hypermarl
+            if (self.hypermarl is not None and self.hypermarl.enabled)
+            else None
+        )
+        if active_hyper is not None and active_hyper.strip_slices:
+            features = strip_identity_columns(features, active_hyper.strip_slices)
         embedding = MLPTorso(name="pre_torso")(features)
-        carry, embedding = ScannedRNN()(carry, (embedding, resets, valid))
-        embedding = MLPTorso(name="post_torso")(embedding, handed=handed)
-        return carry, DiscreteActionHead(name="action_head")(embedding)
+        carry, trunk = ScannedRNN()(carry, (embedding, resets, valid))
+        if active_hyper is not None:
+            if class_ids is None:
+                raise ValueError("HyperMARL actor requires int32 class_ids")
+            post_in = trunk
+            if joined:
+                extra = [joined[name] for name in sorted(joined)]
+                post_in = jnp.concatenate((post_in, *extra), axis=-1)
+            caps = (
+                encode_class_capabilities().astype(post_in.dtype)
+                if active_hyper.capability_mode == "fixed"
+                else None
+            )
+            logits = cast(
+                Array,
+                HyperMARLHead(
+                    output_dims=(
+                        (post_in.shape[-1], HIDDEN_SIZE),
+                        (HIDDEN_SIZE, NUM_ACTIONS),
+                    ),
+                    hypernet_type="actor",
+                    hypernet_hidden_dims=active_hyper.hypernet_hidden_dims,
+                    init_scale=active_hyper.init_scale,
+                    use_bias=active_hyper.use_bias,
+                    capability_mode=active_hyper.capability_mode,
+                    embedding_dim=active_hyper.embedding_dim,
+                    num_embeddings=5
+                    if active_hyper.capability_mode == "learned_embeddings"
+                    else None,
+                    name="hyper_head",
+                )(post_in, caps, class_ids),
+            )
+            return (carry, logits, trunk) if return_trunk else (carry, logits)
+        post = MLPTorso(name="post_torso")(trunk, joined=joined)
+        logits = DiscreteActionHead(name="action_head")(post)
+        return (carry, logits, trunk) if return_trunk else (carry, logits)
 
 
 def _tarmac_attention(
@@ -1500,6 +1589,8 @@ class TarMACActor(nn.Module):
         valid: Array,
         senders: Array,
         handed: Array | None = None,
+        *,
+        joined: Mapping[str, Array] | None = None,
     ) -> tuple[Array, Array]:
         """Read permitted feature sequences and last-tick teammate messages.
 
@@ -1518,9 +1609,12 @@ class TarMACActor(nn.Module):
             ``tarmac_sender_mask`` at play and from the stored batch in the
             update.
         handed : Array or None, default=None
-            Optional float32 (T,E,5,K) current-action oracle block. It enters
-            after the memory and message rounds, at the post-memory layer only
-            (see MLPTorso). None, the default, adds no parameter.
+            Optional float32 (T,E,5,K) current-action oracle block, equivalent
+            to ``joined={"handed": handed}``; enters at the post-memory layer
+            only.
+        joined : mapping of str to Array, or None, default=None
+            Optional float32 (T,E,5,K) blocks by name (see MLPTorso). They enter
+            after the memory and message rounds, at the post-memory layer only.
 
         Returns
         -------
@@ -1532,13 +1626,13 @@ class TarMACActor(nn.Module):
         ------
         ValueError
             input_scale, messages or rounds is invalid, before any numerical
-            work; or handed does not match whether the variables hold a
-            "handed" weight (see MLPTorso).
+            work; or joined does not match the weights the variables hold.
 
         Notes
         -----
         Pure Flax; works inside jit. Reads no critic state.
         """
+        joined = _merge_joined(joined, handed)
         scale = _input_scale(self.input_scale)
         if scale != 1.0:
             features = features * scale
@@ -1546,7 +1640,7 @@ class TarMACActor(nn.Module):
         carry, embedding = TarMACRNN(messages=self.messages, rounds=self.rounds)(
             carry, (embedding, resets, valid, senders)
         )
-        embedding = MLPTorso(name="post_torso")(embedding, handed=handed)
+        embedding = MLPTorso(name="post_torso")(embedding, joined=joined)
         return carry, DiscreteActionHead(name="action_head")(embedding)
 
 
@@ -1629,6 +1723,7 @@ class RecurrentValueNet(nn.Module):
     """
 
     input_scale: float = 1.0
+    hypermarl: HyperMARLConfig | None = None
 
     @nn.compact
     def __call__(
@@ -1638,6 +1733,9 @@ class RecurrentValueNet(nn.Module):
         resets: Array,
         valid: Array,
         own_view: Array | None = None,
+        joined: Mapping[str, Array] | None = None,
+        *,
+        class_ids: Array | None = None,
     ) -> tuple[Array, Array]:
         """Read a training-only feature sequence with separate critic memory.
 
@@ -1646,42 +1744,69 @@ class RecurrentValueNet(nn.Module):
         carry : Array
             Float32 (E,5,128) critic memory before the sequence.
         features : Array
-            Float32 (T,E,5,F) critic features: for MAPPO, F is 920 in Team
-            Deathmatch and 973 in other modes; for IPPO, 5165. With own_view,
-            the physical view is (T,E,F) instead, one row per game.
-            The width must match the initialized critic. Actor code may not
-            read this data.
+            Float32 (T,E,5,F) critic features (or (T,E,F) with ``own_view``).
         resets, valid : Array
-            Boolean (T,E,5) episode-start and valid-decision flags. Resets occur
-            before the GRU. Invalid rows retain their prior memory.
+            Boolean (T,E,5) episode-start and valid-decision flags.
         own_view : Array or None, default=None
-            For an agent-specific critic (PPOConfig.agent_specific_state),
-            float32 (T,E,5,5165) (one slot in a HAPPO group pass): row i holds
-            actor i's own permitted view, the same encoded input its actor
-            reads. input_scale applies to it too.
-            None is today's critic. Supply it exactly when the critic was
-            initialized with it.
+            Optional float32 (T,E,5,5165) agent-specific permitted actor view.
+        joined : mapping of str to Array, or None, default=None
+            Optional float32 (T,E,5,K) blocks by name joining after the GRU.
+        class_ids : Array or None, default=None
+            Optional int32 (T,E,5) class indices 0..4 required when ``hypermarl``
+            is enabled.
 
         Returns
         -------
         tuple[Array, Array]
             Final float32 (E,5,128) critic memory and float32 (T,E,5) predicted
-            values in network units (normalized when ValueNorm is used).
-            Ignore invalid-row values.
-
-        Notes
-        -----
-        Shapes, dtypes and matching decision epochs are caller preconditions.
-        The pure Flax calculation supports jit and performs no action selection.
-        An invalid input_scale raises ValueError before numerical application.
+            values in network units.
         """
         scale = _input_scale(self.input_scale)
         if scale != 1.0:
             features = features * scale
             own_view = None if own_view is None else own_view * scale
+        active_hyper = (
+            self.hypermarl
+            if (self.hypermarl is not None and self.hypermarl.enabled)
+            else None
+        )
+        if active_hyper is not None and active_hyper.strip_slices:
+            if features.shape[-1] == ACTOR_FEATURE_SIZE:
+                features = strip_identity_columns(features, active_hyper.strip_slices)
+            if own_view is not None and own_view.shape[-1] == ACTOR_FEATURE_SIZE:
+                own_view = strip_identity_columns(own_view, active_hyper.strip_slices)
         embedding = MLPTorso(name="pre_torso")(features, own_view)
         carry, embedding = ScannedRNN()(carry, (embedding, resets, valid))
-        embedding = MLPTorso(name="post_torso")(embedding)
+        if active_hyper is not None:
+            if class_ids is None:
+                raise ValueError("HyperMARL critic requires int32 class_ids")
+            post_in = embedding
+            if joined:
+                extra = [joined[name] for name in sorted(joined)]
+                post_in = jnp.concatenate((post_in, *extra), axis=-1)
+            caps = (
+                encode_class_capabilities().astype(post_in.dtype)
+                if active_hyper.capability_mode == "fixed"
+                else None
+            )
+            values = cast(
+                Array,
+                HyperMARLHead(
+                    output_dims=((post_in.shape[-1], HIDDEN_SIZE), (HIDDEN_SIZE, 1)),
+                    hypernet_type="critic",
+                    hypernet_hidden_dims=active_hyper.hypernet_hidden_dims,
+                    init_scale=active_hyper.init_scale,
+                    use_bias=active_hyper.use_bias,
+                    capability_mode=active_hyper.capability_mode,
+                    embedding_dim=active_hyper.embedding_dim,
+                    num_embeddings=5
+                    if active_hyper.capability_mode == "learned_embeddings"
+                    else None,
+                    name="hyper_head",
+                )(post_in, caps, class_ids),
+            )
+            return carry, values[..., 0]
+        embedding = MLPTorso(name="post_torso")(embedding, joined=joined)
         values = nn.Dense(1, kernel_init=nn.initializers.orthogonal(1.0))(embedding)
         return carry, values[..., 0]
 
@@ -1703,20 +1828,28 @@ class FeedForwardActor(nn.Module):
         *,
         actor_group: Array | None = None,
         handed: Array | None = None,
+        joined: Mapping[str, Array] | None = None,
     ) -> Array:
         """Return float32 (...,198) logits for float32 (...,F) permitted inputs.
 
-        actor_group is optional int32 features.shape[:-1] with IDs 0..4;
-        grouped variables have a leading axis of five. None keeps shared weights.
-        F must match the initialized width. No time or memory axis is required.
-        handed is the optional float32 (...,K) current-action oracle block; it
-        enters the second torso layer only (see MLPTorso), so the first layer's
-        result does not depend on it. None, the default, adds no parameter.
-        No actions are sampled and inputs stay unchanged. An invalid input_scale,
-        or a handed block that does not match whether the variables hold a
-        "handed" weight, raises ValueError; the pure Flax application supports
-        jit and vmap.
+        Parameters
+        ----------
+        features : Array
+            Float32 (...,F) encoded actor inputs.
+        actor_group : Array or None, default=None
+            Optional int32 (...) group IDs 0..4 for grouped parameter sharing.
+        handed : Array or None, default=None
+            Optional float32 (...,K) current-action oracle block, equivalent to
+            ``joined={"handed": handed}``; enters at the second torso layer.
+        joined : mapping of str to Array, or None, default=None
+            Optional float32 (...,K) blocks by name (see MLPTorso).
+
+        Returns
+        -------
+        Array
+            Float32 (...,198) raw action logits.
         """
+        joined = _merge_joined(joined, handed)
         scale = _input_scale(self.input_scale)
         if scale != 1.0:
             features = features * scale
@@ -1726,11 +1859,11 @@ class FeedForwardActor(nn.Module):
             for index in range(2):
                 x = _group_dense(x, params["torso"][f"Dense_{index}"], actor_group)
                 if index == 1:
-                    x = _group_handed(x, params["torso"], handed, actor_group)
+                    x = _group_joined(x, params["torso"], joined, actor_group)
                 x = nn.relu(x)
             return _group_dense(x, params["action_head"]["Dense_0"], actor_group)
         embedding = MLPTorso((HIDDEN_SIZE, HIDDEN_SIZE), name="torso")(
-            features, handed=handed
+            features, joined=joined
         )
         return DiscreteActionHead(name="action_head")(embedding)
 
@@ -1746,24 +1879,19 @@ class FeedForwardValueNet(nn.Module):
     input_scale: float = 1.0
 
     @nn.compact
-    def __call__(self, features: Array, own_view: Array | None = None) -> Array:
-        """Return float32 (...) values for float32 (...,F) critic feature rows.
-
-        F must match the initialized width. Values use network units, which may
-        be normalized by the learner. This pure application changes no memory,
-        input or parameter. Invalid input_scale raises ValueError before use.
-        own_view, for an agent-specific critic (PPOConfig.agent_specific_state),
-        is float32 (...,5,5165), each actor row's own permitted view, scaled
-        like features. features is then (...,F), one row per game, and values
-        have the actor axis, one per row. None is today's critic; supply it
-        exactly when the critic was initialized with it.
-        """
+    def __call__(
+        self,
+        features: Array,
+        own_view: Array | None = None,
+        joined: Mapping[str, Array] | None = None,
+    ) -> Array:
+        """Return float32 (...) values for float32 (...,F) critic feature rows."""
         scale = _input_scale(self.input_scale)
         if scale != 1.0:
             features = features * scale
             own_view = None if own_view is None else own_view * scale
         embedding = MLPTorso((HIDDEN_SIZE, HIDDEN_SIZE), name="torso")(
-            features, own_view
+            features, own_view, joined=joined
         )
         return nn.Dense(1, kernel_init=nn.initializers.orthogonal(1.0))(embedding)[
             ..., 0
@@ -1854,6 +1982,30 @@ def _optimizers(
     return make(config.actor_lr), make(config.critic_lr)
 
 
+def _zero_blocks(
+    sizes: JoinedSizes | None, shape: tuple[int, ...]
+) -> tuple[dict[str, Array] | None, dict[str, Array] | None]:
+    """Return actor and critic zero blocks for initialization, or ``(None, None)``."""
+    if sizes is None:
+        return None, None
+    return (
+        {sizes.actor: jnp.zeros((*shape, sizes.actor_size))},
+        {"agent_model": jnp.zeros((*shape, sizes.critic_size))},
+    )
+
+
+def _handed_blocks(block: Array | None) -> dict[str, Array] | None:
+    """Name the current-action oracle's encoded block as a joined input, or None."""
+    return None if block is None else {"handed": block}
+
+
+def _model_blocks(output: Array | None, gated: bool = False) -> dict[str, Array] | None:
+    """Name an agent model's output as a joined input (MIX's gated actors), or None."""
+    if output is None:
+        return None
+    return {"mix_experts" if gated else "agent_model": output}
+
+
 def initialize_ppo(
     key: Array,
     config: PPOConfig = DEFAULT_PPO_CONFIG,
@@ -1861,6 +2013,7 @@ def initialize_ppo(
     method: str = "mappo",
     training_state_schema: int = TRAINING_STATE_SCHEMA_VERSION,
     handed: bool = False,
+    joined_sizes: JoinedSizes | None = None,
 ) -> PPOTrainState:
     """Initialize untrained BG-width actor/critic parameters and optimizers.
 
@@ -1931,12 +2084,29 @@ default="mappo"
         if uses_local_critic(method)
         else TRAINING_STATE_FEATURE_SIZES[training_state_schema]
     )
+    active_hyper = (
+        config.hypermarl
+        if (config.hypermarl is not None and config.hypermarl.enabled)
+        else None
+    )
     if is_recurrent_method(method):
         memory = jnp.zeros((1, 5, HIDDEN_SIZE), jnp.float32)
         starts = jnp.zeros((1, 1, 5), jnp.bool_)
         valid = jnp.ones_like(starts)
         features = jnp.zeros((1, 1, 5, ACTOR_FEATURE_SIZE))
-        block = jnp.zeros((1, 1, 5, _HANDED_WIDTH)) if handed else None
+        output, critic_block = _zero_blocks(joined_sizes, (1, 1, 5))
+        blocks = {
+            **(
+                _handed_blocks(jnp.zeros((1, 1, 5, _HANDED_WIDTH)) if handed else None)
+                or {}
+            ),
+            **(output or {}),
+        }
+        dummy_classes = (
+            jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), (1, 1, 5))
+            if active_hyper is not None
+            else None
+        )
         if method == "tarmac":
             actor = TarMACActor(
                 input_scale=config.input_scale,
@@ -1949,23 +2119,28 @@ default="mappo"
                 starts,
                 valid,
                 jnp.zeros((1, 1, 5, 5), jnp.bool_),
-                block,
+                joined=blocks or None,
             )
         else:
             actor_init = functools.partial(
-                RecurrentActor(input_scale=config.input_scale).init,
+                RecurrentActor(
+                    input_scale=config.input_scale, hypermarl=active_hyper
+                ).init,
                 carry=memory,
                 features=features,
                 resets=starts,
                 valid=valid,
-                handed=block,
+                joined=blocks or None,
+                class_ids=dummy_classes,
             )
             actor = (
                 actor_init(actor_key)
                 if config.parameter_sharing == "all"
                 else jax.vmap(actor_init)(jax.random.split(actor_key, 5))
             )
-        critic = RecurrentValueNet(input_scale=config.input_scale).init(
+        critic = RecurrentValueNet(
+            input_scale=config.input_scale, hypermarl=active_hyper
+        ).init(
             critic_key,
             memory,
             jnp.zeros(
@@ -1976,12 +2151,22 @@ default="mappo"
             starts,
             valid,
             own_view=features if config.agent_specific_state else None,
+            joined=critic_block,
+            class_ids=dummy_classes,
         )
     else:
+        output, critic_block = _zero_blocks(joined_sizes, (1, 5))
+        ff_blocks = {
+            **(
+                _handed_blocks(jnp.zeros((1, 5, _HANDED_WIDTH)) if handed else None)
+                or {}
+            ),
+            **(output or {}),
+        }
         actor_init = functools.partial(
             FeedForwardActor(input_scale=config.input_scale).init,
             features=jnp.zeros((1, 5, ACTOR_FEATURE_SIZE)),
-            handed=jnp.zeros((1, 5, _HANDED_WIDTH)) if handed else None,
+            joined=ff_blocks or None,
         )
         actor = (
             actor_init(actor_key)
@@ -2000,8 +2185,17 @@ default="mappo"
                 if config.agent_specific_state
                 else None
             ),
+            joined=critic_block,
         )
     actor_opt, critic_opt = _optimizers(config)
+    aux_params: Tree = None
+    aux_opt_state: Tree = None
+    if config.aux_ppo is not None:
+        aux_key = jax.random.fold_in(key, 0x41555850)
+        aux_params = AuxPPODecoders(config.aux_ppo, MARL_BGS_SIZES).init(
+            aux_key, HIDDEN_SIZE
+        )
+        aux_opt_state = actor_opt.init(aux_params)
     return PPOTrainState(
         actor,
         critic,
@@ -2010,6 +2204,8 @@ default="mappo"
         else jax.vmap(actor_opt.init)(actor),
         critic_opt.init(critic),
         _initial_value_norm() if config.value_normalization else None,
+        aux_params,
+        aux_opt_state,
     )
 
 
@@ -2324,7 +2520,7 @@ def _actor_step(  # pyright: ignore[reportUnusedFunction] - Used by the current-
             features[None],
             starts[None],
             valid[None],
-            handed=None if block is None else block[None],
+            joined=_handed_blocks(None if block is None else block[None]),
         ),
     )
     return _sampled_step(
@@ -2571,7 +2767,7 @@ def _grouped_step(  # pyright: ignore[reportUnusedFunction] - Used by the curren
                 starts[None],
                 valid[None],
                 actor_group=groups[None],
-                handed=None if block is None else block[None],
+                joined=_handed_blocks(None if block is None else block[None]),
             ),
         )
         logits = logits[0]
@@ -2579,7 +2775,10 @@ def _grouped_step(  # pyright: ignore[reportUnusedFunction] - Used by the curren
         logits = cast(
             Array,
             FeedForwardActor(input_scale=input_scale).apply(
-                variables, features, actor_group=groups, handed=block
+                variables,
+                features,
+                actor_group=groups,
+                joined=_handed_blocks(block),
             ),
         )
     return _sampled_step(logits, mask, keys, flag, memory, greedy=greedy)
@@ -2727,7 +2926,7 @@ def _tarmac_step(  # pyright: ignore[reportUnusedFunction] - Used by the current
             starts[None],
             valid[None],
             senders[None],
-            None if block is None else block[None],
+            joined=_handed_blocks(None if block is None else block[None]),
         ),
     )
     step = _sampled_step(
@@ -2974,7 +3173,7 @@ def _feedforward_step(  # pyright: ignore[reportUnusedFunction] - Used by the cu
         FeedForwardActor(input_scale=input_scale).apply(
             variables,
             encode_actor_inputs(actors),
-            handed=_handed_features(handed, flag),
+            joined=_handed_blocks(_handed_features(handed, flag)),
         ),
     )
     return _sampled_step(
@@ -3264,6 +3463,99 @@ def _greedy_actor_apply(
     return apply
 
 
+_HYPERMARL_CAPABILITY_MODES = ("fixed", "learned_embeddings")
+
+
+def _encode_hypermarl_settings(config: HyperMARLConfig) -> tuple[Any, ...]:
+    """Encode an enabled ``HyperMARLConfig`` into a purely numeric tuple."""
+    return (
+        tuple(int(w) for w in config.hypernet_hidden_dims),
+        float(config.init_scale),
+        int(bool(config.use_bias)),
+        tuple((int(s), int(e)) for s, e in config.strip_slices),
+        _HYPERMARL_CAPABILITY_MODES.index(config.capability_mode),
+        int(config.embedding_dim),
+    )
+
+
+def _decode_hypermarl_settings(settings: tuple[Any, ...]) -> HyperMARLConfig:
+    """Decode ``_encode_hypermarl_settings`` back into ``HyperMARLConfig``."""
+    hidden_dims, init_scale, use_bias, strip_slices, mode_idx, emb_dim = settings
+    return HyperMARLConfig(
+        enabled=True,
+        hypernet_hidden_dims=tuple(int(w) for w in hidden_dims),
+        init_scale=float(init_scale),
+        use_bias=bool(use_bias),
+        strip_slices=tuple((int(s), int(e)) for s, e in strip_slices),
+        capability_mode=cast(Any, _HYPERMARL_CAPABILITY_MODES[int(mode_idx)]),
+        embedding_dim=int(emb_dim),
+    )
+
+
+@functools.lru_cache(maxsize=32)
+def _hypermarl_actor_apply(
+    scale: float, frame: str, greedy: bool, hypermarl_settings: tuple[Any, ...]
+) -> Callable[[Tree, Array, SystemInput, Array], SystemOutput]:
+    """Cache a recurrent PPO System apply hook with HyperMARL post-GRU heads."""
+    frame_index = SPAWN_FRAMES.index(frame)
+
+    def apply(
+        variables: Tree,
+        memory: Array,
+        inputs: SystemInput,
+        keys: Array,
+        *,
+        input_scale: float = scale,
+        spawn_frame_index: int = frame_index,
+        greedy_eval: bool = greedy,
+        hypermarl_config: tuple[Any, ...] = hypermarl_settings,
+    ) -> SystemOutput:
+        """Run the HyperMARL recurrent actor once and select masked actions."""
+        hyper = _decode_hypermarl_settings(hypermarl_config)
+        actors, frame_mask = inputs.actors, inputs.action_mask
+        class_ids = _actor_groups(actors, "class")
+        flag: Array | None = None
+        if SPAWN_FRAMES[spawn_frame_index] != "world":
+            flag = spawn_frame_flag(actors, SPAWN_FRAMES[spawn_frame_index])
+            actors, frame_mask = mirror_team_view(
+                actors,
+                frame_mask,
+                flag,
+                obstacle_partners=team_obstacle_partners(actors),
+            )
+        features = encode_actor_inputs(actors)
+        valid = jnp.broadcast_to(inputs.valid[:, None], inputs.active_mask.shape)
+        starts = jnp.broadcast_to(
+            inputs.episode_start[:, None], inputs.active_mask.shape
+        )
+        next_memory, logits = cast(
+            tuple[Array, Array],
+            RecurrentActor(input_scale=input_scale, hypermarl=hyper).apply(
+                variables,
+                memory,
+                features[None],
+                starts[None],
+                valid[None],
+                class_ids=class_ids[None],
+            ),
+        )
+        step = _sampled_step(
+            logits[0],
+            categorical_action_mask(frame_mask),
+            keys,
+            flag,
+            next_memory,
+            greedy=greedy_eval,
+        )
+        return SystemOutput(
+            decode_actions(step.indices),
+            step.memory,
+            learning_outputs=step.learning_outputs,
+        )
+
+    return apply
+
+
 def make_ppo_system(
     actor_params: Tree,
     *,
@@ -3276,6 +3568,7 @@ def make_ppo_system(
     parameter_sharing: str = "all",
     messages: str = "attention",
     greedy: bool = False,
+    hypermarl: HyperMARLConfig | None = None,
 ) -> System:
     """Wrap one PPO actor as the existing sampled-action M8 System.
 
@@ -3347,6 +3640,27 @@ default="mappo"
     check_ppo_method_settings(
         method, PPOConfig(parameter_sharing=sharing, messages=messages)
     )
+    if hypermarl is not None and hypermarl.enabled:
+        if _actor_input_schema(actor_input_schema) != ACTOR_INPUT_SCHEMA_VERSION:
+            raise ValueError("HyperMARL actors use the current actor input schema")
+        if not is_recurrent_method(method) or method in ("happo", "tarmac"):
+            raise ValueError('HyperMARL actors require recurrent "mappo" or "ippo"')
+        if sharing != "all":
+            raise ValueError('HyperMARL actors require parameter_sharing "all"')
+        return System(
+            _METHODS[method][2] if name is None else name,
+            _declare_lane_independent(
+                _hypermarl_actor_apply(
+                    _input_scale(input_scale),
+                    _spawn_frame(spawn_frame),
+                    bool(greedy),
+                    _encode_hypermarl_settings(hypermarl),
+                )
+            ),
+            variables=actor_params,
+            init=_initial_actor_memory,
+            checkpoint=checkpoint,
+        )
     if greedy:
         if _actor_input_schema(actor_input_schema) != ACTOR_INPUT_SCHEMA_VERSION:
             raise ValueError("Greedy PPO actors use the current actor input schema")
@@ -3487,25 +3801,23 @@ def _critic_network_values(
     valid: Array,
     *,
     input_scale: float = 1.0,
+    joined: Mapping[str, Array] | None = None,
+    hypermarl: HyperMARLConfig | None = None,
+    class_ids: Array | None = None,
 ) -> tuple[Array, Array]:
-    """Read exact network outputs once for raw values and frozen clipping anchors.
-
-    Arguments follow critic_values: physical features (T,B,F_S), memory
-    (B,5,128), and decision flags (T,B). Return final memory and float32
-    (T,B,5) network outputs. Enabled critics produce normalized outputs;
-    the caller rescales with their matching statistics. No extra forward pass,
-    persistent feature expansion, host work or statistics update occurs.
-    """
+    """Read exact network outputs once for raw values and frozen clipping anchors."""
     shape = (*features.shape[:-1], 5)
     expanded = jnp.broadcast_to(features[..., None, :], (*shape, features.shape[-1]))
     return cast(
         tuple[Array, Array],
-        RecurrentValueNet(input_scale=input_scale).apply(
+        RecurrentValueNet(input_scale=input_scale, hypermarl=hypermarl).apply(
             params,
             memory,
             expanded,
             jnp.broadcast_to(episode_start[..., None], shape),
             jnp.broadcast_to(valid[..., None], shape),
+            joined=joined,
+            class_ids=class_ids,
         ),
     )
 
@@ -3636,22 +3948,41 @@ def _actor_loss(  # pyright: ignore[reportUnusedFunction]
     return loss, diagnostics[0]
 
 
+@overload
 def _actor_logits(
-    params: Tree, batch: PPOMinibatch, config: PPOConfig, *, method: str
-) -> Array:
-    """Return one gradient group's action logits from its encoded actor inputs.
+    params: Tree,
+    batch: PPOMinibatch,
+    config: PPOConfig,
+    *,
+    method: str,
+    return_trunk: Literal[False] = False,
+) -> Array: ...
 
-    params is the actor tree for the selected sharing mode; batch is one
-    PPOMinibatch group with no leading G axis. Recurrent methods replay each
-    selected sequence from its stored memory; feedforward methods read single
-    rows. Return float32 (T,E,S,198) or (Q,S,198) logits for S actor slots
-    (5, or 1 in HAPPO's one-group passes). Samples no actions. An actor_group
-    of size one under class or slot sharing names one group for every row:
-    that group's weights then run as one dense network, the grouped route's
-    calculation (equal up to float rounding) without its per-step sorting.
-    TarMAC replays each sequence with the batch's stored sender masks, and a
-    current-action oracle run hands each row its stored block.
-    """
+
+@overload
+def _actor_logits(
+    params: Tree,
+    batch: PPOMinibatch,
+    config: PPOConfig,
+    *,
+    method: str,
+    return_trunk: Literal[True],
+) -> tuple[Array, Array]: ...
+
+
+def _actor_logits(
+    params: Tree,
+    batch: PPOMinibatch,
+    config: PPOConfig,
+    *,
+    method: str,
+    return_trunk: bool = False,
+) -> Array | tuple[Array, Array]:
+    """Return one gradient group's action logits (and optional post-GRU trunk)."""
+    joined = {
+        **(_handed_blocks(batch.handed) or {}),
+        **(_model_blocks(batch.model_output, batch.critic_output is not None) or {}),
+    }
     if method == "tarmac":
         _, logits = cast(
             tuple[Array, Array],
@@ -3666,7 +3997,7 @@ def _actor_logits(
                 batch.episode_start,
                 batch.valid,
                 batch.sender_mask,
-                batch.handed,
+                joined=joined or None,
             ),
         )
         return logits
@@ -3686,23 +4017,36 @@ def _actor_logits(
             config.parameter_sharing, batch.actor_group, batch.actions.shape
         )
     if is_recurrent_method(method):
-        _, logits = cast(
-            tuple[Array, Array],
-            RecurrentActor(input_scale=config.input_scale).apply(
-                params,
-                batch.actor_memory,
-                batch.actor_features,
-                batch.episode_start,
-                batch.valid,
-                actor_group=groups,
-                handed=batch.handed,
-            ),
+        active_hyper = (
+            config.hypermarl
+            if (config.hypermarl is not None and config.hypermarl.enabled)
+            else None
         )
+        out = RecurrentActor(
+            input_scale=config.input_scale, hypermarl=active_hyper
+        ).apply(
+            params,
+            batch.actor_memory,
+            batch.actor_features,
+            batch.episode_start,
+            batch.valid,
+            actor_group=groups,
+            joined=joined or None,
+            class_ids=batch.class_ids,
+            return_trunk=return_trunk,
+        )
+        if return_trunk:
+            _, logits, trunk = cast(tuple[Array, Array, Array], out)
+            return logits, trunk
+        _, logits = cast(tuple[Array, Array], out)
     else:
         logits = cast(
             Array,
             FeedForwardActor(input_scale=config.input_scale).apply(
-                params, batch.actor_features, actor_group=groups, handed=batch.handed
+                params,
+                batch.actor_features,
+                actor_group=groups,
+                joined=joined or None,
             ),
         )
     return logits
@@ -3774,6 +4118,31 @@ def _actor_loss_with_metrics(
     return _actor_loss_from_logits(logits, batch, config, method=method)
 
 
+def _actor_aux_loss_with_metrics(
+    both_params: tuple[Tree, Tree],
+    batch: PPOMinibatch,
+    config: PPOConfig,
+    *,
+    method: str = "mappo",
+) -> tuple[Array, tuple[Array, tuple[Array, Array, Array]]]:
+    """Compute PPO actor loss plus weighted training-only aux-PPO trunk loss."""
+    actor_params, aux_params = both_params
+    logits, trunk = _actor_logits(
+        actor_params, batch, config, method=method, return_trunk=True
+    )
+    ppo_loss, a_diag = _actor_loss_from_logits(logits, batch, config, method=method)
+    assert config.aux_ppo is not None
+    assert batch.aux_rows is not None
+    assert batch.aux_key is not None
+    steps = trunk.shape[0] - config.aux_ppo.lookahead
+    aux_dec = AuxPPODecoders(config.aux_ppo, MARL_BGS_SIZES)
+    aux_loss, _ = aux_dec.loss(
+        aux_params, trunk[:steps], cast(ModelRows, batch.aux_rows), batch.aux_key
+    )
+    total = ppo_loss + config.aux_ppo.aux_loss_weight * aux_loss
+    return total, (ppo_loss, a_diag)
+
+
 def _critic_loss(  # pyright: ignore[reportUnusedFunction]
     params: Tree, batch: PPOMinibatch, config: PPOConfig, *, method: str = "mappo"
 ) -> Array:
@@ -3788,45 +4157,67 @@ def _critic_loss(  # pyright: ignore[reportUnusedFunction]
 
 
 def _critic_loss_with_metrics(
-    params: Tree, batch: PPOMinibatch, config: PPOConfig, *, method: str = "mappo"
+    params: Tree,
+    batch: PPOMinibatch,
+    config: PPOConfig,
+    *,
+    method: str = "mappo",
+    gate: Tree = None,
 ) -> tuple[Array, tuple[Array, Array, Array]]:
-    """Return one group's masked donor half-squared-error value loss.
-
-    params is the shared critic variable tree. batch is one PPOMinibatch group
-    without its leading G axis; config sets value-change clipping. Return one
-    float32 scalar loss and (clip fraction, prediction mean, squared error).
-    All value quantities use network units: targets have already been normalized
-    when enabled. Only critic_samples contribute. No optimizer or writer runs.
-    method defaults to mappo and selects the recurrent or feedforward network;
-    the caller supplies physical MAPPO or actor-local IPPO features accordingly.
-    Compact FF-MAPPO critic features have no actor axis. Broadcast predictions
-    after the network, preserving each actor's own target, anchor and mask.
-    With config.agent_specific_state, the critic also reads batch.actor_features
-    as each row's own view, so its predictions already have the actor axis.
-    """
+    """Return one group's masked value loss and diagnostics."""
     own_view = batch.actor_features if config.agent_specific_state else None
+    output = batch.model_output if batch.critic_output is None else batch.critic_output
+    if gate is not None:
+        output = cast(Array, MixGate().apply({"params": gate}, batch.model_output))
+    joined = _model_blocks(output)
+    active_hyper = (
+        config.hypermarl
+        if (config.hypermarl is not None and config.hypermarl.enabled)
+        else None
+    )
     if is_recurrent_method(method):
         _, values = cast(
             tuple[Array, Array],
-            RecurrentValueNet(input_scale=config.input_scale).apply(
+            RecurrentValueNet(
+                input_scale=config.input_scale, hypermarl=active_hyper
+            ).apply(
                 params,
                 batch.critic_memory,
                 batch.critic_features,
                 batch.episode_start,
                 batch.valid,
                 own_view,
+                joined,
+                class_ids=batch.class_ids,
             ),
         )
     else:
         values = cast(
             Array,
             FeedForwardValueNet(input_scale=config.input_scale).apply(
-                params, batch.critic_features, own_view
+                params, batch.critic_features, own_view, joined
             ),
         )
         if method == "ff_mappo" and values.ndim == batch.old_values.ndim - 1:
             values = jnp.broadcast_to(values[..., None], batch.old_values.shape)
-    return _critic_loss_from_values(values, batch, config)
+    loss, diagnostics = _critic_loss_from_values(values, batch, config)
+    if config.bm_poam is not None and config.bm_poam.shapley_loss_coef > 0.0:
+        shapley_targets = jnp.sum(
+            jnp.where(batch.critic_samples, batch.targets, 0.0),
+            axis=-1,
+            keepdims=True,
+        )
+        eff_loss = shapley_efficiency_value_loss(
+            jnp.where(batch.critic_samples, values, 0.0),
+            jnp.where(batch.critic_samples, batch.old_values, 0.0),
+            shapley_targets,
+            batch.critic_samples,
+            clip_epsilon=config.clip_epsilon,
+            clip_value_loss=True,
+            huber_delta=config.bm_poam.huber_delta,
+        )
+        loss = loss + config.bm_poam.shapley_loss_coef * eff_loss
+    return loss, diagnostics
 
 
 def _actor_loss_from_logits(
@@ -3991,7 +4382,9 @@ def _joint_recurrent_loss_with_metrics(
     )
     a_post = cast(
         Array,
-        MLPTorso().apply({"params": a_p["post_torso"]}, a_seq, handed=batch.handed),
+        MLPTorso().apply(
+            {"params": a_p["post_torso"]}, a_seq, joined=_handed_blocks(batch.handed)
+        ),
     )
     logits = cast(
         Array, DiscreteActionHead().apply({"params": a_p["action_head"]}, a_post)
@@ -4006,6 +4399,25 @@ def _joint_recurrent_loss_with_metrics(
     a_loss, a_diag = _actor_loss_from_logits(logits, batch, config, method=method)
     v_loss, c_diag = _critic_loss_from_values(values, batch, config)
     return a_loss + config.value_coefficient * v_loss, (a_loss, a_diag, v_loss, c_diag)
+
+
+def _mix_gate(actor_params: Tree, method: str) -> Tree:
+    """Return MIX's gate weights inside an actor's parameter tree."""
+    return actor_params["params"][gate_layer(is_recurrent_method(method))]["mix_gate"]
+
+
+def _reads_gate(batch: PPOMinibatch) -> bool:
+    """Return whether ``batch`` carries MIX's gated critic mixture."""
+    return batch.critic_output is not None
+
+
+def _with_gate_gradient(actor_grads: Tree, gate_grads: Tree, method: str) -> Tree:
+    """Add the critic's gate gradient to the actor's own before clipping."""
+    name = gate_layer(is_recurrent_method(method))
+    params = actor_grads["params"]
+    added = jax.tree.map(jnp.add, params[name]["mix_gate"], gate_grads)
+    layer = {**params[name], "mix_gate": added}
+    return {**actor_grads, "params": {**params, name: layer}}
 
 
 def update_minibatch(
@@ -4098,20 +4510,40 @@ default="mappo"
 
         return jax.tree.map(zeros, params)
 
+    use_aux = config.aux_ppo is not None
+    if use_aux and (state.aux_params is None or state.aux_opt_state is None):
+        raise ValueError("aux_ppo requires initialized aux_params and aux_opt_state")
+
     def actor_gradients(_: None) -> Tree:
         """Run the actor only when at least one group has policy samples."""
+        if not use_aux:
+            gradient = jax.value_and_grad(
+                functools.partial(_actor_loss_with_metrics, method=method),
+                has_aux=True,
+            )
+            found, a_grads = jax.vmap(gradient, in_axes=(None, 0, None))(
+                state.actor_params, batch, config
+            )
+            return found, a_grads, ()
         gradient = jax.value_and_grad(
-            functools.partial(_actor_loss_with_metrics, method=method),
+            functools.partial(_actor_aux_loss_with_metrics, method=method),
             has_aux=True,
         )
-        return jax.vmap(gradient, in_axes=(None, 0, None))(
-            state.actor_params, batch, config
-        )
+        (_total, (a_loss, a_diag)), (a_grads, aux_grads) = jax.vmap(
+            gradient, in_axes=(None, 0, None)
+        )((state.actor_params, state.aux_params), batch, config)
+        return (a_loss, a_diag), a_grads, aux_grads
 
     def empty_actor(_: None) -> Tree:
         """Supply zero metrics and gradients for an entirely absent actor loss."""
         zero = jnp.zeros(config.groups, jnp.float32)
-        return (zero, (zero, zero, zero)), zero_group_gradients(state.actor_params)
+        return (
+            (zero, (zero, zero, zero)),
+            zero_group_gradients(state.actor_params),
+            zero_group_gradients(state.aux_params) if use_aux else (),
+        )
+
+    gate = _mix_gate(state.actor_params, method) if _reads_gate(batch) else None
 
     def critic_loss(
         params: Tree, group: PPOMinibatch
@@ -4122,17 +4554,37 @@ default="mappo"
         )
         return config.value_coefficient * value_loss, (value_loss, *diagnostics)
 
+    def gated_critic_loss(
+        params: tuple[Tree, Tree], group: PPOMinibatch
+    ) -> tuple[Array, tuple[Array, Array, Array, Array]]:
+        """Compute value loss w.r.t. both critic parameters and MIX gate weights."""
+        value_loss, diagnostics = _critic_loss_with_metrics(
+            params[0], group, config, method=method, gate=params[1]
+        )
+        return value_loss, (value_loss, *diagnostics)
+
     def critic_gradients(_: None) -> Tree:
         """Run the critic only when at least one group has value samples."""
-        return jax.vmap(
-            jax.value_and_grad(critic_loss, has_aux=True), in_axes=(None, 0)
-        )(state.critic_params, batch)
+        if gate is None:
+            found, grads = jax.vmap(
+                jax.value_and_grad(critic_loss, has_aux=True), in_axes=(None, 0)
+            )(state.critic_params, batch)
+            return found, grads, ()
+        found, (grads, gate_grads) = jax.vmap(
+            jax.value_and_grad(gated_critic_loss, has_aux=True), in_axes=(None, 0)
+        )((state.critic_params, gate), batch)
+        scaled = jax.tree.map(
+            functools.partial(jnp.multiply, config.value_coefficient), grads
+        )
+        return found, scaled, gate_grads
 
     def empty_critic(_: None) -> Tree:
         """Supply zero metrics and gradients for an entirely absent value loss."""
         zero = jnp.zeros(config.groups, jnp.float32)
-        return (zero, (zero, zero, zero, zero)), zero_group_gradients(
-            state.critic_params
+        return (
+            (zero, (zero, zero, zero, zero)),
+            zero_group_gradients(state.critic_params),
+            () if gate is None else zero_group_gradients(gate),
         )
 
     def separate_gradients(
@@ -4142,24 +4594,40 @@ default="mappo"
         Tree,
         tuple[Array, tuple[Array, Array, Array]],
         Tree,
+        Tree,
+        Tree,
     ]:
         """Run actor and critic gradient passes independently."""
-        (a_loss, a_diag), a_grads = cast(
-            tuple[tuple[Array, tuple[Array, Array, Array]], Tree],
+        (a_loss, a_diag), a_grads, aux_g = cast(
+            tuple[tuple[Array, tuple[Array, Array, Array]], Tree, Tree],
             jax.lax.cond(jnp.any(actor_count > 0), actor_gradients, empty_actor, None),
         )
-        (_scaled, (v_loss, v_clip, v_mean, v_mse)), c_grads = cast(
-            tuple[tuple[Array, tuple[Array, Array, Array, Array]], Tree],
+        (_scaled, (v_loss, v_clip, v_mean, v_mse)), c_grads, g_grads = cast(
+            tuple[tuple[Array, tuple[Array, Array, Array, Array]], Tree, Tree],
             jax.lax.cond(
                 jnp.any(critic_count > 0), critic_gradients, empty_critic, None
             ),
         )
-        return (a_loss, a_diag), a_grads, (v_loss, (v_clip, v_mean, v_mse)), c_grads
+        return (
+            (a_loss, a_diag),
+            a_grads,
+            (v_loss, (v_clip, v_mean, v_mse)),
+            c_grads,
+            g_grads,
+            aux_g,
+        )
 
+    has_hyper = config.hypermarl is not None and config.hypermarl.enabled
+    has_shapley = config.bm_poam is not None and config.bm_poam.shapley_loss_coef > 0.0
     if (
         method in ("mappo", "ippo")
         and config.parameter_sharing == "all"
         and batch.actor_features.shape[1] > 1
+        and batch.model_output is None
+        and gate is None
+        and not has_hyper
+        and not use_aux
+        and not has_shapley
     ):
 
         def joint_gradients(
@@ -4168,6 +4636,8 @@ default="mappo"
             tuple[Array, tuple[Array, Array, Array]],
             Tree,
             tuple[Array, tuple[Array, Array, Array]],
+            Tree,
+            Tree,
             Tree,
         ]:
             """Differentiate actor and critic together through one joint GRU scan."""
@@ -4184,18 +4654,22 @@ default="mappo"
                     (state.actor_params, state.critic_params), batch
                 )
             )
-            return (a_loss, a_diag), a_grads, (v_loss, c_diag), c_grads
+            return (a_loss, a_diag), a_grads, (v_loss, c_diag), c_grads, (), ()
 
         (
             (actor_loss, (entropy, kl, policy_clip)),
             actor_grads,
             (value_loss, (value_clip, value_mean, value_mse)),
             critic_grads,
+            gate_grads,
+            aux_grads,
         ) = cast(
             tuple[
                 tuple[Array, tuple[Array, Array, Array]],
                 Tree,
                 tuple[Array, tuple[Array, Array, Array]],
+                Tree,
+                Tree,
                 Tree,
             ],
             jax.lax.cond(
@@ -4211,6 +4685,8 @@ default="mappo"
             actor_grads,
             (value_loss, (value_clip, value_mean, value_mse)),
             critic_grads,
+            gate_grads,
+            aux_grads,
         ) = separate_gradients(None)
 
     def average(tree: Tree, counts: Array) -> Tree:
@@ -4229,6 +4705,10 @@ default="mappo"
 
     actor_grads = average(actor_grads, actor_count)
     critic_grads = average(critic_grads, critic_count)
+    if gate is not None:
+        actor_grads = _with_gate_gradient(
+            actor_grads, average(gate_grads, critic_count), method
+        )
     actor_opt, critic_opt = _optimizers(config)
 
     def update(
@@ -4280,6 +4760,16 @@ default="mappo"
         critic_count,
         critic_opt,
     )
+    aux_params: Tree = state.aux_params
+    aux_opt_state: Tree = state.aux_opt_state
+    if use_aux:
+        aux_params, aux_opt_state = update(
+            state.aux_params,
+            state.aux_opt_state,
+            average(aux_grads, actor_count),
+            actor_count,
+            actor_opt,
+        )
     metrics = PPOMetrics(
         average(actor_loss, actor_count),
         average(entropy, actor_count),
@@ -4303,7 +4793,18 @@ default="mappo"
         jnp.where(jnp.any(critic_count), scale_std, 0.0),
         *(jnp.float32(0.0) for _ in range(4)),
     )
-    return PPOTrainState(actor, critic, actor_state, critic_state, value_norm), metrics
+    return (
+        PPOTrainState(
+            actor,
+            critic,
+            actor_state,
+            critic_state,
+            value_norm,
+            aux_params,
+            aux_opt_state,
+        ),
+        metrics,
+    )
 
 
 def _reflected_minibatch(
@@ -4529,15 +5030,58 @@ default="mappo"
         raise ValueError(
             "Disabled normalization requires no normalized clipping anchors"
         )
-    advantages, targets = calculate_gae(
-        batch.rewards,
-        batch.old_values,
-        batch.ended,
-        batch.final_values,
-        valid=samples,
-        gamma=config.gamma,
-        gae_lambda=config.gae_lambda,
-    )
+    if config.bm_poam is not None and config.bm_poam.enabled:
+        rewards_for_returns = batch.rewards
+        if config.bm_poam.shaped_reward_coef > 0.0:
+            last_idx = jnp.max(
+                jnp.where(batch.valid, jnp.arange(length)[:, None], 0), axis=0
+            )
+            final_mask = scored[last_idx, jnp.arange(games)]
+            rewards_for_returns = shape_other_agent_rewards(
+                batch.rewards,
+                batch.old_values,
+                batch.ended,
+                batch.final_values,
+                samples,
+                final_mask,
+                gamma=config.gamma,
+                shaped_reward_coef=config.bm_poam.shaped_reward_coef,
+                standardize_values=config.bm_poam.standardize_shaped_values,
+                average_value_diff=config.bm_poam.average_value_diff,
+            )
+        if config.bm_poam.truncated_td_lambda:
+            advantages, targets = compute_truncated_td_lambda_returns(
+                rewards_for_returns,
+                batch.old_values,
+                batch.ended,
+                batch.final_values,
+                valid=samples,
+                gamma=config.gamma,
+                gae_lambda=config.gae_lambda,
+                horizon_m=config.bm_poam.horizon_m,
+                reverse_geometric_distr=config.bm_poam.reverse_geometric_distr,
+                boundary_mode=config.bm_poam.boundary_mode,
+            )
+        else:
+            advantages, targets = calculate_gae(
+                rewards_for_returns,
+                batch.old_values,
+                batch.ended,
+                batch.final_values,
+                valid=samples,
+                gamma=config.gamma,
+                gae_lambda=config.gae_lambda,
+            )
+    else:
+        advantages, targets = calculate_gae(
+            batch.rewards,
+            batch.old_values,
+            batch.ended,
+            batch.final_values,
+            valid=samples,
+            gamma=config.gamma,
+            gae_lambda=config.gae_lambda,
+        )
     if method == "happo":
         # HARL's per-agent mode (state_type "FP"): one mean and standard
         # deviation over every actor's eligible rows.
@@ -4574,8 +5118,21 @@ default="mappo"
     # expanded actor input; (T,B,32). Under "world" nothing reads it, and the
     # compiled update drops it.
     partners = _compact_obstacle_partners(batch.observations)
+    all_aux_rows: ModelRows | None = None
+    if config.aux_ppo is not None:
+        if batch.aux_batch is None:
+            raise ValueError("aux_ppo requires PPOBatch.aux_batch")
+        from marl_battlegrounds.baselines.agent_models.hosts import model_rows
 
-    def encode(selected: Array, group: Array | None = None) -> PPOMinibatch:
+        all_aux_rows, _ = model_rows(
+            batch.aux_batch, config, lookahead=config.aux_ppo.lookahead
+        )
+
+    def encode(
+        selected: Array,
+        group: Array | None = None,
+        aux_key: Array | None = None,
+    ) -> PPOMinibatch:
         """Expand only selected compact observations into one minibatch.
 
         group, for HAPPO's recurrent passes, keeps one actor group's row of
@@ -4669,6 +5226,21 @@ default="mappo"
             )
             block = _handed_features(jax.tree.map(pick, batch.handed), flag)
             handed = keep(cast(Array, block))
+        output = None if batch.model_output is None else keep(pick(batch.model_output))
+        gated = None if batch.critic_output is None else keep(pick(batch.critic_output))
+        class_ids = (
+            keep(_actor_groups(actor_inputs, "class"))
+            if (config.hypermarl is not None and config.hypermarl.enabled)
+            else None
+        )
+        aux_rows: Tree | None = None
+        if all_aux_rows is not None:
+            aux_rows = jax.tree.map(
+                pick, all_aux_rows._replace(memory=(), progress=None)
+            )._replace(
+                memory=(),
+                progress=jnp.broadcast_to(all_aux_rows.progress, (config.groups,)),
+            )
         return PPOMinibatch(
             features,
             critic,
@@ -4694,12 +5266,17 @@ default="mappo"
             owners,
             sender_mask=senders,
             handed=handed,
+            model_output=output,
+            critic_output=gated,
+            class_ids=class_ids,
+            aux_rows=aux_rows,
+            aux_key=aux_key,
         )
 
     def run_epochs(
         current: PPOTrainState,
         epoch_keys: Array,
-        build: Callable[[Array], PPOMinibatch],
+        build: Callable[..., PPOMinibatch],
     ) -> tuple[PPOTrainState, Array, PPOMetrics]:
         """Run config.epochs shuffled passes; build makes each picked minibatch."""
 
@@ -4710,10 +5287,37 @@ default="mappo"
             del unused
             current, epoch_keys = carry
             split = jax.vmap(functools.partial(jax.random.split, num=3))(epoch_keys)
-            next_keys, shuffle_keys = split[:, 0], split[:, 1]
+            next_keys, shuffle_keys, aux_epoch_keys = (
+                split[:, 0],
+                split[:, 1],
+                split[:, 2],
+            )
             permutations = jax.vmap(
                 functools.partial(jax.random.permutation, x=group_rows)
             )(shuffle_keys)
+            if config.aux_ppo is not None:
+                mb_aux_keys = jax.vmap(
+                    functools.partial(jax.random.split, num=config.minibatches)
+                )(aux_epoch_keys).swapaxes(0, 1)
+
+                def minibatch_aux(
+                    current: PPOTrainState, item: tuple[Array, Array]
+                ) -> tuple[PPOTrainState, PPOMetrics]:
+                    """Apply one optimizer step with an aux-PPO key."""
+                    selected, mb_key = item
+                    return update_minibatch(
+                        current,
+                        build(selected, aux_key=mb_key),
+                        unscaled,
+                        method=method,
+                    )
+
+                current, metrics = jax.lax.scan(
+                    minibatch_aux,
+                    current,
+                    (minibatch_rows_of(permutations), mb_aux_keys),
+                )
+                return (current, next_keys), metrics
 
             def minibatch(
                 current: PPOTrainState, selected: Array

@@ -2,7 +2,7 @@
 
 Implements the teammate-modeling encoder, observation/action decoder, gradient
 stop boundary, and self-supervised encoder-decoder loss of POAM (Policy
-Optimization with Agent Modeling, Wang et al., ICML 2024), ported from
+Optimization with Agent Modeling, Wang et al., NeurIPS 2024), ported from
 ``carolinewang01/naht`` at commit ``75994420`` (MIT License).
 
 This module has no imports from ``marl_battlegrounds.core`` and works across
@@ -25,7 +25,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from math import isfinite
 from typing import Any, cast
 
 import jax
@@ -35,126 +34,27 @@ from flax import linen as nn  # pyright: ignore[reportMissingTypeStubs]
 from jax import Array
 from jax.typing import DTypeLike
 
+from marl_battlegrounds.baselines.agent_models.config import (
+    POAMConfig,
+    validate_poam_config,
+)
+from marl_battlegrounds.baselines.agent_models.interface import (
+    MARL_BGS_SIZES,
+    AgentModelBase,
+    GameSizes,
+    JoinedSizes,
+    ModelParams,
+    ModelRows,
+    clipped_adam,
+)
+
 type Tree = Any
-
-
-@dataclass(frozen=True)
-class POAMConfig:
-    """Configuration for the environment-free POAM encoder-decoder module.
-
-    Parameters
-    ----------
-    ed_hidden_dim : int, default=64
-        Hidden width of the encoder GRU, post-GRU hidden layers, and both
-        decoder branches.
-    embed_dim : int, default=64
-        Output dimensionality of the teammate-modeling embedding vector
-        concatenated (detached) into the host actor and critic.
-    n_ed_hidden_layers : int, default=1
-        Number of post-GRU ReLU hidden layers in the encoder and hidden layers
-        after the first layer in each decoder branch. Must be at least 0.
-    ed_lr : float, default=5e-4
-        Adam learning rate for the separate encoder-decoder optimizer.
-    adam_eps : float, default=1e-5
-        Adam denominator epsilon for the separate encoder-decoder optimizer,
-        matching upstream ``optim_eps = 1e-5``.
-    ed_grad_norm_clip : float, default=5.0
-        Global L2 gradient-norm clip threshold for encoder-decoder updates.
-    ed_epochs : int, default=1
-        Number of encoder-decoder passes per outer PPO minibatch/update.
-    obs_loss_weight : float, default=1.0
-        Multiplier on the observation reconstruction loss relative to the
-        action cross-entropy loss. ``1.0`` matches upstream ``obs_loss +
-        act_loss`` verbatim.
-    ed_bce_loss : bool, default=False
-        When True, apply a sigmoid to decoded observations and compute binary
-        cross-entropy instead of mean-squared error.
-    ed_model_uncontrolled_only : bool, default=False
-        Upstream flag controlling whether default mask helpers target only
-        uncontrolled teammates (True) or all teammates of trainable modelers
-        (False).
-    strict_upstream_act_mask : bool, default=False
-        When True, default mask construction reproduces ``poam_learner.py``
-        line 293 verbatim (masking action loss by ``mask_targ`` even when
-        ``ed_model_uncontrolled_only`` is False). When False, both observation
-        and action masks follow the caller's clean teammate mask.
-    use_orthogonal_init : bool, default=True
-        When True, initialize the encoder GRU kernels orthogonally (gain 1.0);
-        when False, use Glorot uniform initialization.
-    encoder_gain : float, default=0.01
-        Orthogonal gain for the encoder's post-GRU and embedding linear layers,
-        matching upstream ``init_module(gain=0.01)``.
-    decoder_gain : float, default=0.01
-        Orthogonal gain for every decoder linear layer, matching upstream
-        ``init_module(gain=0.01)``.
-    """
-
-    ed_hidden_dim: int = 64
-    embed_dim: int = 64
-    n_ed_hidden_layers: int = 1
-    ed_lr: float = 5e-4
-    adam_eps: float = 1e-5
-    ed_grad_norm_clip: float = 5.0
-    ed_epochs: int = 1
-    obs_loss_weight: float = 1.0
-    ed_bce_loss: bool = False
-    ed_model_uncontrolled_only: bool = False
-    strict_upstream_act_mask: bool = False
-    use_orthogonal_init: bool = True
-    encoder_gain: float = 0.01
-    decoder_gain: float = 0.01
 
 
 def _check_positive_int(value: int, name: str, *, minimum: int = 1) -> None:
     """Validate that an integer setting is a plain Python int >= minimum."""
     if type(value) is not int or value < minimum:
         raise ValueError(f"{name} must be an integer >= {minimum}, got {value!r}")
-
-
-def _check_positive_float(value: float, name: str, *, allow_zero: bool = False) -> None:
-    """Validate that a real setting is finite and positive (or nonnegative)."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(cast(Any, value), (int, float))
-        or not isfinite(value)
-        or (value < 0.0 if allow_zero else value <= 0.0)
-    ):
-        bound = ">= 0" if allow_zero else "> 0"
-        raise ValueError(f"{name} must be a finite number {bound}, got {value!r}")
-
-
-def validate_poam_config(config: POAMConfig) -> None:
-    """Validate all fields of a ``POAMConfig`` on the host.
-
-    Parameters
-    ----------
-    config : POAMConfig
-        Configuration to check.
-
-    Raises
-    ------
-    ValueError
-        Any dimension, learning rate, clip norm, weight, gain, or boolean flag
-        is out of range or has an invalid type.
-    """
-    _check_positive_int(config.ed_hidden_dim, "ed_hidden_dim", minimum=1)
-    _check_positive_int(config.embed_dim, "embed_dim", minimum=1)
-    _check_positive_int(config.n_ed_hidden_layers, "n_ed_hidden_layers", minimum=0)
-    _check_positive_int(config.ed_epochs, "ed_epochs", minimum=1)
-    _check_positive_float(config.ed_lr, "ed_lr")
-    _check_positive_float(config.adam_eps, "adam_eps")
-    _check_positive_float(config.ed_grad_norm_clip, "ed_grad_norm_clip")
-    _check_positive_float(config.obs_loss_weight, "obs_loss_weight", allow_zero=True)
-    _check_positive_float(config.encoder_gain, "encoder_gain")
-    _check_positive_float(config.decoder_gain, "decoder_gain")
-    for name in (
-        "ed_bce_loss",
-        "ed_model_uncontrolled_only",
-        "strict_upstream_act_mask",
-        "use_orthogonal_init",
-    ):
-        if type(getattr(config, name)) is not bool:
-            raise ValueError(f"{name} must be a bool")
 
 
 def off_diagonal_indices(num_agents: int) -> Array:
@@ -502,22 +402,24 @@ class POAMEncoder(nn.Module):
             ``final_hidden`` has shape ``(B, M, ed_hidden_dim)``.
         """
         x_tm = jnp.asarray(x if time_major else jnp.swapaxes(x, 0, 1), self.dtype)
-        t_len, batch_size, num_agents, input_dim = x_tm.shape
+        t_len = x_tm.shape[0]
+        middle = x_tm.shape[1:-1]
+        input_dim = x_tm.shape[-1]
         h0 = (
-            jnp.zeros((batch_size, num_agents, self.ed_hidden_dim), dtype=self.dtype)
+            jnp.zeros((*middle, self.ed_hidden_dim), dtype=self.dtype)
             if initial_hidden is None
             else jnp.asarray(initial_hidden, self.dtype)
         )
 
         def _norm_mask(mask: Array | None, default_val: bool) -> Array:
             if mask is None:
-                return jnp.full((t_len, batch_size, num_agents), default_val, jnp.bool_)
+                return jnp.full((t_len, *middle), default_val, jnp.bool_)
             m = jnp.asarray(mask, jnp.bool_)
             if not time_major:
                 m = jnp.swapaxes(m, 0, 1)
-            if m.ndim == 2:
-                m = jnp.broadcast_to(m[..., None], (t_len, batch_size, num_agents))
-            return m
+            while m.ndim < 1 + len(middle):
+                m = m[..., None]
+            return jnp.broadcast_to(m, (t_len, *middle))
 
         resets_tm = _norm_mask(resets, False)
         valid_tm = _norm_mask(valid, True)
@@ -892,10 +794,7 @@ def make_poam_ed_optimizer(config: POAMConfig) -> optax.GradientTransformation:
     clipped steps).
     """
     validate_poam_config(config)
-    return optax.chain(
-        optax.clip_by_global_norm(config.ed_grad_norm_clip),
-        optax.adam(learning_rate=config.ed_lr, eps=config.adam_eps),
-    )
+    return clipped_adam(config.ed_lr, config.ed_grad_norm_clip, config.adam_eps)
 
 
 def poam_param_counts(encoder_params: Tree, decoder_params: Tree) -> dict[str, int]:
@@ -919,3 +818,197 @@ def poam_param_counts(encoder_params: Tree, decoder_params: Tree) -> dict[str, i
         "decoder_params": dec,
         "total_ed_params": enc + dec,
     }
+
+
+def _unpack_tdm_factored_actions(actions: Array) -> Array:
+    """Decode int32 indices ``0..197`` into ``(..., 3)`` ``(9, 11, 2)`` heads."""
+    combat = actions % 22
+    return jnp.stack((actions // 22, combat // 2, combat % 2), axis=-1)
+
+
+@dataclass(frozen=True)
+class POAMAgentModel(AgentModelBase):
+    """POAM teammate-modeling adapter implementing the ``AgentModel`` protocol.
+
+    Wraps ``POAMEncoder``, ``POAMDecoder``, and ``poam_ed_loss`` so MARL-BGs
+    and external NAHT hosts train and execute POAM through the same interface
+    as MIX.
+
+    Attributes
+    ----------
+    config : POAMConfig
+        Validated POAM hyperparameters.
+    sizes : GameSizes, default=MARL_BGS_SIZES
+        Modeled game dimensions (uses ``sizes.team_agents`` for teammate pairs
+        and ``sizes.observation`` for per-teammate observation targets).
+    factored_act_dims : tuple[int, ...] or None, default=None
+        Optional factored action head widths. Defaults to ``(9, 11, 2)`` when
+        ``sizes.actions == 198`` (MARL-BGs TDM) and ``(sizes.actions,)``
+        otherwise.
+    chunk_steps : bool, default=True
+        Scan decoder loss over time steps to avoid materializing wide
+        ``(T, E, M, M - 1, obs_dim)`` tensors on GPU.
+    """
+
+    config: POAMConfig
+    sizes: GameSizes = MARL_BGS_SIZES
+    factored_act_dims: tuple[int, ...] | None = None
+    chunk_steps: bool = True
+
+    @property
+    def _act_head_dims(self) -> tuple[int, ...]:
+        """Return factored action head dimensions for ``POAMDecoder``."""
+        if self.factored_act_dims is not None:
+            return self.factored_act_dims
+        if self.sizes.actions == 198:
+            return (9, 11, 2)
+        return (self.sizes.actions,)
+
+    @property
+    def learning_rate(self) -> float:
+        """Separate Adam learning rate for the POAM encoder and decoder."""
+        return self.config.ed_lr
+
+    @property
+    def grad_norm_clip(self) -> float:
+        """Global L2 gradient-norm clip threshold for the encoder-decoder."""
+        return self.config.ed_grad_norm_clip
+
+    @property
+    def adam_eps(self) -> float:
+        """Adam denominator epsilon matching upstream ``optim_eps = 1e-5``."""
+        return self.config.adam_eps
+
+    def epochs(self, host_epochs: int) -> int:
+        """Return ``POAMConfig.ed_epochs`` independent of the PPO host's epochs."""
+        del host_epochs
+        return self.config.ed_epochs
+
+    @property
+    def joined_sizes(self) -> JoinedSizes:
+        """Detached teammate embedding joined to both actor and critic post-torso."""
+        return JoinedSizes("agent_model", self.config.embed_dim, self.config.embed_dim)
+
+    @property
+    def parts(self) -> tuple[str, ...]:
+        """Per-branch loss metric names logged alongside total ED loss."""
+        return ("ed_obs_loss", "ed_act_loss")
+
+    def clip_labels(self) -> ModelParams:
+        """Clip encoder and decoder parameters together as one joint ED group."""
+        return ModelParams("ed", "ed")
+
+    def _encoder(self) -> POAMEncoder:
+        """Build the ``POAMEncoder`` module configured by ``self.config``."""
+        return POAMEncoder(
+            ed_hidden_dim=self.config.ed_hidden_dim,
+            embed_dim=self.config.embed_dim,
+            n_ed_hidden_layers=self.config.n_ed_hidden_layers,
+            use_orthogonal_init=self.config.use_orthogonal_init,
+            encoder_gain=self.config.encoder_gain,
+        )
+
+    def _decoder(self) -> POAMDecoder:
+        """Build ``POAMDecoder`` configured by ``self.config`` and ``self.sizes``."""
+        return POAMDecoder(
+            obs_target_dim=self.sizes.observation,
+            act_head_dims=self._act_head_dims,
+            ed_hidden_dim=self.config.ed_hidden_dim,
+            n_ed_hidden_layers=self.config.n_ed_hidden_layers,
+            decoder_gain=self.config.decoder_gain,
+            ed_bce_loss=self.config.ed_bce_loss,
+        )
+
+    def init(self, key: Array, feature_size: int) -> ModelParams:
+        """Initialize POAM encoder and decoder weights for width ``feature_size``."""
+        k_enc, k_dec = jax.random.split(key)
+        team_m = self.sizes.team_agents
+        enc_params = self._encoder().init(
+            k_enc,
+            jnp.zeros((1, feature_size), jnp.float32),
+            jnp.zeros((1, self.config.ed_hidden_dim), jnp.float32),
+        )
+        dec_params = self._decoder().init(
+            k_dec,
+            jnp.zeros(
+                (1, 1, team_m, team_m - 1, self.config.embed_dim + team_m),
+                jnp.float32,
+            ),
+        )
+        return ModelParams(enc_params, dec_params)
+
+    def initial_memory(self, shape: tuple[int, ...]) -> Array:
+        """Return zero post-FC recurrent carry ``(*shape, ed_hidden_dim)``."""
+        return jnp.zeros((*shape, self.config.ed_hidden_dim), jnp.float32)
+
+    def encode(
+        self,
+        encoder: Tree,
+        memory: Tree,
+        features: Array,
+        resets: Array,
+        valid: Array,
+    ) -> tuple[Tree, Array]:
+        """Run ``POAMEncoder.forward_all`` over time-major ``(T, ..., F)`` sequences."""
+        embs, final_h = cast(
+            tuple[Array, Array],
+            self._encoder().apply(
+                encoder,
+                features,
+                initial_hidden=memory,
+                resets=resets,
+                valid=valid,
+                time_major=True,
+                method=POAMEncoder.forward_all,
+            ),
+        )
+        return final_h, embs
+
+    def loss(
+        self, params: ModelParams, rows: ModelRows, key: Array
+    ) -> tuple[Array, dict[str, Array]]:
+        """Compute time-chunked POAM observation + action teammate-modeling loss."""
+        del key
+        team_m = self.sizes.team_agents
+        steps = rows.samples.shape[0]
+        off_diag = off_diagonal_indices(team_m)
+        obs_team = rows.observations[:steps, :, :team_m, :]
+        obs_targets = obs_team[:, :, off_diag, :]
+        act_team = rows.actions[:steps, :, :team_m]
+        if self._act_head_dims == (9, 11, 2):
+            act_targets = _unpack_tdm_factored_actions(act_team)[:, :, off_diag, :]
+        else:
+            act_targets = act_team[:, :, off_diag]
+
+        trainable_i = rows.samples  # (T, E, M) already valid & owned & alive
+        alive_j = rows.present[:steps, :, :team_m][:, :, off_diag]
+        if self.config.ed_model_uncontrolled_only:
+            uncontrolled_j = alive_j & ~rows.samples[:, :, off_diag]
+            pair_mask = trainable_i[:, :, :, None] & uncontrolled_j
+        else:
+            pair_mask = trainable_i[:, :, :, None] & alive_j
+        mask_5d = pair_mask[..., None]
+
+        total, metrics = poam_ed_loss(
+            self._encoder(),
+            self._decoder(),
+            params.encoder,
+            params.decoder,
+            rows.features,
+            obs_targets,
+            act_targets,
+            obs_mask=mask_5d,
+            act_mask=mask_5d,
+            act_head_dims=self._act_head_dims,
+            initial_hidden=rows.memory,
+            resets=rows.resets,
+            valid=rows.valid,
+            obs_loss_weight=self.config.obs_loss_weight,
+            ed_bce_loss=self.config.ed_bce_loss,
+            time_major=True,
+            chunk_steps=self.chunk_steps,
+        )
+        return total, {
+            "ed_obs_loss": metrics["ed_obs_loss"],
+            "ed_act_loss": metrics["ed_act_loss"],
+        }

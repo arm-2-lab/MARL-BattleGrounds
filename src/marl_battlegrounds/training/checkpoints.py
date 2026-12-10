@@ -49,6 +49,18 @@ import numpy as np
 import orbax.checkpoint as ocp  # pyright: ignore[reportMissingTypeStubs]
 
 from marl_battlegrounds._task_settings import TaskName
+from marl_battlegrounds.baselines.agent_models.config import (
+    AgentModelConfig,
+    HyperMARLConfig,
+    saved_agent_model,
+    saved_hypermarl,
+)
+from marl_battlegrounds.baselines.agent_models.hosts import (
+    join_variables,
+    joined_sizes,
+    make_model_ppo_system,
+    model_spec,
+)
 from marl_battlegrounds.baselines.config import (
     DEFAULT_PPO_CONFIG,
     DEFAULT_PQN_CONFIG,
@@ -115,7 +127,13 @@ from marl_battlegrounds.training._checkpoint_metadata import (
 )
 from marl_battlegrounds.training._checkpoint_metadata import _SCHEMAS as _SCHEMAS
 from marl_battlegrounds.training._checkpoint_metadata import (
+    _actor_agent_model as _actor_agent_model,
+)
+from marl_battlegrounds.training._checkpoint_metadata import (
     _actor_greedy as _actor_greedy,
+)
+from marl_battlegrounds.training._checkpoint_metadata import (
+    _actor_hypermarl as _actor_hypermarl,
 )
 from marl_battlegrounds.training._checkpoint_metadata import (
     _actor_input_scale as _actor_input_scale,
@@ -145,7 +163,13 @@ from marl_battlegrounds.training._checkpoint_metadata import (
     _check_context as _check_context,
 )
 from marl_battlegrounds.training._checkpoint_metadata import (
+    _config_agent_model as _config_agent_model,
+)
+from marl_battlegrounds.training._checkpoint_metadata import (
     _config_agent_specific_state as _config_agent_specific_state,
+)
+from marl_battlegrounds.training._checkpoint_metadata import (
+    _config_hypermarl as _config_hypermarl,
 )
 from marl_battlegrounds.training._checkpoint_metadata import (
     _config_input_scale as _config_input_scale,
@@ -1229,6 +1253,15 @@ def save_checkpoint(
             raise ValueError(
                 "Checkpoint config agent_specific_state differs from PPO settings"
             )
+        if _config_agent_model(context["config"]) != ppo.agent_model:
+            raise ValueError("Checkpoint config agent_model differs from PPO settings")
+        expected_hyper = (
+            ppo.hypermarl
+            if (ppo.hypermarl is not None and ppo.hypermarl.enabled)
+            else None
+        )
+        if _config_hypermarl(context["config"]) != expected_hyper:
+            raise ValueError("Checkpoint config hypermarl differs from PPO settings")
         validate_learner(
             collection,
             cast("LearnerState", state),
@@ -1593,6 +1626,15 @@ def restore_checkpoint(
             raise ValueError("Checkpoint messages differs from PPO settings")
         if _actor_message_rounds(details) != ppo.message_rounds:
             raise ValueError("Checkpoint message_rounds differs from PPO settings")
+        if _actor_agent_model(details) != ppo.agent_model:
+            raise ValueError("Checkpoint agent_model differs from PPO settings")
+        expected_hyper = (
+            ppo.hypermarl
+            if (ppo.hypermarl is not None and ppo.hypermarl.enabled)
+            else None
+        )
+        if _actor_hypermarl(details) != expected_hyper:
+            raise ValueError("Checkpoint hypermarl differs from PPO settings")
     collection = _check_collection_compatibility(details, collection)
     recorded = details["metadata"].get("recording")
     if collection.recording != (recorded is not None):
@@ -1838,6 +1880,8 @@ def _actor_template(
     parameter_sharing: str = "all",
     normalization: str = "batch_norm",
     message_rounds: int = 1,
+    agent_model: AgentModelConfig | None = None,
+    hypermarl: HyperMARLConfig | None = None,
 ) -> Tree:
     """Cache actor shapes/dtypes for one checked method and actor input schema.
 
@@ -1907,16 +1951,26 @@ def _actor_template(
     else:
         # TarMAC's message choice changes no parameter shape; its round count
         # does (the second round's layer).
+        active_hyper = (
+            hypermarl if (hypermarl is not None and hypermarl.enabled) else None
+        )
+        config = PPOConfig(
+            parameter_sharing=sharing,
+            message_rounds=message_rounds,
+            agent_model=agent_model,
+            hypermarl=active_hyper,
+        )
         template = jax.eval_shape(
             partial(
                 initialize_ppo,
-                config=PPOConfig(
-                    parameter_sharing=sharing, message_rounds=message_rounds
-                ),
+                config=config,
                 method=validate_ppo_method(method),
+                joined_sizes=joined_sizes(agent_model),
             ),
             jax.random.key(0),
         ).actor_params
+        if agent_model is not None:
+            template = join_variables(template, model_spec(config, agent_model)[0])
     width = ACTOR_FEATURE_SIZES[actor_input_schema]
     if width == ACTOR_FEATURE_SIZE:
         return template
@@ -2002,6 +2056,8 @@ def export_system(
     messages: str = "attention",
     message_rounds: int = 1,
     greedy: bool = False,
+    agent_model: AgentModelConfig | None = None,
+    hypermarl: HyperMARLConfig | None = None,
 ) -> Path:
     """Publish a standalone immutable actor (sampled or greedy PPO, greedy Q-values).
 
@@ -2114,6 +2170,11 @@ def export_system(
         raise ValueError("Only TarMAC models have message rounds")
     if type(greedy) is not bool or (greedy and not is_ppo_method(method)):
         raise ValueError("greedy must be a bool, and True only for PPO methods")
+    active_hyper = hypermarl if (hypermarl is not None and hypermarl.enabled) else None
+    if agent_model is not None and not is_ppo_method(method):
+        raise ValueError("Only PPO models have an agent model")
+    if active_hyper is not None and not is_ppo_method(method):
+        raise ValueError("Only PPO models have HyperMARL heads")
     if method == "tarmac" and _tarmac_rounds(actor_variables) != message_rounds:
         raise ValueError(
             f"The weights have {_tarmac_rounds(actor_variables)} message rounds; "
@@ -2141,6 +2202,8 @@ def export_system(
             parameter_sharing=sharing,
             normalization=normalization,
             message_rounds=message_rounds,
+            agent_model=agent_model,
+            hypermarl=active_hyper,
         )
     ):
         raise ValueError("Actor variables differ from the selected model schema")
@@ -2168,6 +2231,8 @@ def export_system(
             and _actor_messages(saved) == messages
             and _actor_message_rounds(saved) == message_rounds
             and _actor_greedy(saved) == greedy
+            and _actor_agent_model(saved) == agent_model
+            and _actor_hypermarl(saved) == active_hyper
             and saved["metadata"] == context
         ):
             return target
@@ -2196,6 +2261,10 @@ def export_system(
             details["message_rounds"] = message_rounds
         if greedy:
             details["greedy"] = True
+        if agent_model is not None:
+            details["agent_model"] = saved_agent_model(agent_model)
+        if active_hyper is not None:
+            details["hypermarl"] = saved_hypermarl(active_hyper)
         if method in ("qmix", "pqn_vdn"):
             details["epsilon"] = 0.0
             details["tie_rule"] = QMIX_TIE_RULE
@@ -2325,6 +2394,12 @@ def export_actor(
             actor["message_rounds"] = _actor_message_rounds(details)
         if _actor_greedy(details):
             actor["greedy"] = True
+        agent_model = _actor_agent_model(details)
+        if agent_model is not None:
+            actor["agent_model"] = saved_agent_model(agent_model)
+        active_hyper = _actor_hypermarl(details)
+        if active_hyper is not None:
+            actor["hypermarl"] = saved_hypermarl(active_hyper)
         if method in ("qmix", "pqn_vdn"):
             actor.update(epsilon=0.0, tie_rule=QMIX_TIE_RULE)
         if frame != "world" or method == "pqn_vdn":
@@ -2499,7 +2574,15 @@ def _checked_actor_template(details: dict[str, Any]) -> Tree:
     sharing = _actor_parameter_sharing(details)
     normalization = _actor_normalization(details)
     rounds = _actor_message_rounds(details)
-    template = _actor_template(method, schema, sharing, normalization, rounds)
+    template = _actor_template(
+        method,
+        schema,
+        sharing,
+        normalization,
+        rounds,
+        agent_model=_actor_agent_model(details),
+        hypermarl=_actor_hypermarl(details),
+    )
     if details["actor_layout"] != _layout(template):
         raise ValueError("Actor artifact schema differs from the installed model")
     return template
@@ -2570,6 +2653,26 @@ def _actor_system(details: dict[str, Any], actor: Tree) -> System:
             parameter_sharing=sharing,
             normalization=normalization,
         )
+    agent_model = _actor_agent_model(details)
+    active_hyper = _actor_hypermarl(details)
+    if agent_model is not None:
+        return make_model_ppo_system(
+            actor,
+            config=PPOConfig(
+                input_scale=_actor_input_scale(details),
+                spawn_frame=_actor_spawn_frame(details),
+                parameter_sharing=sharing,
+                messages=_actor_messages(details),
+                message_rounds=_actor_message_rounds(details),
+                agent_model=agent_model,
+                hypermarl=active_hyper,
+            ),
+            agent_model=agent_model,
+            method=method,
+            name=display_name,
+            checkpoint=_inference_digest(details),
+            greedy=_actor_greedy(details),
+        )
     return make_ppo_system(
         actor,
         method=method,
@@ -2581,6 +2684,7 @@ def _actor_system(details: dict[str, Any], actor: Tree) -> System:
         parameter_sharing=sharing,
         messages=_actor_messages(details),
         greedy=_actor_greedy(details),
+        hypermarl=active_hyper,
     )
 
 
@@ -2675,6 +2779,12 @@ def load_initial_actor(
         raise ValueError("Initial actor messages differ from the new learner")
     if _actor_message_rounds(details) != tarmac_message_rounds(message_rounds):
         raise ValueError("Initial actor message_rounds differ from the new learner")
+    if _actor_agent_model(details) is not None:
+        raise ValueError("Initial actor has an agent model, which a new run cannot use")
+    if _actor_hypermarl(details) is not None:
+        raise ValueError(
+            "Initial actor has HyperMARL heads, which a new run cannot use"
+        )
     if model_file is not None:
         if _layout(actor) != details["actor_layout"]:
             raise ValueError("Initial actor weights differ from their saved layout")

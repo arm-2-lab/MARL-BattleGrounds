@@ -56,7 +56,25 @@ import math
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from numbers import Real
-from typing import Literal, cast
+from typing import Any, Literal, cast
+
+from marl_battlegrounds.baselines.agent_models.config import (
+    AGENT_MODELS,
+    AgentModelConfig,
+    AuxPPOConfig,
+    BMPOAMConfig,
+    HyperMARLConfig,
+    POAMConfig,
+    read_agent_model,
+    read_aux_ppo_config,
+    read_bm_poam_config,
+    read_hypermarl_config,
+    saved_agent_model,
+    validate_aux_ppo_config,
+    validate_bm_poam_config,
+    validate_hypermarl_config,
+    validate_poam_config,
+)
 
 type PPOMethod = Literal["mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac"]
 
@@ -604,6 +622,24 @@ class PPOConfig:
         each exported actor, so a test that loads one acts the same way, and
         it is part of the actor's inference identity. Saved settings leave it
         out when it is False, so earlier runs keep their bytes.
+    agent_model : AgentModelConfig or None, default=None
+        Optional plug-in teammate/agent-modeling method (``POAMConfig`` or
+        ``MIXConfig``) trained alongside the PPO host with its own optimizer.
+        None disables agent modeling and is omitted from saved settings.
+    bm_poam : BMPOAMConfig or None, default=None
+        Optional BM-POAM truncated ``TTD(lambda, m)`` returns and optional
+        SM-POAM potential shaping / team-sum Efficiency value loss. SM-POAM
+        terms require ``critic_use_uncontrolled=True``. None disables them and
+        is omitted from saved settings.
+    hypermarl : HyperMARLConfig or None, default=None
+        Optional HyperMARL post-GRU hypernetwork layers conditioned on static
+        physical class capabilities (or learned embeddings). None disables them
+        and is omitted from saved settings.
+    aux_ppo : AuxPPOConfig or None, default=None
+        Optional training-only auxiliary decoders attached to the shared
+        recurrent actor trunk (zero execution-time overhead). Cannot be
+        combined with ``agent_model``. None disables them and is omitted from
+        saved settings.
 
     Raises
     ------
@@ -612,8 +648,10 @@ class PPOConfig:
         or outside its stated range. Boolean counts and non-real/Boolean input
         scales are rejected, as is a spawn frame other than "world" or "left",
         a messages value other than the three choices, message_rounds other
-        than the int 1 or 2, or a value_normalization, agent_specific_state,
-        critic_use_uncontrolled or greedy_eval that is not a Python bool.
+        than the int 1 or 2, a value_normalization, agent_specific_state,
+        critic_use_uncontrolled or greedy_eval that is not a Python bool, or
+        invalid/incompatible ``agent_model``, ``bm_poam``, ``hypermarl``, or
+        ``aux_ppo`` settings.
 
     Notes
     -----
@@ -644,6 +682,10 @@ class PPOConfig:
     agent_specific_state: bool = False
     critic_use_uncontrolled: bool = False
     greedy_eval: bool = False
+    agent_model: AgentModelConfig | None = None
+    bm_poam: BMPOAMConfig | None = None
+    hypermarl: HyperMARLConfig | None = None
+    aux_ppo: AuxPPOConfig | None = None
 
     def __post_init__(self) -> None:
         """Reject invalid static update counts and numerical settings on the host."""
@@ -682,6 +724,39 @@ class PPOConfig:
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and nonnegative.")
+        if self.agent_model is not None:
+            if type(self.agent_model) not in AGENT_MODELS.values():
+                raise ValueError(
+                    "agent_model must be a supported agent-modeling settings object "
+                    f"(POAMConfig or MIXConfig), got {type(self.agent_model).__name__}"
+                )
+            if isinstance(self.agent_model, POAMConfig):
+                validate_poam_config(self.agent_model)
+        if self.bm_poam is not None:
+            if not isinstance(cast(object, self.bm_poam), BMPOAMConfig):
+                raise ValueError("bm_poam must be a BMPOAMConfig or None")
+            validate_bm_poam_config(self.bm_poam)
+            if self.bm_poam.uses_sm_poam and not self.critic_use_uncontrolled:
+                raise ValueError(
+                    "SM-POAM requires critic_use_uncontrolled=True so the team-sum "
+                    "Efficiency critic evaluates all active teammates"
+                )
+        if self.hypermarl is not None:
+            if not isinstance(cast(object, self.hypermarl), HyperMARLConfig):
+                raise ValueError("hypermarl must be a HyperMARLConfig or None")
+            validate_hypermarl_config(self.hypermarl)
+            if self.hypermarl.enabled and self.parameter_sharing != "all":
+                raise ValueError('hypermarl needs parameter_sharing "all"')
+        if self.aux_ppo is not None:
+            if not isinstance(cast(object, self.aux_ppo), AuxPPOConfig):
+                raise ValueError("aux_ppo must be an AuxPPOConfig or None")
+            validate_aux_ppo_config(self.aux_ppo)
+            if self.agent_model is not None:
+                raise ValueError("aux_ppo cannot be combined with agent_model")
+            if self.hypermarl is not None and self.hypermarl.enabled:
+                raise ValueError("aux_ppo cannot be combined with hypermarl")
+            if self.parameter_sharing != "all":
+                raise ValueError('aux_ppo needs parameter_sharing "all"')
 
 
 @dataclass(frozen=True)
@@ -982,11 +1057,20 @@ _LATER_SETTING_DEFAULTS: dict[type, dict[str, object]] = {
         "agent_specific_state": False,
         "critic_use_uncontrolled": False,
         "greedy_eval": False,
+        "agent_model": None,
+        "bm_poam": None,
+        "hypermarl": None,
+        "aux_ppo": None,
     },
     QMIXConfig: {"reward_scale": 1.0},
     PQNConfig: {"reward_scale": 1.0, "normalization": "batch_norm"},
 }
 """Settings added after runs were first saved, with the value those runs used."""
+
+
+def _plain_json_dict(record: object) -> dict[str, object]:
+    """Serialize a dataclass instance into a JSON-roundtripped dict."""
+    return cast(dict[str, object], json.loads(json.dumps(asdict(cast(Any, record)))))
 
 
 def saved_settings(settings: PPOConfig | QMIXConfig | PQNConfig) -> dict[str, object]:
@@ -1003,25 +1087,65 @@ def saved_settings(settings: PPOConfig | QMIXConfig | PQNConfig) -> dict[str, ob
         A new JSON-ready dictionary of every field in field order (after a
         JSON round trip). Settings added after runs were first saved (PPO
         ``messages``, ``message_rounds``, ``agent_specific_state``,
-        ``critic_use_uncontrolled`` and ``greedy_eval``; QMIX and PQN
+        ``critic_use_uncontrolled``, ``greedy_eval``, ``agent_model``,
+        ``bm_poam``, ``hypermarl``, and ``aux_ppo``; QMIX and PQN
         ``reward_scale``; PQN ``normalization``) are left out while they hold
-        the value older runs used ("attention", 1, False, 1.0 and
-        "batch_norm"). So a run that does not use them saves the same bytes
-        as before they existed, and an older saved block compares equal to
-        the record it reads back as.
+        the value older runs used. So a run that does not use them saves the
+        same bytes as before they existed, and an older saved block compares
+        equal to the record it reads back as.
 
     Notes
     -----
     Host-only; settings is not changed. ``training.config.config_to_dict``
-    uses this rule. Reading a saved block back through the settings class
-    fills a missing field with its default, which is the same value; the
-    checkpoint settings checks fill it with ``with_later_settings``.
+    uses this rule. Reading a saved block back through ``read_ppo_settings``
+    or the settings class fills a missing field with its default, which is the
+    same value; the checkpoint settings checks fill it with
+    ``with_later_settings``.
     """
-    data = cast(dict[str, object], json.loads(json.dumps(asdict(settings))))
+    data = _plain_json_dict(settings)
+    if isinstance(settings, PPOConfig) and settings.agent_model is not None:
+        data["agent_model"] = saved_agent_model(
+            settings.agent_model, serialize_settings=_plain_json_dict
+        )
     for name, value in _LATER_SETTING_DEFAULTS.get(type(settings), {}).items():
         if data[name] == value:
             del data[name]
     return data
+
+
+def read_ppo_settings(block: Mapping[str, object]) -> PPOConfig:
+    """Deserialize a saved JSON ``ppo`` settings block into a ``PPOConfig``.
+
+    Parameters
+    ----------
+    block : Mapping[str, object]
+        Saved JSON mapping representing a ``PPOConfig``, possibly omitting
+        later-added default fields or holding nested dicts for ``agent_model``,
+        ``bm_poam``, ``hypermarl``, and ``aux_ppo``.
+
+    Returns
+    -------
+    PPOConfig
+        Validated ``PPOConfig`` instance.
+
+    Raises
+    ------
+    ValueError
+        Any field or nested settings block is invalid.
+    """
+    raw = dict(block)
+    if "agent_model" in raw:
+        raw["agent_model"] = read_agent_model(raw["agent_model"])
+    if "bm_poam" in raw:
+        raw["bm_poam"] = read_bm_poam_config(raw["bm_poam"])
+    if "hypermarl" in raw:
+        raw["hypermarl"] = read_hypermarl_config(raw["hypermarl"])
+    if "aux_ppo" in raw:
+        raw["aux_ppo"] = read_aux_ppo_config(raw["aux_ppo"])
+    try:
+        return PPOConfig(**cast(dict[str, Any], raw))
+    except TypeError as exc:
+        raise ValueError(f"Invalid PPO settings: {exc}") from exc
 
 
 def with_later_settings(

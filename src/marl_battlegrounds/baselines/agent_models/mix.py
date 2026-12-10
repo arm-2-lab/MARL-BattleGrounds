@@ -18,15 +18,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import isfinite
 from operator import itemgetter
-from typing import Any, ClassVar, cast
+from typing import cast
 
 import jax
 import jax.numpy as jnp
 from flax import linen as nn  # pyright: ignore[reportMissingTypeStubs]
 from jax import Array
 
+from marl_battlegrounds.baselines.agent_models.config import MIXConfig
 from marl_battlegrounds.baselines.agent_models.gate import MixGate
 from marl_battlegrounds.baselines.agent_models.interface import (
     MARL_BGS_SIZES,
@@ -56,79 +56,9 @@ REWARD_OUTPUT_SIZE = 5
 _CONTRAST_ROWS = 2048
 
 
-def _positive(value: float, name: str) -> None:
-    """Validate that ``value`` is a finite positive real number (not bool)."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(cast(Any, value), (int, float))
-        or not isfinite(value)
-        or value <= 0
-    ):
-        raise ValueError(f"{name} must be a finite positive number")
-
-
-def _count(value: int, name: str) -> None:
-    """Validate that ``value`` is a positive plain Python int."""
-    if type(value) is not int or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
 def _stack_leaves(*leaves: Array) -> Array:
     """Stack per-head parameter or memory leaves along leading axis 0."""
     return jnp.stack(leaves)
-
-
-@dataclass(frozen=True)
-class MIXConfig:
-    """Settings for MIX at the authors' published defaults.
-
-    Parameters
-    ----------
-    reward_horizon : int, default=5
-        Number of steps of own reward summed to form the contrastive return target.
-    state_horizon : int, default=2
-        Look-ahead steps for the future-state observation decoder.
-    contrastive_temperature : float, default=0.2
-        InfoNCE softmax temperature for the rewards head.
-    model_learning_rate : float, default=3e-4
-        Adam learning rate for the four encoder-decoder pairs.
-    model_hidden_size : int, default=128
-        Hidden width of each encoder LSTM/MLP and each decoder.
-    embedding_size : int, default=20
-        Width of each of the four embeddings mixed by ``MixGate``.
-
-    Raises
-    ------
-    ValueError
-        Any count is not a positive Python int, or learning rate/temperature is
-        not a finite positive real number.
-    """
-
-    reward_horizon: int = 5
-    state_horizon: int = 2
-    contrastive_temperature: float = 0.2
-    model_learning_rate: float = 3e-4
-    model_hidden_size: int = 128
-    embedding_size: int = 20
-    acting: ClassVar[tuple[str, ...]] = ("model_hidden_size", "embedding_size")
-    grouped: ClassVar[bool] = False
-
-    def __post_init__(self) -> None:
-        """Validate all MIX configuration fields on construction."""
-        for name in (
-            "reward_horizon",
-            "state_horizon",
-            "model_hidden_size",
-            "embedding_size",
-        ):
-            _count(getattr(self, name), name)
-        for name in ("contrastive_temperature", "model_learning_rate"):
-            _positive(getattr(self, name), name)
-
-    @property
-    def lookahead(self) -> int:
-        """Number of future steps needed beyond the current training step."""
-        return max(self.reward_horizon - 1, self.state_horizon)
 
 
 class RewardKeys(nn.Module):

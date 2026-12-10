@@ -26,7 +26,8 @@ only actor_input and training_state go from 1 to 2, and the frozen pre-Red-Zone
 dictionary equals the recorded one. The schema-1 actor template equals the old actor
 layout exactly. Historical method settings gain only explicit parameter_sharing="all"
 (and QMIX reward_scale=1.0, PPO messages="attention", message_rounds=1,
-agent_specific_state=False, critic_use_uncontrolled=False and greedy_eval=False, which
+agent_specific_state=False, critic_use_uncontrolled=False, greedy_eval=False,
+agent_model=None, bm_poam=None, hypermarl=None and aux_ppo=None, which
 saved configs leave out at those values). The default
 ``config_to_dict`` equals the recorded one plus the explicitly listed history/partner
 defaults, retain_all_actors=False and "red_zone_depth": 5.0, placed right after
@@ -266,6 +267,10 @@ def test_the_capture_settings_are_the_recorded_ones() -> None:
         "agent_specific_state": False,
         "critic_use_uncontrolled": False,
         "greedy_eval": False,
+        "agent_model": None,
+        "bm_poam": None,
+        "hypermarl": None,
+        "aux_ppo": None,
     }
     assert asdict(QMIXConfig(**settings["qmix"])) == {
         **settings["qmix"],
