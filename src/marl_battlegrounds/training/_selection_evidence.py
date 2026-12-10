@@ -25,6 +25,7 @@ from marl_battlegrounds._task_settings import (
     TASK_MODES,
 )
 from marl_battlegrounds.training import validation
+from marl_battlegrounds.training._checkpoint_metadata import same_place_inside
 from marl_battlegrounds.training.analysis import summarize_validation
 
 Record = dict[str, Any]
@@ -500,7 +501,9 @@ def _panel_evidence(
 
     All task and actor facts have already been checked. This route also serves
     deployed-team Random diagnostics. It reads exact records, not hidden method
-    weights, and invokes no model, writer or environment.
+    weights, and invokes no model, writer or environment. A saved pass path may
+    name a moved run's old folder; it must end with the same task, matchup and
+    pass folders and is read there.
     """
     paths = _list(saved.get("pass_paths"), "Validation pass paths")
     if len(paths) != len(task["members"]):
@@ -508,8 +511,9 @@ def _panel_evidence(
     rows: list[Record] = []
     facts: dict[str, Record] = {}
     for index, value in enumerate(paths):
-        pass_path = Path(value)
-        if pass_path.parent != validation._cell_directory(path.parent, task, index):
+        cell = validation._cell_directory(path.parent, task, index)
+        pass_path = cell / Path(str(value)).name
+        if not same_place_inside(value, pass_path, path.parent.parent):
             raise ValueError("Saved validation pass is outside its task")
         rows.extend(_pass_rows(pass_path, task, actor, panel, index, snapshot))
         sampling_path = pass_path.parent / "sampling_facts.json"
@@ -715,6 +719,9 @@ def _panel_path(root: Path, run: Mapping[str, Any]) -> Path:
     Child declarations save absolute paths; relative declaration paths use the
     run file's directory. Old config strings retain train's working-directory
     path rule. A missing explicit path keeps the original local panel layout.
+    A run that built its own panel and was then moved or downloaded to another
+    folder reads it from root/validation_panel when the saved path ends there;
+    callers check the panel's digest either way.
     """
     declaration = run.get("validation_declaration")
     supplied = (
@@ -722,12 +729,11 @@ def _panel_path(root: Path, run: Mapping[str, Any]) -> Path:
         if isinstance(declaration, Mapping)
         else run["config"].get("validation_panel")
     )
-    path = (
-        root / "validation_panel" / "panel.json" if supplied is None else Path(supplied)
-    )
-    if path.is_absolute():
-        return path
-    return root / path if isinstance(declaration, Mapping) else path.absolute()
+    own = root / "validation_panel" / "panel.json"
+    path = own if supplied is None else Path(supplied)
+    if not path.is_absolute():
+        path = root / path if isinstance(declaration, Mapping) else path.absolute()
+    return own if own.is_file() and same_place_inside(str(path), own, root) else path
 
 
 def _reference_context(
@@ -1091,7 +1097,10 @@ def read_run_evidence(
         Exact run directory. Missing or unfinished runs return their status and
         reasons; malformed existing records raise instead of becoming missing data.
         A child also reads its frozen compatible inherited task references under
-        their original owners; its final actor still belongs to the child.
+        their original owners; its final actor still belongs to the child. A run
+        moved or downloaded to another folder is read at root: its panel, pass
+        and final actor paths may name its old folder but must end with the same
+        path inside root.
     confirmation_results : sequence of Path, default=()
         Additional validation_summary.json files from explicit confirmation calls
         for this same run and frozen panel. Their tasks and games are checked too.
@@ -1283,11 +1292,12 @@ def read_run_evidence(
             )
     if result["status"] == "complete":
         final = state.get("final_actor")
-        if not isinstance(final, str) or Path(final).parent != root / "actors":
+        final_path = root / "actors" / Path(str(final)).name
+        if not same_place_inside(final, final_path, root):
             raise ValueError("Completed training has no exact final actor")
-        actor_description = checkpoints.read_checkpoint_description(Path(final))
+        actor_description = checkpoints.read_checkpoint_description(final_path)
         identifier = actor_description["metadata"]["checkpoint_id"]
-        if checkpoints.artifact_directory(root, "actors", identifier) != Path(final):
+        if checkpoints.artifact_directory(root, "actors", identifier) != final_path:
             raise ValueError("Final actor path differs from its exact checkpoint")
         if identifier not in result["actors"]:
             result["actors"][identifier] = _actor(root, identifier, run, snapshot)

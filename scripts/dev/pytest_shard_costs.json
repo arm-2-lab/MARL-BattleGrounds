@@ -303,6 +303,7 @@
     "tests/training/continuation/test_training_continuation_before_objectives.py": 59,
     "tests/training/continuation/test_training_continuation_capture_the_flag.py": 443,
     "tests/training/continuation/test_training_continuation_compiler.py": 124,
+    "tests/training/continuation/test_training_continuation_moved_run.py": 155,
     "tests/training/continuation/test_training_continuation_placement.py": 92,
     "tests/training/continuation/test_training_continuation_pqn.py": 298,
     "tests/training/continuation/test_training_continuation_qmix.py": 113,

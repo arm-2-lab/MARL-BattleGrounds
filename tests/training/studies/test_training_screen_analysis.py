@@ -208,7 +208,9 @@ def _saved_rows(
         run_id: str | None,
         seed: int | None,
         deployment: Mapping[str, Any] | None = None,
+        run_dir: Path | None = None,
     ) -> tuple[Record, list[Record]]:
+        del run_dir
         assert deployment is None
         rows = sources[result["task_id"]]
         return analysis.summarize_validation(
@@ -335,7 +337,9 @@ def test_complete_screen_keeps_shared_task_once_and_renders_actual_axes(
         run_id: str | None,
         seed: int | None,
         deployment: Mapping[str, Any] | None = None,
+        run_dir: Path | None = None,
     ) -> tuple[Record, list[Record]]:
+        del run_dir
         assert deployment is None
         calls.append(result["task_id"])
         rows = sources[result["task_id"]]

@@ -526,6 +526,10 @@ def saved_validation_declaration(
     Historical runs without validation_declaration return None and keep their
     existing task rules. Child declarations must equal the result rebuilt from
     config and continuation; mismatches raise ValueError before writer recovery.
+    Only panel_path may differ, because a run moved or downloaded to another
+    folder keeps its panel at a new path; it must still be text when panel is
+    given and None otherwise, and panel_digest still pins the panel's content.
+    The returned declaration carries panel's current path.
     This helper reads no files and changes no input.
     """
     saved = run.get("validation_declaration")
@@ -541,7 +545,14 @@ def saved_validation_declaration(
         continuation=run.get("continuation"),
         deployment=run.get("validation_deployment"),
     )
-    if _digest(dict(cast(Mapping[str, Any], saved))) != _digest(expected):
+    record = cast(Mapping[str, Any], saved)
+    path = record.get("panel_path")
+    pathless = {"panel_path": None}
+    if (
+        "panel_path" not in record
+        or not (path is None if panel is None else isinstance(path, str))
+        or _digest({**record, **pathless}) != _digest({**expected, **pathless})
+    ):
         raise ValueError("Saved validation declaration differs from its frozen inputs")
     return expected
 
@@ -3815,6 +3826,7 @@ def verify_random_result(
     red_zone_depth: float | None = DEFAULT_TDM_RED_ZONE_DEPTH,
     deployment: Mapping[str, Any] | None = None,
     task: TaskName = "tdm",
+    run_dir: Path | None = None,
 ) -> Record:
     """Verify one saved Random capture and return its original scientific summary.
 
@@ -3855,6 +3867,13 @@ def verify_random_result(
         The mode the games must have played. Another mode is expected as the
         task's and the pass options' "task", with that mode's winning score;
         "tdm" expects neither key, as every saved Team Deathmatch record has.
+    run_dir : Path or None, default=None
+        The absolute folder the result's own run is in now. Saved actor_path and
+        summary_path name the run's folder at save time; when run_dir is given
+        they must end with actors/<actor> and validation/<task>/
+        validation_summary.json and are read there, so a moved or downloaded
+        run still verifies. None reads them where they were saved, as a shared
+        initialization reference from another run needs.
 
     Returns
     -------
@@ -3887,6 +3906,7 @@ def verify_random_result(
         red_zone_depth=red_zone_depth,
         deployment=deployment,
         task=task,
+        run_dir=run_dir,
     )
     return summary
 
@@ -3904,6 +3924,7 @@ def _verified_random_result(
     red_zone_depth: float | None = DEFAULT_TDM_RED_ZONE_DEPTH,
     deployment: Mapping[str, Any] | None = None,
     task: TaskName = "tdm",
+    run_dir: Path | None = None,
 ) -> tuple[Record, list[Record]]:
     """Verify a runner's Random result against its original evaluation evidence.
 
@@ -3945,6 +3966,8 @@ def _verified_random_result(
         The mode the games must have played. Another mode is expected as the
         task's and the pass options' "task", with that mode's winning score;
         "tdm" expects neither key, as every saved Team Deathmatch record has.
+    run_dir : Path or None, default=None
+        The folder the result's own run is in now; see verify_random_result.
 
     Returns
     -------
@@ -3981,6 +4004,7 @@ def _verified_random_result(
     check, not a usefulness gate.
     """
     from marl_battlegrounds.evaluation.results import load_results
+    from marl_battlegrounds.training._checkpoint_metadata import same_place_inside
 
     _integer(seed_pairs, "seed_pairs", minimum=1)
     root_seed = _root_seed(root_seed)
@@ -3991,10 +4015,22 @@ def _verified_random_result(
     _digest(result)
 
     def path(value: object, name: str) -> Path:
-        """Require one existing absolute regular path without linked parents."""
+        """Require one existing absolute regular path without linked parents.
+
+        With run_dir, the actor and summary are read at their places inside it.
+        """
         if not isinstance(value, str):
             raise ValueError(f"Random {name} must be an absolute path string")
         target = Path(value)
+        if run_dir is not None and name in ("actor_path", "summary_path"):
+            moved = (
+                run_dir / "actors" / target.name
+                if name == "actor_path"
+                else run_dir / "validation" / target.parent.name / target.name
+            )
+            if not same_place_inside(value, moved, run_dir):
+                raise ValueError(f"Random {name} is outside its run")
+            target = moved
         if (
             not target.is_absolute()
             or target.resolve() != target
@@ -4130,14 +4166,15 @@ def _verified_random_result(
     if not isinstance(raw_paths, list) or len(cast(list[Any], raw_paths)) != 1:
         raise ValueError("Random diagnostic needs its one complete M8 pass")
     paths = cast(list[Any], raw_paths)
-    run_dir = path(paths[0], "pass_path")
     parent = _pass_directory(directory, 0, "Random")
-    if run_dir.parent != parent or sorted(parent.glob("*/run_details.json")) != [
-        run_dir / "run_details.json"
-    ]:
+    pass_dir = parent / Path(str(paths[0])).name
+    if not same_place_inside(paths[0], pass_dir, directory.parent):
+        raise ValueError("Random M8 pass is outside its original task")
+    pass_dir = path(str(pass_dir), "pass_path")
+    if sorted(parent.glob("*/run_details.json")) != [pass_dir / "run_details.json"]:
         raise ValueError("Random M8 pass is outside its original task")
     pass_id = validation_pass_id(expected["task_id"], "Random")
-    saved = load_results(run_dir, phase="validation", pass_id=pass_id)
+    saved = load_results(pass_dir, phase="validation", pass_id=pass_id)
     if saved.status != "complete" or len(saved.metadata["passes"]) != 1:
         raise ValueError("Random M8 pass is incomplete or ambiguous")
     entry = next(iter(saved.metadata["passes"].values()))
@@ -4193,14 +4230,14 @@ def _verified_random_result(
         or details["chunk_size"] != 128
     ):
         raise ValueError("Random M8 actor or native evaluation settings changed")
-    rows = _rows(run_dir, pass_id=pass_id, opponent="Random", kills=depth is not None)
+    rows = _rows(pass_dir, pass_id=pass_id, opponent="Random", kills=depth is not None)
     sampling = None
     if "sampling_evidence" in original:
         sampling = validation_sampling_evidence(
             rows,
             facts={
                 "Random": _read_pass_sampling(
-                    run_dir, task_id=expected["task_id"], pass_id=pass_id
+                    pass_dir, task_id=expected["task_id"], pass_id=pass_id
                 )
             },
             scheduled_games=games,

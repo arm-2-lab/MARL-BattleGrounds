@@ -6158,6 +6158,7 @@ def _screen_evidence(
     run_id: str | None,
     seed: int | None,
     deployment: Mapping[str, Any] | None = None,
+    run_dir: Path | None = None,
 ) -> tuple[Record, list[Record]]:
     """Verify one saved Random task and return its summary and original evaluation rows.
 
@@ -6166,6 +6167,9 @@ def _screen_evidence(
     both are None only for the explicitly shared original initialization.
     deployment is the owning run's fixed partner and roster declaration, or None
     for the historical bare actor. It is checked against the saved task.
+    run_dir is the folder the result's run is in now, so a moved run still
+    verifies; None, for a shared initialization from another run, reads the
+    saved paths as they are.
     The result's own red_zone_depth (None when it was saved before the Red Zone
     rule) selects the task layout and whether rows carry recorded kills, and its
     own "task" (absent means Team Deathmatch) the mode its games must have played.
@@ -6187,6 +6191,7 @@ def _screen_evidence(
         red_zone_depth=result.get("red_zone_depth"),
         deployment=deployment,
         task=result.get("task", "tdm"),
+        run_dir=run_dir,
     )
 
 
@@ -6841,6 +6846,7 @@ def analyze_screen(
                         run_id=None if reused else details["run_id"],
                         seed=None if reused else config["seed"],
                         deployment=details.get("validation_deployment"),
+                        run_dir=None if reused else directory,
                     )
                     statistics = _screen_statistics(rows, result, summary=verified)
                     tasks[task_id] = {

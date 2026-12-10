@@ -533,6 +533,43 @@ def _relative(root: Path, value: object) -> Path:
     return child
 
 
+def same_place_inside(saved: object, expected: Path, folder: Path) -> bool:
+    """Return whether a saved path names expected's place inside folder.
+
+    Runs save absolute paths. A run moved or downloaded to another folder keeps
+    its old location in them, so a saved path matches when it ends with
+    expected's path below folder. Callers still check the file's content.
+
+    Parameters
+    ----------
+    saved : object
+        The path as saved. Only an absolute path string can match.
+    expected : Path
+        Where the file belongs now. It must lie strictly below folder, and its
+        path below folder must not contain "..".
+    folder : Path
+        The moved unit, such as a run folder.
+
+    Returns
+    -------
+    bool
+        True when saved is absolute and ends with expected's path below folder.
+
+    Raises
+    ------
+    ValueError
+        If expected does not lie below folder.
+    """
+    inside = expected.relative_to(folder).parts
+    return (
+        isinstance(saved, str)
+        and bool(inside)
+        and ".." not in inside
+        and Path(saved).is_absolute()
+        and Path(saved).parts[-len(inside) :] == inside
+    )
+
+
 def _check_context(
     metadata: object, *, require_execution: bool = False
 ) -> dict[str, Any]:

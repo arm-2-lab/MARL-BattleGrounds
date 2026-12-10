@@ -14,10 +14,11 @@ confirmed round, its members with positive weight and the shortlist, which
 always holds the last round. A run stopped inside round 2's training, after
 its first update, continues through the trainer's own resume, and a run
 stopped during a round's validation continues without retraining a round or
-replaying a recorded pair; a call on a finished run plays no game and returns
-the same entrant; a call with other settings and a seeded name starting with
-"psro-" are refused. load_psro_entrant returns a System that plays a game, and
-refuses a folder with no entrant.json.
+replaying a recorded pair; a finished run moved to another folder plays no
+game when called there and returns the same entrant; a call with other
+settings and a seeded name starting with "psro-" are refused.
+load_psro_entrant returns a System from the moved folder that plays a game,
+and refuses a folder with no entrant.json.
 """
 
 import json
@@ -128,18 +129,19 @@ def test_small_run_records_resumes_and_loads(
     def no_games(*args: object, **kwargs: object) -> None:
         raise AssertionError("a finished run played a game")
 
+    moved = run.rename(tmp_path / "moved")
     monkeypatch.setattr(psro, "play_pair", no_games)
     monkeypatch.setattr(psro, "validate", no_games)
-    again = training.train_psro(ORACLE, output_dir=run, **ARGUMENTS)
+    again = training.train_psro(ORACLE, output_dir=moved, **ARGUMENTS)
     assert again["entrant"] == entrant
     other_seed: dict[str, Any] = {**ARGUMENTS, "payoff_seed": 7}
     with pytest.raises(ValueError, match="other settings"):
-        training.train_psro(ORACLE, output_dir=run, **other_seed)
+        training.train_psro(ORACLE, output_dir=moved, **other_seed)
     own_name: dict[str, Any] = {**ARGUMENTS, "seed_members": {"psro-01": "random"}}
     with pytest.raises(ValueError, match="psro-"):
         training.train_psro(ORACLE, output_dir=tmp_path / "other", **own_name)
 
-    system = training.load_psro_entrant(run)
+    system = training.load_psro_entrant(moved)
     played = marl_bgs.evaluate(
         system, "tdm-beta", num_episodes=2, maps=[42], num_envs=2, metrics="none"
     )

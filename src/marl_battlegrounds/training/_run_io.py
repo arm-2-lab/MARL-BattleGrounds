@@ -1255,7 +1255,10 @@ def validate_host_state(
     Parameters
     ----------
     run_dir : Path
-        Original run directory under the caller's exclusive run lock.
+        Original run directory under the caller's exclusive run lock. A run
+        moved or downloaded to another folder is checked there: its saved actor
+        and validation pass paths still name its old folder, so each must end
+        with the same path inside run_dir.
     checkpoint_details : dict
         Complete learner description already verified by restore_checkpoint.
         Its config and numerical counters must already match the resumed state.
@@ -1324,6 +1327,7 @@ def validate_host_state(
     """
     from marl_battlegrounds.baselines.methods import method_settings_field
     from marl_battlegrounds.training import analysis, checkpoints, validation
+    from marl_battlegrounds.training._checkpoint_metadata import same_place_inside
 
     root = run_dir.resolve()
     metadata = checkpoint_details["metadata"]
@@ -1776,7 +1780,7 @@ def validate_host_state(
         expected_path = checkpoints.artifact_directory(root, "actors", key)
         if (
             key not in ancestry
-            or path != str(expected_path)
+            or not same_place_inside(path, expected_path, root)
             or expected_path.resolve() != expected_path
         ):
             raise ValueError("Saved actor path or continuation identity differs")
@@ -2017,7 +2021,11 @@ def validate_host_state(
             ):
                 raise ValueError("Saved validation pass paths are incomplete")
             loaded_actor = (
-                checkpoints.load_system(selection_actors[key])
+                checkpoints.load_system(
+                    checkpoints.artifact_directory(root, "actors", key)
+                    if key in actors
+                    else selection_actors[key]
+                )
                 if panel.schema_version == 2
                 else None
             )
@@ -2044,12 +2052,12 @@ def validate_host_state(
             ):
                 if not isinstance(path, str):
                     raise ValueError("Saved validation pass path must be text")
-                actual_path = Path(path)
                 parent = validation._cell_directory(  # pyright: ignore[reportPrivateUsage]
                     directory, expected_task, index
                 )
+                actual_path = parent / Path(path).name
                 if (
-                    not actual_path.is_relative_to(parent)
+                    not same_place_inside(path, actual_path, root)
                     or actual_path.resolve() != actual_path
                 ):
                     raise ValueError("Saved validation pass is outside its task")
@@ -2125,10 +2133,11 @@ def validate_host_state(
         key = current_actor["metadata"]["checkpoint_id"]
         if not reused and (
             result.get("actor_path") != actors[key]
-            or result.get("summary_path")
-            != str(
+            or not same_place_inside(
+                result.get("summary_path"),
                 checkpoints.validation_directory(root, "random", key)
-                / "validation_summary.json"
+                / "validation_summary.json",
+                root,
             )
         ):
             raise ValueError("Saved Random evidence is outside its current-run capture")
@@ -2141,6 +2150,7 @@ def validate_host_state(
             red_zone_depth=depth,
             deployment=metadata.get("validation_deployment"),
             task=task,
+            run_dir=None if reused else root,
         )
         if result["task_id"] in seen:
             raise ValueError("Saved Random task is duplicated")
