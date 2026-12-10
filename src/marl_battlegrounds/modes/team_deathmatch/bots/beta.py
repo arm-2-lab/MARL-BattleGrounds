@@ -7,12 +7,12 @@ Other classes retain ALPHA behavior. These are diagnostic controller rules,
 not trained behavior or a general path-planning guarantee.
 """
 
+from typing import Protocol
+
 import jax.numpy as jnp
 from jax import Array
 
 from marl_battlegrounds.core.types import (
-    AGENT_FEATURE_ACTIVE,
-    AGENT_FEATURE_ALIVE,
     AGENT_FEATURE_BASIC_INTERACTION_RADIUS,
     AGENT_FEATURE_CLASS_ID,
     HUNTER_CLASS_ID,
@@ -24,8 +24,8 @@ from marl_battlegrounds.core.types import (
     Observation,
 )
 from marl_battlegrounds.modes.team_deathmatch.bots.alpha import (
+    _alpha_intent_and_combat,  # pyright: ignore[reportPrivateUsage]
     reactive_tdm_alpha_controller_descriptor,
-    reactive_tdm_alpha_policy,
 )
 from marl_battlegrounds.policies.actor import ActorAction
 from marl_battlegrounds.policies.reactive_common import (
@@ -33,13 +33,10 @@ from marl_battlegrounds.policies.reactive_common import (
     MINIMUM_MOVEMENT_FRACTION,
     _body_aware_move,  # pyright: ignore[reportPrivateUsage]
     centers,
-    living_candidates,
     lowest_health_row,
+    refine_movement,
 )
-from marl_battlegrounds.policies.shared_obs import (
-    SharedObsSensorSourceBankV2,
-    compose_shared_obs_unit_features,
-)
+from marl_battlegrounds.policies.shared_obs import SharedObsSensorSourceBankV2
 
 
 def reactive_tdm_beta_controller_descriptor() -> dict[str, object]:
@@ -120,6 +117,118 @@ def reactive_tdm_beta_controller_descriptor() -> dict[str, object]:
     }
 
 
+class _UnifiedMoveSelector(Protocol):
+    """Callable matching ``choose_fast_move`` with optional custom body screening."""
+
+    def __call__(
+        self,
+        observation: Observation,
+        action_mask: ActionMask,
+        direction: Array,
+        /,
+        *,
+        approach: bool | Array = ...,
+        body_features: Array | None = ...,
+        body_mask: Array | None = ...,
+        use_custom_bodies: bool | Array = ...,
+    ) -> Array:
+        """Choose one movement action ID in a single routing pass."""
+        ...
+
+
+def _tdm_beta_policy(
+    recipient_observation: Observation,
+    recipient_action_mask: ActionMask,
+    actor_key: Array,
+    source_bank: SharedObsSensorSourceBankV2,
+    recipient_source_availability: Array,
+    *,
+    unified_move_fn: _UnifiedMoveSelector | None = None,
+) -> ActorAction:
+    """Run BETA rules with either legacy two-pass or unified corner-graph movement."""
+    del actor_key
+    decision = _alpha_intent_and_combat(
+        recipient_observation,
+        recipient_action_mask,
+        source_bank,
+        recipient_source_availability,
+    )
+    own = recipient_observation.self_features
+    enemies = decision.enemies
+    enemy_living = decision.enemy_living
+    priests = enemy_living & (enemies[:, AGENT_FEATURE_CLASS_ID] == PRIEST_CLASS_ID)
+    mages = enemy_living & (enemies[:, AGENT_FEATURE_CLASS_ID] == MAGE_CLASS_ID)
+    hunters = enemy_living & (enemies[:, AGENT_FEATURE_CLASS_ID] == HUNTER_CLASS_ID)
+    prey_candidates = jnp.where(
+        jnp.any(priests), priests, jnp.where(jnp.any(mages), mages, hunters)
+    )
+    prey_row = lowest_health_row(enemies, prey_candidates)
+    body_mask = jnp.concatenate((decision.ally_living, enemy_living))
+    body_mask = body_mask.at[recipient_observation.self_ally_index].set(False)
+    body_mask = body_mask.at[MAX_AGENTS_PER_TEAM + prey_row].set(False)
+    participating_rogue = (
+        own[AGENT_FEATURE_CLASS_ID] == ROGUE_CLASS_ID
+    ) & decision.participating
+    use_pursuit = participating_rogue & jnp.any(prey_candidates)
+    body_features = jnp.concatenate((decision.allies, enemies))
+
+    if unified_move_fn is not None:
+        pursuit_direction = centers(enemies[prey_row]) - centers(own)
+        merged_move = unified_move_fn(
+            recipient_observation,
+            recipient_action_mask,
+            jnp.where(use_pursuit, pursuit_direction, decision.direction),
+            approach=jnp.where(use_pursuit, True, decision.approach),
+            body_features=body_features,
+            body_mask=body_mask,
+            use_custom_bodies=use_pursuit,
+        )
+        final_move = jnp.where(decision.participating, merged_move, 0)
+    else:
+        alpha_move = jnp.where(
+            decision.participating,
+            refine_movement(
+                recipient_observation,
+                recipient_action_mask,
+                decision.direction,
+                approach=decision.approach,
+            ),
+            0,
+        )
+        pursuit_move = _body_aware_move(
+            recipient_observation,
+            recipient_action_mask,
+            centers(enemies[prey_row]),
+            body_features,
+            body_mask,
+        )
+        final_move = jnp.where(use_pursuit, pursuit_move, alpha_move)
+
+    distances_squared = jnp.sum(jnp.square(centers(enemies) - centers(own)), axis=-1)
+    within_basic = distances_squared <= jnp.square(
+        own[AGENT_FEATURE_BASIC_INTERACTION_RADIUS]
+    )
+    joint = recipient_action_mask.select_target_use_ultimate_joint_mask
+    basic = enemy_living & within_basic & joint[6:11, 0]
+    ultimate = enemy_living & within_basic & joint[6:11, 1]
+    use_ultimate = jnp.any(ultimate)
+    combat_row = lowest_health_row(enemies, jnp.where(use_ultimate, ultimate, basic))
+    target = jnp.where(use_ultimate | jnp.any(basic), combat_row + 6, 0)
+    return ActorAction(
+        final_move.astype(jnp.int32),
+        jnp.where(
+            participating_rogue,
+            target,
+            jnp.where(decision.participating, decision.target, 0),
+        ).astype(jnp.int32),
+        jnp.where(
+            participating_rogue,
+            use_ultimate,
+            decision.participating & decision.use_ultimate,
+        ).astype(jnp.int32),
+    )
+
+
 def reactive_tdm_beta_policy(
     recipient_observation: Observation,
     recipient_action_mask: ActionMask,
@@ -157,61 +266,10 @@ def reactive_tdm_beta_policy(
     Without preferred prey, movement falls back to ALPHA. The policy does not
     predict other actors' actions, keep memory or consume random draws.
     """
-    baseline = reactive_tdm_alpha_policy(
+    return _tdm_beta_policy(
         recipient_observation,
         recipient_action_mask,
         actor_key,
         source_bank,
         recipient_source_availability,
-    )
-    allies, enemies, ally_visible, enemy_visible = compose_shared_obs_unit_features(
-        recipient_observation,
-        source_bank,
-        recipient_source_availability,
-    )
-    ally_living = living_candidates(allies, ally_visible)
-    enemy_living = living_candidates(enemies, enemy_visible)
-    priests = enemy_living & (enemies[:, AGENT_FEATURE_CLASS_ID] == PRIEST_CLASS_ID)
-    mages = enemy_living & (enemies[:, AGENT_FEATURE_CLASS_ID] == MAGE_CLASS_ID)
-    hunters = enemy_living & (enemies[:, AGENT_FEATURE_CLASS_ID] == HUNTER_CLASS_ID)
-    prey_candidates = jnp.where(
-        jnp.any(priests), priests, jnp.where(jnp.any(mages), mages, hunters)
-    )
-    prey_row = lowest_health_row(enemies, prey_candidates)
-    body_mask = jnp.concatenate((ally_living, enemy_living))
-    body_mask = body_mask.at[recipient_observation.self_ally_index].set(False)
-    body_mask = body_mask.at[MAX_AGENTS_PER_TEAM + prey_row].set(False)
-    pursuit_move = _body_aware_move(
-        recipient_observation,
-        recipient_action_mask,
-        centers(enemies[prey_row]),
-        jnp.concatenate((allies, enemies)),
-        body_mask,
-    )
-    own = recipient_observation.self_features
-    distances_squared = jnp.sum(jnp.square(centers(enemies) - centers(own)), axis=-1)
-    within_basic = distances_squared <= jnp.square(
-        own[AGENT_FEATURE_BASIC_INTERACTION_RADIUS]
-    )
-    joint = recipient_action_mask.select_target_use_ultimate_joint_mask
-    basic = enemy_living & within_basic & joint[6:11, 0]
-    ultimate = enemy_living & within_basic & joint[6:11, 1]
-    use_ultimate = jnp.any(ultimate)
-    combat_row = lowest_health_row(enemies, jnp.where(use_ultimate, ultimate, basic))
-    target = jnp.where(use_ultimate | jnp.any(basic), combat_row + 6, 0)
-    participating_rogue = (
-        (own[AGENT_FEATURE_CLASS_ID] == ROGUE_CLASS_ID)
-        & (own[AGENT_FEATURE_ACTIVE] > 0)
-        & (own[AGENT_FEATURE_ALIVE] > 0)
-    )
-    return ActorAction(
-        jnp.where(
-            participating_rogue & jnp.any(prey_candidates), pursuit_move, baseline.move
-        ).astype(jnp.int32),
-        jnp.where(participating_rogue, target, baseline.select_target).astype(
-            jnp.int32
-        ),
-        jnp.where(participating_rogue, use_ultimate, baseline.use_ultimate).astype(
-            jnp.int32
-        ),
     )

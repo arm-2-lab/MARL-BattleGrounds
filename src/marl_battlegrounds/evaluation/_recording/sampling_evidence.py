@@ -295,8 +295,8 @@ def method_sampling_fact(method: object) -> Record:
     if method.execution != "jax":
         return unknown
     if isinstance(method, execution.Policy):
-        for name in ("random", "tdm-alpha", "tdm-beta", "tdm-gamma"):
-            if method.apply is execution.policy(name).apply:
+        for name in execution.BUILTIN_POLICY_NAMES:
+            if method.apply is execution.builtin_controller_apply(name):
                 return {
                     "determinism": "stochastic"
                     if name == "random"

@@ -25,6 +25,8 @@ for either team's ``tdm_gamma`` choice. These are diagnostic controller rules,
 not trained behaviour or a path-planning guarantee.
 """
 
+from typing import Protocol
+
 import jax.numpy as jnp
 from jax import Array
 
@@ -59,6 +61,7 @@ from marl_battlegrounds.modes.team_deathmatch.bots.alpha import (
     _priest_direction,  # pyright: ignore[reportPrivateUsage]
 )
 from marl_battlegrounds.modes.team_deathmatch.bots.beta import (
+    _UnifiedMoveSelector,  # pyright: ignore[reportPrivateUsage]
     reactive_tdm_beta_controller_descriptor,
 )
 from marl_battlegrounds.policies.actor import ActorAction
@@ -251,48 +254,32 @@ def _search_intent(observation: Observation, origin: Array) -> Array:
     return jnp.where(at_mean, 0.0, intent)
 
 
-def reactive_tdm_gamma_policy(
+class _MageUltimateSelector(Protocol):
+    """Callable overriding GAMMA's Mage Burst trigger condition."""
+
+    def __call__(
+        self,
+        observation: Observation,
+        joint: Array,
+        damage_living: Array,
+        basic_pool: Array,
+        /,
+    ) -> Array:
+        """Return a scalar Boolean deciding whether the Mage casts Burst."""
+        ...
+
+
+def _tdm_gamma_policy(
     recipient_observation: Observation,
     recipient_action_mask: ActionMask,
     actor_key: Array,
     source_bank: SharedObsSensorSourceBankV2,
     recipient_source_availability: Array,
+    *,
+    unified_move_fn: _UnifiedMoveSelector | None = None,
+    mage_ultimate_fn: _MageUltimateSelector | None = None,
 ) -> ActorAction:
-    """Choose one GAMMA action from the actor's current allowed inputs.
-
-    Parameters
-    ----------
-    recipient_observation : Observation
-        One actor's current observation, without an actor or game batch axis:
-        self row (58,), ally and enemy rows (5, 58), public spawn facts.
-    recipient_action_mask : ActionMask
-        Exact mask for the same actor and decision: movement (9,) and
-        target/Ultimate joint mask (11, 2); target 0 is None, 1..5 own roster
-        rows, 6..10 opposing rows.
-    actor_key : Array
-        JAX random key accepted for the common policy interface. Ignored.
-    source_bank : SharedObsSensorSourceBankV2
-        Own-team bank with five sources, cleared for this recipient.
-    recipient_source_availability : Array
-        Boolean (5,) permission mask in the bank's source order.
-
-    Returns
-    -------
-    ActorAction
-        Scalar int32 movement, target and Ultimate choices. Dead or inactive
-        actors return the no-op action. The action is exactly BETA's when no
-        visible enemy has 2 or more Trap ticks, an enemy is in view, and (for a
-        Hunter) no untrapped enemy has a legal Trap and its Trap is not ready.
-
-    Notes
-    -----
-    The body re-expresses ALPHA's rules and BETA's Rogue override in one pass
-    so the three GAMMA rules can reach every class; everything else keeps
-    ALPHA/BETA's thresholds, tie-breaks and steering. Every choice is
-    recomputed from this decision's inputs; there is no memory or random draw.
-    The chosen action is a preference: Core applies masks, stun, spawn shield
-    and collisions. Use the shared executor or vmap for teams and games.
-    """
+    """Run GAMMA rules with optional unified movement and Mage Burst override."""
     del actor_key
     observation = recipient_observation
     allies, enemies, ally_visible, enemy_visible = compose_shared_obs_unit_features(
@@ -376,12 +363,7 @@ def reactive_tdm_gamma_policy(
         enemy_distance > MAGE_DISTANCE,
         jnp.where(is_hunter, hunter_approach, True),
     )
-    move = refine_movement(
-        observation,
-        recipient_action_mask,
-        direction,
-        approach=jnp.where(is_priest, priest_approach, attack_approach),
-    )
+    alpha_approach = jnp.where(is_priest, priest_approach, attack_approach)
 
     # ALPHA combat on the Trap-hold pools; the Hunter's Ultimate is the Trap order.
     allies_basic = ally_living & joint[1:6, 0]
@@ -403,7 +385,11 @@ def reactive_tdm_gamma_policy(
         allies[ally_ultimate_row, AGENT_FEATURE_CURRENT_HEALTH]
         <= PRIEST_ULTIMATE_HEALTH
     )
-    mage_ultimate = joint[0, 1] & jnp.any(basic_pool)
+    mage_ultimate = (
+        joint[0, 1] & jnp.any(basic_pool)
+        if mage_ultimate_fn is None
+        else mage_ultimate_fn(observation, joint, damage_living, basic_pool)
+    )
     use_ultimate = jnp.where(
         is_priest,
         priest_ultimate,
@@ -425,7 +411,6 @@ def reactive_tdm_gamma_policy(
     )
     target = jnp.where(use_ultimate, ultimate_target, basic_target)
     participating = (own[AGENT_FEATURE_ACTIVE] > 0) & (own[AGENT_FEATURE_ALIVE] > 0)
-    alpha_move = jnp.where(participating, move, 0).astype(jnp.int32)
     alpha_target = jnp.where(participating, target, 0).astype(jnp.int32)
     alpha_ultimate = (participating & use_ultimate).astype(jnp.int32)
 
@@ -440,13 +425,46 @@ def reactive_tdm_gamma_policy(
     body_mask = jnp.concatenate((ally_living, enemy_living))
     body_mask = body_mask.at[observation.self_ally_index].set(False)
     body_mask = body_mask.at[MAX_AGENTS_PER_TEAM + prey_row].set(False)
-    pursuit_move = _body_aware_move(
-        observation,
-        recipient_action_mask,
-        centers(enemies[prey_row]),
-        jnp.concatenate((allies, enemies)),
-        body_mask,
+    participating_rogue = (
+        (own[AGENT_FEATURE_CLASS_ID] == ROGUE_CLASS_ID)
+        & (own[AGENT_FEATURE_ACTIVE] > 0)
+        & (own[AGENT_FEATURE_ALIVE] > 0)
     )
+    if unified_move_fn is not None:
+        use_pursuit = participating_rogue & jnp.any(prey_candidates)
+        pursuit_direction = centers(enemies[prey_row]) - origin
+        final_move = jnp.where(
+            participating,
+            unified_move_fn(
+                observation,
+                recipient_action_mask,
+                jnp.where(use_pursuit, pursuit_direction, direction),
+                approach=jnp.where(use_pursuit, True, alpha_approach),
+                body_features=jnp.concatenate((allies, enemies)),
+                body_mask=body_mask,
+                use_custom_bodies=use_pursuit,
+            ),
+            0,
+        ).astype(jnp.int32)
+    else:
+        move = refine_movement(
+            observation,
+            recipient_action_mask,
+            direction,
+            approach=alpha_approach,
+        )
+        alpha_move = jnp.where(participating, move, 0).astype(jnp.int32)
+        pursuit_move = _body_aware_move(
+            observation,
+            recipient_action_mask,
+            centers(enemies[prey_row]),
+            jnp.concatenate((allies, enemies)),
+            body_mask,
+        )
+        final_move = jnp.where(
+            participating_rogue & jnp.any(prey_candidates), pursuit_move, alpha_move
+        ).astype(jnp.int32)
+
     distances_squared = jnp.sum(jnp.square(centers(enemies) - origin), axis=-1)
     within_basic = distances_squared <= jnp.square(
         own[AGENT_FEATURE_BASIC_INTERACTION_RADIUS]
@@ -460,17 +478,61 @@ def reactive_tdm_gamma_policy(
     rogue_target = jnp.where(
         rogue_uses_ultimate | jnp.any(rogue_basic), combat_row + 6, 0
     )
-    participating_rogue = (
-        (own[AGENT_FEATURE_CLASS_ID] == ROGUE_CLASS_ID)
-        & (own[AGENT_FEATURE_ACTIVE] > 0)
-        & (own[AGENT_FEATURE_ALIVE] > 0)
-    )
     return ActorAction(
-        jnp.where(
-            participating_rogue & jnp.any(prey_candidates), pursuit_move, alpha_move
-        ).astype(jnp.int32),
+        final_move,
         jnp.where(participating_rogue, rogue_target, alpha_target).astype(jnp.int32),
         jnp.where(participating_rogue, rogue_uses_ultimate, alpha_ultimate).astype(
             jnp.int32
         ),
+    )
+
+
+def reactive_tdm_gamma_policy(
+    recipient_observation: Observation,
+    recipient_action_mask: ActionMask,
+    actor_key: Array,
+    source_bank: SharedObsSensorSourceBankV2,
+    recipient_source_availability: Array,
+) -> ActorAction:
+    """Choose one GAMMA action from the actor's current allowed inputs.
+
+    Parameters
+    ----------
+    recipient_observation : Observation
+        One actor's current observation, without an actor or game batch axis:
+        self row (58,), ally and enemy rows (5, 58), public spawn facts.
+    recipient_action_mask : ActionMask
+        Exact mask for the same actor and decision: movement (9,) and
+        target/Ultimate joint mask (11, 2); target 0 is None, 1..5 own roster
+        rows, 6..10 opposing rows.
+    actor_key : Array
+        JAX random key accepted for the common policy interface. Ignored.
+    source_bank : SharedObsSensorSourceBankV2
+        Own-team bank with five sources, cleared for this recipient.
+    recipient_source_availability : Array
+        Boolean (5,) permission mask in the bank's source order.
+
+    Returns
+    -------
+    ActorAction
+        Scalar int32 movement, target and Ultimate choices. Dead or inactive
+        actors return the no-op action. The action is exactly BETA's when no
+        visible enemy has 2 or more Trap ticks, an enemy is in view, and (for a
+        Hunter) no untrapped enemy has a legal Trap and its Trap is not ready.
+
+    Notes
+    -----
+    The body re-expresses ALPHA's rules and BETA's Rogue override in one pass
+    so the three GAMMA rules can reach every class; everything else keeps
+    ALPHA/BETA's thresholds, tie-breaks and steering. Every choice is
+    recomputed from this decision's inputs; there is no memory or random draw.
+    The chosen action is a preference: Core applies masks, stun, spawn shield
+    and collisions. Use the shared executor or vmap for teams and games.
+    """
+    return _tdm_gamma_policy(
+        recipient_observation,
+        recipient_action_mask,
+        actor_key,
+        source_bank,
+        recipient_source_availability,
     )

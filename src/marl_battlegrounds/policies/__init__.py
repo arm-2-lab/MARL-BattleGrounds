@@ -8,5 +8,14 @@ Policy adapters used by evaluation live in evaluation.policy_execution.
 Importing this package alone does not load the numerical controller modules.
 """
 
-BUILTIN_POLICY_NAMES = ("random", "tdm-alpha", "tdm-beta", "tdm-gamma")
+BUILTIN_POLICY_NAMES = (
+    "random",
+    "tdm-alpha",
+    "tdm-beta",
+    "tdm-gamma",
+    "tdm-alpha-v2",
+    "tdm-beta-v2",
+    "tdm-gamma-v2",
+    "tdm-delta",
+)
 """Names accepted by policy() and durable training references, in display order."""

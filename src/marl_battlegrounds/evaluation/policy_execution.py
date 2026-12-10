@@ -41,6 +41,17 @@ from marl_battlegrounds.modes.team_deathmatch.bots.beta import (
     reactive_tdm_beta_controller_descriptor,
     reactive_tdm_beta_policy,
 )
+from marl_battlegrounds.modes.team_deathmatch.bots.fast_bots import (
+    FAST_TDM_BOT_NAMES,
+    fast_tdm_alpha_controller_descriptor,
+    fast_tdm_alpha_policy,
+    fast_tdm_beta_controller_descriptor,
+    fast_tdm_beta_policy,
+    fast_tdm_delta_controller_descriptor,
+    fast_tdm_delta_policy,
+    fast_tdm_gamma_controller_descriptor,
+    fast_tdm_gamma_policy,
+)
 from marl_battlegrounds.modes.team_deathmatch.bots.gamma import (
     reactive_tdm_gamma_controller_descriptor,
     reactive_tdm_gamma_policy,
@@ -54,6 +65,10 @@ from marl_battlegrounds.policies import (
 from marl_battlegrounds.policies.actor import (
     ActorAction,
     build_joint_action_from_actor_actions,
+)
+from marl_battlegrounds.policies.fast_navigation import (
+    FastNavigationTables,
+    load_installed_tdm_navigation_tables,
 )
 from marl_battlegrounds.policies.input import (
     ActorInput,
@@ -191,6 +206,45 @@ def _shared_apply(function: SharedObsPolicy) -> PolicyApply:
     return apply
 
 
+def _fast_shared_apply(
+    function: Callable[
+        [
+            FastNavigationTables,
+            Any,
+            ActionMask,
+            Array,
+            Any,
+            Array,
+        ],
+        ActorAction,
+    ],
+) -> PolicyApply:
+    """Adapt a table-backed shared-observation bot to the Policy call signature."""
+
+    def apply(
+        variables: PolicyTree,
+        carry: PolicyTree,
+        actor: ActorInput,
+        mask: ActionMask,
+        key: Array,
+    ) -> tuple[ActorAction, PolicyTree]:
+        """Pass the dynamic navigation tables and actor view to the controller."""
+        if not isinstance(variables, FastNavigationTables):
+            raise TypeError(
+                "fast TDM policies require FastNavigationTables in Policy.variables"
+            )
+        return function(
+            variables,
+            actor.observation,
+            mask,
+            key,
+            actor.source_bank,
+            actor.source_availability,
+        ), carry
+
+    return apply
+
+
 _CONTROLLERS: dict[str, PolicyApply] = dict(
     zip(
         BUILTIN_POLICY_NAMES,
@@ -199,36 +253,85 @@ _CONTROLLERS: dict[str, PolicyApply] = dict(
             _shared_apply(reactive_tdm_alpha_policy),
             _shared_apply(reactive_tdm_beta_policy),
             _shared_apply(reactive_tdm_gamma_policy),
+            _fast_shared_apply(fast_tdm_alpha_policy),
+            _fast_shared_apply(fast_tdm_beta_policy),
+            _fast_shared_apply(fast_tdm_gamma_policy),
+            _fast_shared_apply(fast_tdm_delta_policy),
         ),
         strict=True,
     )
 )
 
 
-def policy(name: str) -> Policy:
-    """Return a stateless adapter for one built-in controller.
+def builtin_controller_apply(name: str) -> PolicyApply:
+    """Return the registered ``PolicyApply`` callable for a built-in policy name.
 
     Parameters
     ----------
     name : str
-        Exactly "random", "tdm-alpha", "tdm-beta" or "tdm-gamma".
+        Registered built-in policy name from ``BUILTIN_POLICY_NAMES``.
+
+    Returns
+    -------
+    PolicyApply
+        The exact registered callable without loading navigation tables from
+        disk.
+
+    Raises
+    ------
+    ValueError
+        ``name`` does not identify a registered built-in controller.
+    """
+    if name not in _CONTROLLERS:
+        raise ValueError(f"unknown policy {name!r}; choose {', '.join(_CONTROLLERS)}")
+    return _CONTROLLERS[name]
+
+
+def policy(name: str) -> Policy:
+    """Return an adapter for one built-in controller.
+
+    Parameters
+    ----------
+    name : str
+        One of ``"random"``, ``"tdm-alpha"``, ``"tdm-beta"``, ``"tdm-gamma"``,
+        ``"tdm-alpha-v2"``, ``"tdm-beta-v2"``, ``"tdm-gamma-v2"`` or
+        ``"tdm-delta"``. The v2 and DELTA controllers use corner-graph
+        navigation and are recommended for new Team Deathmatch work; the
+        original trio stays unchanged for comparison with earlier runs.
 
     Returns
     -------
     Policy
-        A Policy with the supplied name, empty variables/memory and JAX execution.
-        The adapter keeps the controller's existing observation and action rules.
+        A JAX ``Policy`` with the supplied name and empty episode memory.
+        ``"random"``, ``"tdm-alpha"``, ``"tdm-beta"`` and ``"tdm-gamma"`` carry
+        empty variables ``()``; ``"tdm-alpha-v2"``, ``"tdm-beta-v2"``,
+        ``"tdm-gamma-v2"`` and ``"tdm-delta"`` carry shared
+        ``FastNavigationTables`` for the 52 installed Team Deathmatch maps
+        loaded from a content-hashed disk cache.
 
     Raises
     ------
     ValueError
         name does not identify a registered controller.
 
-    This host lookup does not run an environment or load a checkpoint.
+    Notes
+    -----
+    This host lookup does not run an environment or load a learned checkpoint.
+    The very first call on a machine for any v2 or DELTA bot builds the 52-map
+    navigation tables on the host (several seconds, ~18 MiB saved to the user
+    cache directory); later calls and processes load the verified ``.npz``
+    archive in milliseconds and share it in memory. For custom map sets, use
+    ``make_fast_tdm_policy`` from
+    ``marl_battlegrounds.modes.team_deathmatch.bots.fast_bots``.
     """
-    if name not in _CONTROLLERS:
-        raise ValueError(f"unknown policy {name!r}; choose {', '.join(_CONTROLLERS)}")
-    return Policy(name=name, apply=_CONTROLLERS[name])
+    apply = builtin_controller_apply(name)
+    if name in FAST_TDM_BOT_NAMES:
+        return Policy(
+            name=name,
+            apply=apply,
+            variables=load_installed_tdm_navigation_tables(),
+        )
+    return Policy(name=name, apply=apply)
 
 
 def controller_identity(team: Policy) -> dict[str, object] | None:
@@ -242,10 +345,12 @@ def controller_identity(team: Policy) -> dict[str, object] | None:
     Returns
     -------
     dict[str, object] | None
-        A fresh dict with identifier, version and canonical_digest for the exact
-        registered ALPHA, BETA or GAMMA callable; otherwise None. A matching
-        policy name alone does not establish identity. GAMMA's identity is its
-        own descriptor; its recorded BETA ancestry is not an execution identity.
+        A fresh dict with identifier, version and canonical_digest for any
+        exact registered scripted controller (``tdm-alpha``, ``tdm-beta``,
+        ``tdm-gamma``, ``tdm-alpha-v2``, ``tdm-beta-v2``, ``tdm-gamma-v2`` or
+        ``tdm-delta``); otherwise None. A matching policy name alone does not
+        establish identity. Each controller's identity is its own descriptor;
+        recorded ancestry is not an execution identity.
 
     This host metadata lookup does not execute the policy or hash its variables.
     """
@@ -253,6 +358,10 @@ def controller_identity(team: Policy) -> dict[str, object] | None:
         ("tdm-alpha", reactive_tdm_alpha_controller_descriptor),
         ("tdm-beta", reactive_tdm_beta_controller_descriptor),
         ("tdm-gamma", reactive_tdm_gamma_controller_descriptor),
+        ("tdm-alpha-v2", fast_tdm_alpha_controller_descriptor),
+        ("tdm-beta-v2", fast_tdm_beta_controller_descriptor),
+        ("tdm-gamma-v2", fast_tdm_gamma_controller_descriptor),
+        ("tdm-delta", fast_tdm_delta_controller_descriptor),
     ):
         if team.apply is _CONTROLLERS[name]:
             descriptor = describe()

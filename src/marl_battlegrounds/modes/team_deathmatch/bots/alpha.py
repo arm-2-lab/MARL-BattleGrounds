@@ -11,6 +11,8 @@ reactive_tdm_alpha_policy chooses actions. The descriptor function returns the
 versioned rule data used to identify this diagnostic controller in recordings.
 """
 
+from typing import NamedTuple, Protocol
+
 import jax.numpy as jnp
 from jax import Array
 
@@ -244,48 +246,66 @@ def _priest_direction(
     )
 
 
-def reactive_tdm_alpha_policy(
+class _MoveSelector(Protocol):
+    """Callable matching ``refine_movement`` for optional navigation injection."""
+
+    def __call__(
+        self,
+        observation: Observation,
+        action_mask: ActionMask,
+        direction: Array,
+        /,
+        *,
+        approach: bool | Array = ...,
+    ) -> Array:
+        """Choose one movement action ID from an observation and desired direction."""
+        ...
+
+
+class _AlphaDecision(NamedTuple):
+    """ALPHA movement intent, combat choices and composed SharedObs unit arrays.
+
+    Attributes
+    ----------
+    direction : Array
+        Float32 ``(2,)`` desired displacement vector for this actor.
+    approach : Array
+        Scalar bool: ``True`` when moving toward a goal, ``False`` when retreating
+        or holding.
+    target : Array
+        Scalar int32 selected target index in ``0..10``.
+    use_ultimate : Array
+        Scalar bool indicating whether to trigger the actor's Ultimate.
+    participating : Array
+        Scalar bool: ``True`` when the actor is both active and alive.
+    allies : Array
+        Float32 ``(5, 58)`` composed SharedObs ally unit rows.
+    enemies : Array
+        Float32 ``(5, 58)`` composed SharedObs enemy unit rows.
+    ally_living : Array
+        Bool ``(5,)`` living visible ally mask.
+    enemy_living : Array
+        Bool ``(5,)`` living visible enemy mask.
+    """
+
+    direction: Array
+    approach: Array
+    target: Array
+    use_ultimate: Array
+    participating: Array
+    allies: Array
+    enemies: Array
+    ally_living: Array
+    enemy_living: Array
+
+
+def _alpha_intent_and_combat(
     recipient_observation: Observation,
     recipient_action_mask: ActionMask,
-    actor_key: Array,
     source_bank: SharedObsSensorSourceBankV2,
     recipient_source_availability: Array,
-) -> ActorAction:
-    """Choose one ALPHA action from the actor's current allowed inputs.
-
-    Parameters
-    ----------
-    recipient_observation : Observation
-        One actor's current observation, without an actor or game batch axis.
-    recipient_action_mask : ActionMask
-        Exact action mask for the same actor and decision.
-    actor_key : Array
-        JAX random key accepted for the common policy interface. Ignored because
-        this controller makes deterministic choices.
-    source_bank : SharedObsSensorSourceBankV2
-        Own-team bank with five sources. Unavailable source rows must already be
-        cleared by the policy executor.
-    recipient_source_availability : Array
-        Boolean (5,) permission mask in the bank's source order.
-
-    Returns
-    -------
-    ActorAction
-        Scalar int32 movement, target and Ultimate choices. Dead or inactive
-        actors return the no-op action. Combat choices use the current joint mask.
-
-    Notes
-    -----
-    The controller uses permitted shared unit sightings and its own exact masks.
-    It has no history, global actor-ID input or access to hidden state. Class
-    thresholds are defined by this module's constants; the descriptor records
-    their current values. A Hunter between its close and far distances holds
-    still only while the nearest enemy is a legal Basic target in the exact
-    mask; otherwise it approaches that enemy. Core still decides the physical
-    result of the submitted action. Use the shared executor or vmap for teams
-    and games.
-    """
-    del actor_key
+) -> _AlphaDecision:
+    """Compute ALPHA movement intent, combat choices and composed unit features."""
     allies, enemies, ally_visible, enemy_visible = compose_shared_obs_unit_features(
         recipient_observation,
         source_bank,
@@ -350,12 +370,7 @@ def reactive_tdm_alpha_policy(
             is_hunter, (enemy_distance > HUNTER_CLOSE_DISTANCE) & ~hunter_holds, True
         ),
     )
-    move = refine_movement(
-        recipient_observation,
-        recipient_action_mask,
-        direction,
-        approach=jnp.where(is_priest, priest_approach, attack_approach),
-    )
+    approach = jnp.where(is_priest, priest_approach, attack_approach)
 
     allies_basic = ally_living & joint[1:6, 0]
     allies_ultimate = ally_living & joint[1:6, 1]
@@ -399,8 +414,94 @@ def reactive_tdm_alpha_policy(
     participating = (self_features[AGENT_FEATURE_ACTIVE] > 0) & (
         self_features[AGENT_FEATURE_ALIVE] > 0
     )
+    return _AlphaDecision(
+        direction=direction,
+        approach=approach,
+        target=target,
+        use_ultimate=use_ultimate,
+        participating=participating,
+        allies=allies,
+        enemies=enemies,
+        ally_living=ally_living,
+        enemy_living=enemy_living,
+    )
+
+
+def _tdm_alpha_policy(
+    recipient_observation: Observation,
+    recipient_action_mask: ActionMask,
+    actor_key: Array,
+    source_bank: SharedObsSensorSourceBankV2,
+    recipient_source_availability: Array,
+    *,
+    move_fn: _MoveSelector = refine_movement,
+) -> ActorAction:
+    """Run ALPHA rules using the supplied movement selector."""
+    del actor_key
+    decision = _alpha_intent_and_combat(
+        recipient_observation,
+        recipient_action_mask,
+        source_bank,
+        recipient_source_availability,
+    )
+    move = move_fn(
+        recipient_observation,
+        recipient_action_mask,
+        decision.direction,
+        approach=decision.approach,
+    )
     return ActorAction(
-        jnp.where(participating, move, 0).astype(jnp.int32),
-        jnp.where(participating, target, 0).astype(jnp.int32),
-        (participating & use_ultimate).astype(jnp.int32),
+        jnp.where(decision.participating, move, 0).astype(jnp.int32),
+        jnp.where(decision.participating, decision.target, 0).astype(jnp.int32),
+        (decision.participating & decision.use_ultimate).astype(jnp.int32),
+    )
+
+
+def reactive_tdm_alpha_policy(
+    recipient_observation: Observation,
+    recipient_action_mask: ActionMask,
+    actor_key: Array,
+    source_bank: SharedObsSensorSourceBankV2,
+    recipient_source_availability: Array,
+) -> ActorAction:
+    """Choose one ALPHA action from the actor's current allowed inputs.
+
+    Parameters
+    ----------
+    recipient_observation : Observation
+        One actor's current observation, without an actor or game batch axis.
+    recipient_action_mask : ActionMask
+        Exact action mask for the same actor and decision.
+    actor_key : Array
+        JAX random key accepted for the common policy interface. Ignored because
+        this controller makes deterministic choices.
+    source_bank : SharedObsSensorSourceBankV2
+        Own-team bank with five sources. Unavailable source rows must already be
+        cleared by the policy executor.
+    recipient_source_availability : Array
+        Boolean (5,) permission mask in the bank's source order.
+
+    Returns
+    -------
+    ActorAction
+        Scalar int32 movement, target and Ultimate choices. Dead or inactive
+        actors return the no-op action. Combat choices use the current joint mask.
+
+    Notes
+    -----
+    The controller uses permitted shared unit sightings and its own exact masks.
+    It has no history, global actor-ID input or access to hidden state. Class
+    thresholds are defined by this module's constants; the descriptor records
+    their current values. A Hunter between its close and far distances holds
+    still only while the nearest enemy is a legal Basic target in the exact
+    mask; otherwise it approaches that enemy. Core still decides the physical
+    result of the submitted action. Use the shared executor or vmap for teams
+    and games.
+    """
+    return _tdm_alpha_policy(
+        recipient_observation,
+        recipient_action_mask,
+        actor_key,
+        source_bank,
+        recipient_source_availability,
     )
