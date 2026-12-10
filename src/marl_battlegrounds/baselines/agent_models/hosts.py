@@ -51,7 +51,9 @@ from marl_battlegrounds.baselines.agent_models.config import (
 )
 from marl_battlegrounds.baselines.agent_models.gate import MixGate, gate_layer
 from marl_battlegrounds.baselines.agent_models.interface import (
+    MARL_BGS_SIZES,
     AgentModel,
+    GameSizes,
     JoinedSizes,
     ModelParams,
     ModelRows,
@@ -186,13 +188,18 @@ def _drawn(model: AgentModel, output: Array, noise: Callable[[], Array]) -> Arra
     return model.read_out(output, noise()) if model.sampled else output
 
 
-def make_agent_model(config: AgentModelConfig) -> AgentModel:
+def make_agent_model(
+    config: AgentModelConfig, sizes: GameSizes = MARL_BGS_SIZES
+) -> AgentModel:
     """Build a frozen ``AgentModel`` instance from its validated config.
 
     Parameters
     ----------
     config : AgentModelConfig
         Settings for POAM (``POAMConfig``) or MIX (``MIXConfig``).
+    sizes : GameSizes, default=MARL_BGS_SIZES
+        Modeled game dimensions (slots, action count, observation width, and
+        Team A size). Defaults to MARL-BGs' Team Deathmatch dimensions.
 
     Returns
     -------
@@ -207,9 +214,9 @@ def make_agent_model(config: AgentModelConfig) -> AgentModel:
     """
     match config:
         case POAMConfig():
-            return POAMAgentModel(config)
+            return POAMAgentModel(config, sizes=sizes)
         case MIXConfig():
-            return MIX(config)
+            return MIX(config, sizes=sizes)
         case _:
             raise TypeError(f"Unsupported agent_model config: {type(config).__name__}")
 
@@ -717,7 +724,12 @@ def _untrained(model: AgentModel, progress: Array, updated: Tree, before: Tree) 
 
 
 def init_model(
-    key: Array, model: AgentModel, *, grouped: bool, budget: Array | int = 0
+    key: Array,
+    model: AgentModel,
+    *,
+    grouped: bool,
+    budget: Array | int = 0,
+    feature_size: int = ACTOR_FEATURE_SIZE,
 ) -> tuple[Tree, ModelTrainState]:
     """Create untrained encoder weights and training state for ``model``.
 
@@ -731,6 +743,9 @@ def init_model(
         When True, initialize five independent models along a leading axis.
     budget : Array or int, default=0
         Declared update count stored in ``ModelTrainState.budget``.
+    feature_size : int, default=ACTOR_FEATURE_SIZE
+        Width of one encoder input row. Defaults to MARL-BGs' actor feature
+        width.
 
     Returns
     -------
@@ -740,7 +755,7 @@ def init_model(
 
     def one(subkey: Array) -> ModelParams:
         """Initialize one model's starting weights."""
-        return model.init(subkey, ACTOR_FEATURE_SIZE)
+        return model.init(subkey, feature_size)
 
     params = (
         jax.vmap(one)(jax.random.split(key, MAX_AGENTS_PER_TEAM))
@@ -986,7 +1001,7 @@ _GROUP_AXES = ModelRows(0, 0, 0, 0, 0, None, None, 0, None, 0, None, None, None)
 """Leading group-axis mapping for ``jax.vmap(model.loss, ...)``."""
 
 
-def _window(tail: Tree, batch: ModelBatch) -> ModelBatch:
+def _window(tail: Tree, batch: Tree) -> Tree:
     """Prepend the kept look-ahead tail ``tail`` to ``batch`` when non-empty."""
     if tail == ():
         return batch
@@ -1002,7 +1017,7 @@ def _window(tail: Tree, batch: ModelBatch) -> ModelBatch:
 def _next_tail(
     model: AgentModel,
     encoder: Tree,
-    batch: ModelBatch,
+    batch: Tree,
     everything: ModelRows,
     groups: Array | None,
 ) -> Tree:
@@ -1032,12 +1047,13 @@ def update_model(
     model: AgentModel,
     encoder: Tree,
     state: ModelTrainState,
-    batch: ModelBatch,
+    batch: Tree,
     key: Array,
     config: PPOConfig,
     *,
     progress: Array,
     values: Callable[[Array], Array],
+    rows: Callable[[Tree, int, Array], tuple[ModelRows, Array | None]] | None = None,
 ) -> tuple[Tree, ModelTrainState, dict[str, Array]]:
     """Train an agent model on one rollout with its own optimizer and epoch count.
 
@@ -1049,8 +1065,9 @@ def update_model(
         Encoder weights that acted during this rollout.
     state : ModelTrainState
         Training-only decoder weights, optimizer state, budget, and look-ahead tail.
-    batch : ModelBatch
-        Compact rollout rows of shape ``(T, B)``.
+    batch : ModelBatch or compatible NamedTuple
+        Compact rollout rows of shape ``(T, B)`` carrying ``valid``, ``ended``,
+        ``memory``, and ``_replace``.
     key : Array
         Fresh PRNG key for preparation, epoch game shuffling, and loss draws.
     config : PPOConfig
@@ -1059,8 +1076,11 @@ def update_model(
     progress : Array
         Float32 scalar training progress in ``[0, 1]``.
     values : Callable[[Array], Array]
-        Callback mapping ``(T, B, 5, K)`` joined inputs to pre-update critic
-        values ``(T, B, 5)``.
+        Callback mapping ``(T, B, A, K)`` joined inputs to pre-update critic
+        values ``(T, B, A)``.
+    rows : Callable or None, default=None
+        Optional row builder mapping ``(window, lookahead, progress)`` to
+        ``(ModelRows, groups)``. When None, uses MARL-BGs' ``model_rows``.
 
     Returns
     -------
@@ -1096,7 +1116,11 @@ def update_model(
         )
         return jnp.sum(vals), jax.tree.map(jnp.mean, parts)
 
-    everything, all_groups = model_rows(window, config, model.lookahead, progress)
+    everything, all_groups = (
+        model_rows(window, config, model.lookahead, progress)
+        if rows is None
+        else rows(window, model.lookahead, progress)
+    )
     whole = minibatches == 1
 
     def rows_of(selected: Array) -> tuple[ModelRows, Array | None]:

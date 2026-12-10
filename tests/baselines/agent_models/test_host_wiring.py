@@ -27,6 +27,8 @@ NAHT PPO hosts:
    auxiliary gradient, and planted-leak mutation.
 8. Mirrored-game symmetry and execution negative controls across
    all five rivals.
+9. Custom ``GameSizes``, ``feature_size``, and ``rows`` row-builder hooks on
+   ``hosts.make_agent_model``, ``hosts.init_model``, and ``hosts.update_model``.
 """
 
 from __future__ import annotations
@@ -1079,3 +1081,122 @@ def test_mirror_symmetry_and_execution_negative_controls() -> None:
             np.asarray(_actor_groups(actors, "class")),
             np.asarray(_actor_groups(mir_actors, "class")),
         )
+
+
+def test_hosts_update_model_custom_rows_and_sizes() -> None:
+    from typing import NamedTuple
+
+    from marl_battlegrounds.baselines.agent_models.hosts import (
+        init_model,
+        make_agent_model,
+        update_model,
+    )
+    from marl_battlegrounds.baselines.agent_models.interface import (
+        GameSizes,
+        ModelRows,
+        Tree,
+    )
+
+    class _CustomBatch(NamedTuple):
+        features: jax.Array
+        observations: jax.Array
+        actions: jax.Array
+        alive: jax.Array
+        episode_start: jax.Array
+        rewards: jax.Array
+        ended: jax.Array
+        valid: jax.Array
+        memory: Tree = ()
+
+    sizes = GameSizes(slots=6, actions=5, observation=10, team_agents=4)
+    feat_w = sizes.observation + sizes.actions
+    model = make_agent_model(
+        MIXConfig(
+            model_hidden_size=16,
+            embedding_size=8,
+            state_horizon=2,
+            reward_horizon=2,
+        ),
+        sizes=sizes,
+    )
+    enc, state = init_model(
+        jax.random.key(41), model, grouped=False, budget=4, feature_size=feat_w
+    )
+    t_len, games = 6, 2
+    tail_k = model.lookahead
+    assert tail_k == 2
+    zero_tail = _CustomBatch(
+        jnp.zeros((tail_k, games, sizes.team_agents, feat_w), jnp.float32),
+        jnp.zeros((tail_k, games, sizes.slots, sizes.observation), jnp.float32),
+        jnp.zeros((tail_k, games, sizes.slots), jnp.int32),
+        jnp.zeros((tail_k, games, sizes.slots), jnp.bool_),
+        jnp.zeros((tail_k, games), jnp.bool_),
+        jnp.zeros((tail_k, games, sizes.team_agents), jnp.float32),
+        jnp.zeros((tail_k, games), jnp.bool_),
+        jnp.zeros((tail_k, games), jnp.bool_),
+        model.initial_memory((games, sizes.team_agents)),
+    )
+    state = state._replace(tail=zero_tail)
+
+    batch = _CustomBatch(
+        jax.random.normal(
+            jax.random.key(42), (t_len, games, sizes.team_agents, feat_w)
+        ),
+        jax.random.normal(
+            jax.random.key(43), (t_len, games, sizes.slots, sizes.observation)
+        ),
+        jax.random.randint(jax.random.key(44), (t_len, games, sizes.slots), 0, 5),
+        jnp.ones((t_len, games, sizes.slots), jnp.bool_),
+        jnp.zeros((t_len, games), jnp.bool_),
+        jax.random.normal(jax.random.key(45), (t_len, games, sizes.team_agents)),
+        jnp.zeros((t_len, games), jnp.bool_),
+        jnp.ones((t_len, games), jnp.bool_),
+        model.initial_memory((games, sizes.team_agents)),
+    )
+
+    def _build_rows(
+        window: _CustomBatch,
+        lookahead: int,
+        progress: jax.Array,
+    ) -> tuple[ModelRows, jax.Array | None]:
+        length, num_g = window.valid.shape
+        steps = length - lookahead
+        team_shape = (length, num_g, sizes.team_agents)
+        own = jnp.eye(sizes.team_agents, sizes.slots, dtype=jnp.bool_)
+        start = jnp.broadcast_to(window.episode_start[..., None], team_shape)
+        valid = jnp.broadcast_to(window.valid[..., None], team_shape)
+        samples = valid & window.alive[..., : sizes.team_agents]
+        return (
+            ModelRows(
+                window.memory,
+                window.features[:steps],
+                start[:steps],
+                valid[:steps],
+                samples[:steps],
+                window.observations,
+                window.actions,
+                window.alive[..., None, :] & ~own,
+                window.alive,
+                window.rewards,
+                window.ended,
+                window.valid,
+                jnp.asarray(progress, jnp.float32),
+            ),
+            None,
+        )
+
+    cfg = PPOConfig(epochs=1, minibatches=2)
+    next_enc, next_state, metrics = update_model(
+        model,
+        enc,
+        state,
+        batch,
+        jax.random.key(46),
+        cfg,
+        progress=jnp.float32(0.5),
+        values=lambda x: jnp.zeros(x.shape[:-1], jnp.float32),
+        rows=_build_rows,
+    )
+    assert all(bool(jnp.all(jnp.isfinite(v))) for v in jax.tree.leaves(next_enc))
+    assert all(bool(jnp.all(jnp.isfinite(v))) for v in metrics.values())
+    assert next_state.tail.valid.shape == (tail_k, games)
