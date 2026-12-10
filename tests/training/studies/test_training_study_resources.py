@@ -695,6 +695,8 @@ def test_killed_worker_is_failure_not_a_user_stop(
 ) -> None:
     declared = _resource_study(tmp_path, monkeypatch, failure_policy)
     monkeypatch.setenv("RESOURCE_PROBE_KILL", "1")
+    if failure_policy == "stop":
+        monkeypatch.setenv("RESOURCE_PROBE_DELAY", "30")
     root = tmp_path / "killed"
     report = study.run_study(declared, output_dir=root)
     assert report["status"] == "incomplete"
