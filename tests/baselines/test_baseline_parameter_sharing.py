@@ -4,7 +4,9 @@ Small encoded inputs prove routing, physical actor memory, reset-time class
 changes, unused groups, differentiated contractions and PQN's eligible-only
 normalization. Existing donor and registration tests protect the shared path.
 Grouped layers compute all five groups and keep each row's own result, on CPU
-and GPU alike; these checks prove correctness, not GPU cost.
+and GPU alike; these checks prove correctness, including bitwise-identical
+grouped dense and PQN normalization forward passes under ``_select_group``, not
+GPU cost.
 """
 
 # pyright: reportPrivateUsage=false, reportUnknownLambdaType=false
@@ -631,3 +633,49 @@ def test_grouped_updates_skip_complete_absent_states_and_start_fresh_groups(
     changed_state, changed_metrics = compiled(initial, poisoned)
     _equal_tree(clean_state, changed_state)
     _equal_tree(clean_metrics, changed_metrics)
+
+
+def test_grouped_select_matches_indexed_forward_bitwise() -> None:
+    key = jax.random.key(91)
+    k_val, k_kern, k_bias, k_mean, k_var, k_scale, k_grp = jax.random.split(key, 7)
+    values = jax.random.normal(k_val, (4, 3, 5, 8), jnp.float32)
+    kernel = jax.random.normal(k_kern, (5, 8, 6), jnp.float32)
+    bias = jax.random.normal(k_bias, (5, 6), jnp.float32)
+    groups = jax.random.randint(k_grp, (4, 3, 5), 0, 5, jnp.int32)
+
+    actual_dense = ppo._group_dense(values, {"kernel": kernel, "bias": bias}, groups)
+    every = jnp.einsum("...f,gfh->...gh", values, kernel)
+    legacy_dense = (
+        jnp.take_along_axis(every, groups[..., None, None], axis=-2)[..., 0, :]
+        + bias[groups]
+    )
+    np.testing.assert_array_equal(np.asarray(actual_dense), np.asarray(legacy_dense))
+
+    # PQN grouped BatchNorm and LayerNorm affine steps via _select_group vs indexing
+    flat = values.reshape(-1, 8)
+    flat_g = groups.reshape(-1)
+    mean = jax.random.normal(k_mean, (5, 8), jnp.float32)
+    variance = jnp.abs(jax.random.normal(k_var, (5, 8), jnp.float32)) + 0.1
+    scale = jax.random.normal(k_scale, (5, 8), jnp.float32)
+    norm_bias = jax.random.normal(jax.random.key(92), (5, 8), jnp.float32)
+
+    bn_actual = ppo._select_group(
+        (flat[..., None, :] - mean)
+        * jax.lax.rsqrt(variance + pqn._BATCH_NORM_EPSILON)
+        * scale
+        + norm_bias,
+        flat_g,
+    )
+    bn_legacy = (flat - mean[flat_g]) * jax.lax.rsqrt(
+        variance[flat_g] + pqn._BATCH_NORM_EPSILON
+    ) * scale[flat_g] + norm_bias[flat_g]
+    np.testing.assert_array_equal(np.asarray(bn_actual), np.asarray(bn_legacy))
+
+    ln_mean = jnp.mean(flat, axis=-1, keepdims=True)
+    ln_var = jnp.maximum(
+        jnp.mean(flat * flat, axis=-1, keepdims=True) - ln_mean * ln_mean, 0.0
+    )
+    ln_norm = (flat - ln_mean) * jax.lax.rsqrt(ln_var + pqn._LAYER_NORM_EPSILON)
+    ln_actual = ppo._select_group(ln_norm[..., None, :] * scale + norm_bias, flat_g)
+    ln_legacy = ln_norm * scale[flat_g] + norm_bias[flat_g]
+    np.testing.assert_array_equal(np.asarray(ln_actual), np.asarray(ln_legacy))

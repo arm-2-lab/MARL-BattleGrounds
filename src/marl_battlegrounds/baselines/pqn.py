@@ -128,6 +128,7 @@ from marl_battlegrounds.baselines.ppo import (
     _grouped_actor_inputs,  # pyright: ignore[reportPrivateUsage]
     _input_scale,  # pyright: ignore[reportPrivateUsage]
     _parameter_sharing,  # pyright: ignore[reportPrivateUsage]
+    _select_group,  # pyright: ignore[reportPrivateUsage]
     _spawn_frame,  # pyright: ignore[reportPrivateUsage]
     _update_actor_groups,  # pyright: ignore[reportPrivateUsage]
 )
@@ -664,12 +665,12 @@ class PQNNetwork(nn.Module):
                     )
                     mean = jnp.where(present, current_mean, mean)
                     variance = jnp.where(present, current_variance, variance)
-                normalized = (value - mean[groups]) * jax.lax.rsqrt(
-                    variance[groups] + _BATCH_NORM_EPSILON
+                normalized = (value[..., None, :] - mean) * jax.lax.rsqrt(
+                    variance + _BATCH_NORM_EPSILON
                 )
-                return (
-                    normalized * params[name]["scale"][groups]
-                    + params[name]["bias"][groups]
+                return _select_group(
+                    normalized * params[name]["scale"] + params[name]["bias"],
+                    groups,
                 )
 
             def layer_normalize_group(value: Array, index: int) -> Array:
@@ -684,9 +685,10 @@ class PQNNetwork(nn.Module):
                 normalized = (value - mean) * jax.lax.rsqrt(
                     variance + _LAYER_NORM_EPSILON
                 )
-                return (
-                    normalized * params[name]["scale"][groups]
-                    + params[name]["bias"][groups]
+                return _select_group(
+                    normalized[..., None, :] * params[name]["scale"]
+                    + params[name]["bias"],
+                    groups,
                 )
 
             x = normalize_group(x, 0)

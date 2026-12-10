@@ -348,6 +348,31 @@ def _actor_groups(actors: ActorInput, sharing: str) -> Array:
     )
 
 
+def _select_group(per_group: Array, groups: Array) -> Array:
+    """Select each row's own entry from a ``(..., G, H)`` per-group array.
+
+    Parameters
+    ----------
+    per_group : Array
+        Float32 ``(..., G, H)`` tensor with one output per group along axis ``-2``.
+    groups : Array
+        Int32 ``(...)`` group IDs in ``0 .. G - 1`` matching the leading axes.
+
+    Returns
+    -------
+    Array
+        Float32 ``(..., H)`` tensor containing ``per_group[..., groups[...], :]``.
+
+    Notes
+    -----
+    Using ``jnp.take_along_axis`` along axis ``-2`` after per-group additions
+    keeps the forward result bit-identical to indexing ``(G, H)`` parameter
+    tables directly while avoiding colliding CUDA ``scatter_add`` (``atomicAdd``)
+    updates in the backward pass. Pure JAX.
+    """
+    return jnp.take_along_axis(per_group, groups[..., None, None], axis=-2)[..., 0, :]
+
+
 def _group_dense(values: Array, params: Tree, groups: Array) -> Array:
     """Apply each row's own Dense layer out of five stacked ones.
 
@@ -370,14 +395,15 @@ def _group_dense(values: Array, params: Tree, groups: Array) -> Array:
     All five layers run on every row and each row keeps its own result. That
     is five times the arithmetic of one layer, but it needs no sorting,
     gathering or scattering of rows, and it works under vmap, so grouped
-    models can map game lanes and gradient groups like shared models. Pure
-    JAX.
+    models can map game lanes and gradient groups like shared models. The
+    optional bias is added before ``_select_group`` so its backward pass
+    reduces deterministically on GPU without colliding atomic scatter-adds.
+    Pure JAX.
     """
     every = jnp.einsum("...f,gfh->...gh", values, params["kernel"])
-    result = jnp.take_along_axis(every, groups[..., None, None], axis=-2)[..., 0, :]
     if "bias" in params:
-        result = result + params["bias"][groups]
-    return result
+        every = every + params["bias"]
+    return _select_group(every, groups)
 
 
 def _group_gru(
