@@ -5,6 +5,10 @@ owns synchronous Orbax payloads, file integrity, publication and checked numeric
 restore. Restore reads everything before the optional recording recovery helper
 can rewind evaluation files. Actor exports need neither training content nor a learner.
 All methods share the file layout; the saved model schema names the method.
+Frozen JAX opponent-pool and partner-pool member parameters are omitted from
+``state/`` (marked ``omitted_pool_members=True``) and rebound from the verified
+collection on restore, while earlier checkpoints without that flag restore all
+pool leaves directly from ``state/``.
 A QMIX learner checkpoint's actor payload holds only the Q-network parameters;
 its epsilon, targets, mixer, optimizer and replay are in the state payload.
 A PQN-VDN actor payload is Flax's ``{"params", "batch_stats"}`` dictionary,
@@ -33,7 +37,7 @@ import json
 import math
 import os
 import shutil
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from functools import lru_cache, partial
@@ -649,6 +653,128 @@ def _saved_row_numbers(
     return numbers
 
 
+_OPPONENT_MEMBERS_PREFIX: list[dict[str, object]] = [
+    {"field": "carry"},
+    {"field": "pinned_opponent"},
+    {"index": 0},
+    {"field": "members"},
+]
+_PARTNER_MEMBERS_PREFIX: list[dict[str, object]] = [
+    {"field": "carry"},
+    {"field": "partner_values"},
+    {"index": 0},
+    {"field": "members"},
+]
+
+
+def _pool_member_kind(
+    row: Mapping[str, object], collection: TrainingCollection
+) -> str | None:
+    """Identify static frozen JAX opponent/partner pool member rows by path.
+
+    Parameters
+    ----------
+    row : mapping of str to object
+        One entry produced by ``_layout`` for a learner state leaf.
+    collection : TrainingCollection
+        Active collection descriptor declaring any frozen opponent or partner
+        member pools. Single pinned Systems (empty ``opponent_records``) and
+        host pools are never matched.
+
+    Returns
+    -------
+    {"opponent", "partner"} or None
+        ``"opponent"`` for frozen JAX opponent pool member parameters under
+        ``carry.pinned_opponent[0].members``, ``"partner"`` for frozen JAX
+        partner pool member parameters under ``carry.partner_values[0].members``,
+        or ``None`` for every other leaf (including dynamic per-lane choices
+        and recurrent memories).
+    """
+    path = cast(list[object], row["path"])
+    if (
+        collection.opponent_records
+        and collection.host_opponent is None
+        and path[:4] == _OPPONENT_MEMBERS_PREFIX
+    ):
+        return "opponent"
+    if (
+        collection.partner_records
+        and collection.host_partners is None
+        and path[:4] == _PARTNER_MEMBERS_PREFIX
+    ):
+        return "partner"
+    return None
+
+
+def _strip_rebound_pool_members(
+    payload: dict[str, Any],
+    layout: Sequence[Mapping[str, object]],
+    collection: TrainingCollection,
+) -> bool:
+    """Remove static frozen JAX pool member leaves from a state payload in place.
+
+    Parameters
+    ----------
+    payload : dict of str to Any
+        Flattened state payload mapping ``"leaf_XXXXX"`` to array leaves,
+        mutated in place.
+    layout : sequence of mapping
+        Full ``_layout(state)`` rows in exact leaf order.
+    collection : TrainingCollection
+        Checked collection whose verified frozen ``opponent_systems`` and
+        ``partner_systems`` supply those member weights again on restore.
+
+    Returns
+    -------
+    bool
+        ``True`` when at least one non-empty pool-member leaf was removed from
+        ``payload``, otherwise ``False``.
+    """
+    omitted = False
+    for index, row in enumerate(layout):
+        if _pool_member_kind(row, collection) is not None:
+            key = f"leaf_{index:05d}"
+            if key in payload:
+                del payload[key]
+                omitted = True
+    return omitted
+
+
+def _rebound_pool_leaves(
+    collection: TrainingCollection,
+) -> dict[str, Iterator[Any]]:
+    """Return leaf iterators for frozen JAX pool members bound on ``collection``.
+
+    Parameters
+    ----------
+    collection : TrainingCollection
+        Compatibility-checked collection holding the verified frozen
+        ``opponent_systems`` and ``partner_systems`` in alias order.
+
+    Returns
+    -------
+    dict of str to Iterator
+        Iterators under ``"opponent"`` and ``"partner"`` matching the exact
+        PyTree leaf order of ``_CompositionVariables.members`` for each active
+        frozen JAX pool, or empty iterators when a pool is absent or host-run.
+    """
+    opponents = (
+        jax.tree.leaves(
+            tuple(member.variables for member in collection.opponent_systems)
+        )
+        if collection.opponent_records and collection.host_opponent is None
+        else []
+    )
+    partners = (
+        jax.tree.leaves(
+            tuple(member.variables for member in collection.partner_systems)
+        )
+        if collection.partner_records and collection.host_partners is None
+        else []
+    )
+    return {"opponent": iter(opponents), "partner": iter(partners)}
+
+
 def _is_actor(row: dict[str, object], method: str = "mappo") -> bool:
     """Identify the learner's actor payload rows by their exact record path.
 
@@ -1198,6 +1324,15 @@ def save_checkpoint(
 
     Notes
     -----
+    Frozen JAX opponent-pool and partner-pool member parameters (declared in
+    ``collection.opponent_records`` and ``collection.partner_records``) are
+    omitted from ``state/`` and marked with ``omitted_pool_members=True`` in
+    ``checkpoint_details.json``; restore rebinds them from the verified
+    ``collection`` and checks every member's digest. Dynamic per-lane pool
+    choices, recurrent memories, single pinned Systems and host pools stay
+    serialized in ``state/``. Callers must not mutate frozen pool member
+    weights in ``state.carry``.
+
     After an abrupt process exit, the runner checks temporary-write receipts
     under its existing run lock, after validating recovery inputs. It removes
     only unfinished writes whose original process is known to have exited.
@@ -1290,21 +1425,28 @@ def save_checkpoint(
         directory, kind="learner", attempt_id=context.get("attempt_id")
     ) as temporary:
         actor = _actor_payload(state, method)
+        layout = _layout(state)
+        state_payload = _state_payload(state, method)
+        omitted_pool_members = _strip_rebound_pool_members(
+            state_payload, layout, collection
+        )
         _save_arrays(temporary / "actor", actor)
-        _save_arrays(temporary / "state", _state_payload(state, method))
+        _save_arrays(temporary / "state", state_payload)
         details: dict[str, Any] = {
             "schema_version": 1,
             "kind": "learner",
             "schemas": checkpoint_schemas(method, collection.task),
             "metadata": context,
             "collection": _collection_details(collection),
-            "layout": _layout(state),
+            "layout": layout,
             "actor_layout": _layout(actor),
             "actor_digest": tree_digest(actor),
             "recording_token": token,
             "counters": _counters(state, collection.schedule.num_envs, method),
             "files": _inventory(temporary),
         }
+        if omitted_pool_members:
+            details["omitted_pool_members"] = True
         identifier = sha256(_json_bytes(details)).hexdigest()
         details["checkpoint_id"] = identifier
         _atomic_json(temporary / _DESCRIPTION, details)
@@ -1517,7 +1659,12 @@ def restore_checkpoint(
     A Team Deathmatch learner saved before ``EnvConfig`` and ``EnvState``
     gained the Capture the Flag and King of the Hills fields restores with
     those fields at their neutral values from ``neutral_objective_fields``.
-    Every other row of its layout must match the template exactly.
+    Every other row of its layout must match the template exactly. When
+    ``omitted_pool_members`` is ``True``, frozen JAX opponent-pool and
+    partner-pool member parameters are rebound from ``collection`` (so
+    shape-only templates work for QMIX, PQN-VDN and continuation) and verified
+    against the saved member digests. Earlier checkpoints without
+    ``omitted_pool_members`` restore all pool leaves directly from ``state/``.
     """
     method = validate_training_method(method)
     root = _directory(Path(path))
@@ -1661,13 +1808,20 @@ def restore_checkpoint(
     if tree_digest(actor) != details["actor_digest"]:
         raise ValueError("Restored actor digest differs")
     initials = jax.tree.leaves(template)
+    omitted_pool_members = bool(details.get("omitted_pool_members", False))
+    rebound_pool = _rebound_pool_leaves(collection) if omitted_pool_members else None
     # Payload keys are the saved row numbers (see _state_payload).
     payload = _restore_arrays(
         root / "state",
         {
             f"leaf_{saved:05d}": initial
             for saved, row, initial in zip(saved_rows, layout, initials, strict=True)
-            if saved is not None and not _is_actor(row, method) and initial.size
+            if saved is not None
+            and not _is_actor(row, method)
+            and not (
+                omitted_pool_members and _pool_member_kind(row, collection) is not None
+            )
+            and initial.size
         },
         selected_device,
     )
@@ -1678,6 +1832,7 @@ def restore_checkpoint(
     )
     neutral = neutral_objective_fields(host=True)
     leaves: list[Any] = []
+    rebound_nonempty = 0
     for saved, row, initial in zip(saved_rows, layout, initials, strict=True):
         if saved is None:
             value = np.asarray(neutral[_row_field(row)], initial.dtype)
@@ -1686,12 +1841,37 @@ def restore_checkpoint(
             )
         elif _is_actor(row, method):
             leaves.append(next(actor_leaves))
+        elif (
+            rebound_pool is not None
+            and (kind := _pool_member_kind(row, collection)) is not None
+        ):
+            try:
+                member_leaf = next(rebound_pool[kind])
+            except StopIteration as error:
+                raise ValueError(
+                    "Checkpoint omitted pool members differ from collection"
+                ) from error
+            if member_leaf.shape != initial.shape or member_leaf.dtype != initial.dtype:
+                raise ValueError(
+                    "Checkpoint omitted pool members differ from collection"
+                )
+            if initial.size:
+                rebound_nonempty += 1
+            leaves.append(jax.device_put(member_leaf, selected_device))
         elif initial.size == 0:
             leaves.append(
                 jax.device_put(np.empty(initial.shape, initial.dtype), selected_device)
             )
         else:
             leaves.append(payload[f"leaf_{saved:05d}"])
+    if rebound_pool is not None:
+        sentinel = object()
+        if (
+            rebound_nonempty == 0
+            or next(rebound_pool["opponent"], sentinel) is not sentinel
+            or next(rebound_pool["partner"], sentinel) is not sentinel
+        ):
+            raise ValueError("Checkpoint omitted pool members differ from collection")
     state = cast(
         "LearnerState | QMIXLearnerState | PQNLearnerState",
         jax.tree.unflatten(cast(Any, jax.tree.structure(template)), leaves),

@@ -652,8 +652,8 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
         integer 1), checkpoint_id, kind ("learner" or "actor"), schemas,
         metadata, actor_layout, actor_digest and the files inventory, plus the
         kind's and method's own fields (for example a learner's collection,
-        layout, recording_token and counters). Payload files are not read or
-        checked.
+        layout, recording_token, counters and optional omitted_pool_members).
+        Payload files are not read or checked.
 
     Raises
     ------
@@ -707,6 +707,8 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
     }
     if details["kind"] == "learner":
         required |= {"collection", "layout", "recording_token", "counters"}
+        if "omitted_pool_members" in details:
+            required.add("omitted_pool_members")
     elif method == "qmix":
         required |= {"input_scale", "epsilon", "tie_rule"}
         required |= {"spawn_frame"} if "spawn_frame" in details else set()
@@ -731,6 +733,11 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
         required.add("hypermarl")
     if set(details) != required:
         raise ValueError("Checkpoint description fields differ from its schema")
+    if (
+        "omitted_pool_members" in details
+        and details["omitted_pool_members"] is not True
+    ):
+        raise ValueError("Checkpoint omitted_pool_members must be True when present")
     _actor_parameter_sharing(details)
     if _actor_normalization(details) != "batch_norm" and method != "pqn_vdn":
         raise ValueError("Only PQN-VDN models have a normalization choice")
