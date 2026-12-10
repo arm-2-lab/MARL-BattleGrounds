@@ -579,6 +579,72 @@ def _bind_training_population(
     return population, references, additions, added_references, selection
 
 
+def _run_details_uses_32_128(details_path: Path) -> bool:
+    """Return True if a saved validation pass recorded 32 envs and 128-tick chunks."""
+    if not details_path.is_file():
+        return False
+    raw = json.loads(details_path.read_text())
+    passes = (
+        cast(Mapping[str, Any], raw).get("passes") if isinstance(raw, Mapping) else None
+    )
+    if not isinstance(passes, Mapping):
+        return False
+    for entry in cast(Mapping[str, Any], passes).values():
+        if not isinstance(entry, Mapping):
+            continue
+        details = cast(Mapping[str, Any], entry).get("details")
+        if (
+            isinstance(details, Mapping)
+            and cast(Mapping[str, Any], details).get("num_envs") == 32
+            and cast(Mapping[str, Any], details).get("chunk_size") == 128
+        ):
+            return True
+    return False
+
+
+def _lineage_uses_legacy_validation_batch(
+    root: Path, records: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Check whether any saved or inherited validation pass recorded ``32/128``.
+
+    Parameters
+    ----------
+    root : Path
+        Current run directory whose ``validation/`` folder may hold saved
+        routine or confirmation passes (including an interrupted first pass).
+    records : sequence of mapping
+        Completed routine, confirmation and inherited continuation validation
+        summary records carrying ``pass_paths``.
+
+    Returns
+    -------
+    bool
+        ``True`` if any saved or inherited routine or confirmation pass in this
+        lineage recorded ``num_envs=32`` and ``chunk_size=128``, else ``False``.
+    """
+    for record in records:
+        paths = record.get("pass_paths")
+        if not isinstance(paths, Sequence) or isinstance(paths, (str, bytes)):
+            continue
+        for item in cast(Sequence[object], paths):
+            if isinstance(item, str) and _run_details_uses_32_128(
+                Path(item) / "run_details.json"
+            ):
+                return True
+    validation_root = root / "validation"
+    if validation_root.is_dir():
+        for child in sorted(validation_root.iterdir()):
+            if not child.is_dir() or not (
+                child.name.startswith("routine")
+                or child.name.startswith("confirmation")
+            ):
+                continue
+            for details_path in sorted(child.rglob("run_details.json")):
+                if _run_details_uses_32_128(details_path):
+                    return True
+    return False
+
+
 def _validation_setup(
     config: TrainConfig,
     collection: TrainingCollection,
@@ -4630,10 +4696,48 @@ class _Run:
             seconds=time.monotonic() - started,
         )
 
-    def validate(self, actor: Path, purpose: str) -> dict[str, Any]:
-        """Run or recover one validation task in the run's mode; record its result."""
+    def _validation_batch(self) -> tuple[int, int]:
+        """Choose one validation ``(num_envs, chunk_size)`` pair per run lineage.
+
+        Returns
+        -------
+        tuple of (int, int)
+            On CPU, ``(min(32, config.num_envs), 128)``. On GPU, ``(32, 128)``
+            whenever any saved or inherited routine or confirmation pass in
+            this run lineage recorded ``32/128`` (preventing mixed widths on
+            resumed runs or continuations), otherwise ``(64, 64)``. Cached on
+            the runner after the first validation call so every pass in the run
+            uses one consistent batch width.
+        """
+        cached = getattr(self, "_cached_validation_batch", None)
+        if cached is not None:
+            return cast(tuple[int, int], cached)
         import jax
 
+        if jax.default_backend() != "gpu":
+            choice = (min(32, self.config.num_envs), 128)
+            self._cached_validation_batch = choice
+            return choice
+        if _lineage_uses_legacy_validation_batch(
+            self.root,
+            self.host["routine_results"]
+            + self.host["confirmation_results"]
+            + self.inherited["records"],
+        ):
+            choice = (32, 128)
+        else:
+            choice = (64, 64)
+        self._cached_validation_batch = choice
+        return choice
+
+    def validate(self, actor: Path, purpose: str) -> dict[str, Any]:
+        """Run or recover one validation task in the run's mode; record its result.
+
+        GPU training validation runs at ``num_envs=64, chunk_size=64`` for new
+        run lineages, or keeps ``32/128`` across the entire lineage when any
+        saved or inherited routine or confirmation pass recorded ``32/128``.
+        CPU runs at ``min(32, config.num_envs)`` with ``chunk_size=128``.
+        """
         from marl_battlegrounds.training.checkpoints import (
             read_checkpoint_description,
             validation_directory,
@@ -4662,6 +4766,7 @@ class _Run:
                 if purpose == "routine"
                 else "confirmation_seed_pairs"
             ]
+        val_num_envs, val_chunk_size = self._validation_batch()
         summary = validate_checkpoint(
             actor,
             self.panel,
@@ -4679,10 +4784,8 @@ class _Run:
                 if purpose == "routine"
                 else self.config.confirmation_seed_pairs
             ),
-            num_envs=32
-            if jax.default_backend() == "gpu"
-            else min(32, self.config.num_envs),
-            chunk_size=128,
+            num_envs=val_num_envs,
+            chunk_size=val_chunk_size,
             event_callback=lambda record: self.event("validation_segment", **record),
             red_zone_depth=cast(float, self.config.red_zone_depth),
             task=self.config.task,

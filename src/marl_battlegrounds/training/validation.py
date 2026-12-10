@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import time
+import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
@@ -961,13 +962,20 @@ def create_panel(
     return load_panel(target)
 
 
+_GPU_VALIDATION_ENVS: tuple[int, ...] = (32, 64)
+_FROZEN_METHOD_SNAPSHOTS: dict[int, tuple[weakref.ref[Any], str, Record]] = {}
+
+
 def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
     """Freeze one valid method and record exactly evaluation's normal registration.
 
     Strings use the shared built-in/actor-folder/model/factory loader. A factory
     is called once. A released model name becomes its exact ``hf://`` address,
     which is the returned reload reference. Numerical values are frozen; opaque
-    provider state stays declared as unknown. Return the live method,
+    provider state stays declared as unknown. Already-frozen JAX Systems
+    returned by this helper reuse their cached registration by weak object
+    identity (returning a defensive copy) until garbage-collected, avoiding
+    repeated array hashing across validation passes. Return the live method,
     registration ID, description and reload reference. This performs no policy
     decision and serializes no client object.
     """
@@ -975,7 +983,7 @@ def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
         load_method,
         validate_saved_method_reference,
     )
-    from marl_battlegrounds.evaluation.policy_execution import Policy
+    from marl_battlegrounds.evaluation.policy_execution import Policy, System
     from marl_battlegrounds.evaluation.recording_identity import (
         normalize_system_registration,
         policy_description,
@@ -985,6 +993,10 @@ def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
         _saved_reference,  # pyright: ignore[reportPrivateUsage]
     )
 
+    if isinstance(value, System) and value.execution == "jax":
+        cached = _FROZEN_METHOD_SNAPSHOTS.get(id(value))
+        if cached is not None and cached[0]() is value:
+            return value, cached[1], deepcopy(cached[2]), None
     reference = value if isinstance(value, str) else None
     if reference is not None:
         reference = _saved_reference(reference)
@@ -1001,7 +1013,16 @@ def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
     identifier, registration = normalize_system_registration(
         description, phase="validation"
     )
-    return method, identifier, cast(Record, registration), reference
+    record = cast(Record, registration)
+    if isinstance(method, System) and method.execution == "jax":
+        key = id(method)
+        _FROZEN_METHOD_SNAPSHOTS[key] = (
+            weakref.ref(method),
+            identifier,
+            deepcopy(record),
+        )
+        weakref.finalize(method, _FROZEN_METHOD_SNAPSHOTS.pop, key, None)
+    return method, identifier, record, reference
 
 
 def _checked_deployment(value: Mapping[str, Any]) -> Record:
@@ -2303,8 +2324,8 @@ def _validate_system_panel(
 
     _integer(num_envs, "num_envs", minimum=1)
     _integer(chunk_size, "chunk_size", minimum=1)
-    if jax.default_backend() != "cpu" and num_envs != 32:
-        raise ValueError("Training validation on GPU requires num_envs=32")
+    if jax.default_backend() != "cpu" and num_envs not in _GPU_VALIDATION_ENVS:
+        raise ValueError("Training validation on GPU requires num_envs in (32, 64)")
     from marl_battlegrounds.evaluation.policy_execution import Policy, System
 
     # Keep artifact metadata for saved learners. Built-ins, factories and live
@@ -3075,8 +3096,8 @@ def _run_pass(request: Record, *, event_callback: EventCallback | None) -> Path:
     if backend == "none":
         assert run_dir is not None
         return run_dir
-    if current != "cpu" and request["num_envs"] != 32:
-        raise ValueError("Training validation on GPU requires num_envs=32")
+    if current != "cpu" and request["num_envs"] not in _GPU_VALIDATION_ENVS:
+        raise ValueError("Training validation on GPU requires num_envs in (32, 64)")
     event: Record = {
         "event": "evaluation_segment",
         "task_id": request["task_id"],
@@ -3425,9 +3446,9 @@ def validate_checkpoint(
         Each pair means two games per map and opponent, with exchanged spawn
         ends. Team A always remains the candidate.
     num_envs : int, default=32
-        Positive number of games run side by side; GPU requires 32. New panels
-        keep that batch on all tails with inactive padding. Historical small
-        GPU tails keep their CPU recovery route.
+        Positive number of games run side by side; GPU requires 32 or 64. New
+        panels keep that batch on all tails with inactive padding. Historical
+        small GPU tails keep their CPU recovery route.
     chunk_size : int, default=128
         Positive number of ticks per recording block.
     event_callback : callable or None, default=None
@@ -3623,8 +3644,8 @@ def validate_random(
         different declared root supports fresh confirmation games; use that same
         root when verifying saved results. It is not a training seed.
     num_envs : int, default=32
-        Positive worker count. GPU calls require 32; fewer than 32 unfinished
-        games on resume use the existing CPU recovery route.
+        Positive worker count. GPU calls require 32 or 64; fewer than 32
+        unfinished games on resume use the existing CPU recovery route.
     chunk_size : int, default=128
         Positive number of ticks per evaluator block. Saved Random evidence
         verification requires the declared 128-tick block setting.

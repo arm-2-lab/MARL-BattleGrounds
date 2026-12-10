@@ -1,0 +1,363 @@
+"""Verify frozen pool-member checkpoint stripping and 64/64 validation batching.
+
+Contracts checked:
+- Learner checkpoints with frozen JAX opponent and/or partner pools omit those
+  immutable member weights from ``state/``, set ``omitted_pool_members=True`` in
+  ``checkpoint_details.json``, keep dynamic choices and memories in ``state/``,
+  and restore bit-identically with both concrete and shape-only templates
+  (the strip applies through the shared top-level ``carry`` across PPO, QMIX
+  and PQN-VDN; exercised here on ``ff_ippo``), while ``load_system`` loads the
+  saved actor cleanly.
+- Earlier checkpoints without ``omitted_pool_members`` restore directly from
+  ``state/``; non-pool runs omit the flag; tampered metadata or mutated bound
+  member weights are refused with ValueError.
+- GPU training validation accepts ``num_envs`` in ``(32, 64)`` and rejects other
+  widths; ``runner.validate`` chooses one validation batch per run lineage
+  (using ``64/64`` on fresh GPU runs, while keeping ``32/128`` for every new
+  pass whenever any saved or inherited routine/confirmation pass recorded
+  ``32/128``); ``_method_snapshot`` caches frozen JAX Systems weakly without
+  leaking or sharing mutable registration dicts.
+"""
+
+# pyright: reportPrivateUsage=false
+from __future__ import annotations
+
+import gc
+import json
+from dataclasses import asdict, replace
+from hashlib import sha256
+from pathlib import Path
+from typing import Any, cast
+
+import jax
+import numpy as np
+import pytest
+from jax import Array
+from tests.helpers.training_learner_helpers import equal, updater
+
+from marl_battlegrounds.baselines.ppo import (
+    PPOConfig,
+    initialize_ppo,
+    make_ppo_system,
+)
+from marl_battlegrounds.evaluation.policy_execution import Policy, System
+from marl_battlegrounds.training import checkpoints, runner, validation
+from marl_battlegrounds.training._checkpoint_metadata import _json_bytes
+from marl_battlegrounds.training._compilation import execution_identity
+from marl_battlegrounds.training._content import (
+    PreparedTrainingContent,
+    prepare_training_content,
+)
+from marl_battlegrounds.training.checkpoints import (
+    load_system,
+    read_checkpoint_details,
+    restore_checkpoint,
+    save_checkpoint,
+)
+from marl_battlegrounds.training.collection import collect_training_rollout
+from marl_battlegrounds.training.curriculum import make_training_schedule
+from marl_battlegrounds.training.learner import init_learner
+
+type Tree = Any
+PPO = PPOConfig(rollout_length=2, epochs=1, minibatches=1, spawn_frame="world")
+
+
+@pytest.fixture(scope="module")
+def prepared() -> PreparedTrainingContent:
+    return prepare_training_content()
+
+
+def _ppo_member(seed: int, name: str) -> System:
+    params = initialize_ppo(jax.random.key(seed), PPO, method="ff_ippo").actor_params
+    return replace(
+        make_ppo_system(params, method="ff_ippo", spawn_frame=PPO.spawn_frame),
+        name=name,
+    )
+
+
+def _metadata(
+    *,
+    opponents: dict[str, float] | None = None,
+    partners: dict[str, float] | None = None,
+) -> dict[str, object]:
+    config: dict[str, object] = {
+        "seed": 17,
+        "num_envs": 4,
+        "total_env_steps": 20,
+        "method": "ff_ippo",
+        "ppo": asdict(PPO),
+        "opponents": opponents,
+        "partners": partners,
+        "learner_slots": [0, 1] if partners is not None else None,
+        "keep_past": 2,
+    }
+    return {
+        "run_id": "pool-strip-test",
+        "attempt_id": "attempt-1",
+        "parent_checkpoint": None,
+        "config": config,
+        "source": {"scope": "test-pool-strip"},
+        "dependencies": {"scope": "test-pool-strip"},
+        "execution": execution_identity(),
+        "host_state": {"selected": None},
+        "log_cursors": {},
+    }
+
+
+def _expected(metadata: dict[str, object]) -> dict[str, object]:
+    return {
+        key: metadata[key] for key in ("config", "source", "dependencies", "execution")
+    }
+
+
+def test_frozen_pool_members_are_omitted_and_rebound_bit_identically(
+    prepared: PreparedTrainingContent, tmp_path: Path
+) -> None:
+    opp_a = _ppo_member(101, "opp_a")
+    opp_b = _ppo_member(102, "opp_b")
+    part_a = _ppo_member(201, "part_a")
+    part_b = _ppo_member(202, "part_b")
+    opponents = {"opp_a": 0.5, "opp_b": 0.5}
+    partners = {"part_a": 0.5, "part_b": 0.5}
+    collection, initial = init_learner(
+        schedule=make_training_schedule(total_env_steps=20, num_envs=4),
+        seed=17,
+        ppo=PPO,
+        method="ff_ippo",
+        prepared=prepared,
+        metrics="none",
+        opponent_population={"opp_a": opp_a, "opp_b": opp_b},
+        opponent_selection=opponents,
+        partner_population={"part_a": part_a, "part_b": part_b},
+        partner_selection=partners,
+        learner_slots=(0, 1),
+        history_capture_capacity=2,
+    )
+    after, rollout = collect_training_rollout(collection, initial.carry, length=2)
+    state, result = updater(PPO, "ff_ippo")(initial, after, rollout)
+    assert bool(result.performed)
+
+    metadata = _metadata(opponents=opponents, partners=partners)
+    stripped_dir = tmp_path / "stripped"
+    stripped_dir.mkdir()
+    path = save_checkpoint(
+        stripped_dir, collection, state, metadata=metadata, ppo=PPO, method="ff_ippo"
+    )
+    details = read_checkpoint_details(path)
+    assert details.get("omitted_pool_members") is True
+
+    # Verify Orbax state metadata omitted all opponent/partner member leaves.
+    orbax_meta = json.loads((path / "state" / "_METADATA").read_text())
+    saved_keys = set(orbax_meta["tree_metadata"].keys())
+    layout = details["layout"]
+    omitted_indices = [
+        i
+        for i, row in enumerate(layout)
+        if checkpoints._pool_member_kind(row, collection) is not None
+    ]
+    assert len(omitted_indices) > 0
+    for idx in omitted_indices:
+        assert f"('leaf_{idx:05d}',)" not in saved_keys
+    # Dynamic choices remain saved in state/.
+    choice_indices = [
+        i
+        for i, row in enumerate(layout)
+        if row["path"][:4]
+        == [
+            {"field": "carry"},
+            {"field": "pinned_opponent"},
+            {"index": 0},
+            {"field": "choices"},
+        ]
+    ]
+    assert choice_indices and all(
+        f"('leaf_{idx:05d}',)" in saved_keys for idx in choice_indices
+    )
+
+    # Restore works identically with both concrete and shape-only templates.
+    uninterrupted_carry, uninterrupted_rollout = collect_training_rollout(
+        collection, state.carry, length=2
+    )
+
+    def identity(value: Tree) -> Tree:
+        return value
+
+    for template in (initial, jax.eval_shape(identity, initial)):
+        restored = restore_checkpoint(
+            path,
+            collection,
+            template,
+            expected_metadata=_expected(metadata),
+            ppo=PPO,
+            method="ff_ippo",
+        )
+        equal(state, restored.state)
+        resumed_carry, resumed_rollout = collect_training_rollout(
+            collection, restored.state.carry, length=2
+        )
+        equal(uninterrupted_carry, resumed_carry)
+        for left, right in zip(
+            jax.tree.leaves(uninterrupted_rollout),
+            jax.tree.leaves(resumed_rollout),
+            strict=True,
+        ):
+            np.testing.assert_array_equal(np.asarray(left), np.asarray(right))
+
+    # Frozen actor loading still succeeds on the stripped learner checkpoint.
+    loaded_actor = load_system(path)
+    equal(loaded_actor.variables, state.carry.history.current_variables)
+
+    # Mutated bound member weights are refused on restore.
+    def double_leaf(leaf: Array) -> Array:
+        return leaf * 2.0
+
+    bad_vars = jax.tree.map(double_leaf, collection.opponent_systems[0].variables)
+    bad_collection = replace(
+        collection,
+        opponent_systems=(
+            replace(collection.opponent_systems[0], variables=bad_vars),
+            collection.opponent_systems[1],
+        ),
+    )
+    with pytest.raises(ValueError, match="weights differ"):
+        restore_checkpoint(
+            path,
+            bad_collection,
+            initial,
+            expected_metadata=_expected(metadata),
+            ppo=PPO,
+            method="ff_ippo",
+        )
+
+    # Backward compatibility: a historical checkpoint without omitted_pool_members
+    # (all pool leaves saved in state/) restores bit-identically.
+    legacy_dir = tmp_path / "legacy"
+    legacy_dir.mkdir()
+    original_strip = checkpoints._strip_rebound_pool_members
+
+    def no_strip(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    try:
+        checkpoints._strip_rebound_pool_members = no_strip
+        legacy_path = save_checkpoint(
+            legacy_dir, collection, state, metadata=metadata, ppo=PPO, method="ff_ippo"
+        )
+    finally:
+        checkpoints._strip_rebound_pool_members = original_strip
+    legacy_details = read_checkpoint_details(legacy_path)
+    assert "omitted_pool_members" not in legacy_details
+    legacy_restored = restore_checkpoint(
+        legacy_path,
+        collection,
+        initial,
+        expected_metadata=_expected(metadata),
+        ppo=PPO,
+        method="ff_ippo",
+    )
+    equal(state, legacy_restored.state)
+
+    # Tampered omitted_pool_members=False is rejected by description schema check.
+    tampered_file = path / "checkpoint_details.json"
+    tampered = dict(details)
+    tampered["omitted_pool_members"] = False
+    unsigned = {k: v for k, v in tampered.items() if k != "checkpoint_id"}
+    tampered["checkpoint_id"] = sha256(_json_bytes(unsigned)).hexdigest()
+    tampered_file.write_text(json.dumps(tampered))
+    with pytest.raises(ValueError, match="omitted_pool_members must be True"):
+        read_checkpoint_details(path)
+
+
+def test_gpu_validation_accepts_64_rejects_other_and_locks_lineage_width(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    with pytest.raises(ValueError, match="requires num_envs in \\(32, 64\\)"):
+        validation._validate_system_panel(
+            cast(Any, object()),
+            cast(Any, object()),
+            output_dir=tmp_path,
+            purpose="routine",
+            seed_pairs=1,
+            num_envs=16,
+            chunk_size=64,
+            event_callback=None,
+            root_seed=1,
+            red_zone_depth=5.0,
+        )
+
+    def _make_owner(
+        run_root: Path, *, inherited_records: list[dict[str, Any]]
+    ) -> runner._Run:
+        owner = object.__new__(runner._Run)
+        owner.root = run_root
+        owner.config = cast(Any, type("Cfg", (), {"num_envs": 512})())
+        owner.host = {"routine_results": [], "confirmation_results": []}
+        owner.inherited = {"records": inherited_records}
+        return owner
+
+    # Fresh GPU run uses 64/64.
+    fresh_root = tmp_path / "fresh"
+    fresh_root.mkdir()
+    fresh_owner = _make_owner(fresh_root, inherited_records=[])
+    assert fresh_owner._validation_batch() == (64, 64)
+
+    # A resumed run with a saved 32/128 pass keeps 32/128 for every new pass.
+    resumed_root = tmp_path / "resumed"
+    saved_pass = resumed_root / "validation" / "routine_step0" / "opp0" / "pass0"
+    saved_pass.mkdir(parents=True)
+    key = json.dumps(["validation", "task-pass-1"], separators=(",", ":"))
+    (saved_pass / "run_details.json").write_text(
+        json.dumps({"passes": {key: {"details": {"num_envs": 32, "chunk_size": 128}}}})
+    )
+    resumed_owner = _make_owner(resumed_root, inherited_records=[])
+    assert resumed_owner._validation_batch() == (32, 128)
+    assert resumed_owner._validation_batch() == (32, 128)
+
+    # A continuation whose inherited parent pass recorded 32/128 keeps 32/128.
+    child_root = tmp_path / "child"
+    child_root.mkdir()
+    child_owner = _make_owner(
+        child_root,
+        inherited_records=[{"pass_paths": [str(saved_pass)]}],
+    )
+    assert child_owner._validation_batch() == (32, 128)
+
+
+def test_method_snapshot_weakly_caches_frozen_jax_systems(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    member = _ppo_member(303, "cached_member")
+    first, id1, reg1, ref1 = validation._method_snapshot(member)
+    assert ref1 is None
+    assert id(first) in validation._FROZEN_METHOD_SNAPSHOTS
+
+    calls = 0
+    original_freeze = __import__(
+        "marl_battlegrounds.evaluation.system_evaluation",
+        fromlist=["freeze_evaluation_method"],
+    ).freeze_evaluation_method
+
+    def counted_freeze(val: System | Policy | str) -> System | Policy:
+        nonlocal calls
+        calls += 1
+        return original_freeze(val)
+
+    monkeypatch.setattr(
+        "marl_battlegrounds.evaluation.system_evaluation.freeze_evaluation_method",
+        counted_freeze,
+    )
+    second, id2, reg2, ref2 = validation._method_snapshot(first)
+    assert second is first and id2 == id1 and reg2 == reg1 and ref2 is None
+    assert calls == 0
+
+    # Returned registration must be a defensive copy.
+    reg2["name"] = "mutated"
+    _, _, reg3, _ = validation._method_snapshot(first)
+    assert reg3["name"] == reg1["name"]
+
+    # Weakref finalizer evicts cache entry when frozen System is GC'd.
+    cached_id = id(first)
+    del first, second
+    gc.collect()
+    assert cached_id not in validation._FROZEN_METHOD_SNAPSHOTS
