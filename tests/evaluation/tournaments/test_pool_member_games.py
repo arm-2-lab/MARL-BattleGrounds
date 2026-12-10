@@ -20,7 +20,13 @@ reset-free, leading-B members are row-safe; a wrapper that copies the marker
 is not. The built-in PPO, QMIX and PQN actor factories declare their hooks.
 The one-pass partitioned pool executor must also match the full-batch route
 bit-for-bit across active, idle, mixed row-safe/non-row-safe members, invalid
-games, inactive slots and out-of-range choices.
+games, inactive slots and out-of-range choices. Homogeneous row-safe members
+with matching static call structure and array parameter/template/memory specs
+must trace once as a single grouped body, match the full-batch route exactly
+across serial (wave_width=1) and vmapped (wave_width>1) modes, custom tile
+capacities, multi-tile overflow, zero-active-game batches, typed and legacy
+keys with member index 0 inside a group, and clean full-batch fallback when
+kept learner outputs do not lead with the game axis.
 """
 
 # pyright: reportPrivateUsage=false
@@ -548,3 +554,222 @@ def test_partitioned_pool_matches_full_batch_with_idle_and_mixed_members(
     ):
         np.testing.assert_array_equal(np.asarray(part_leaf), np.asarray(full_leaf))
     assert partitioned.learning_outputs == ()
+
+
+def test_homogeneous_group_traces_once_across_many_members() -> None:
+    traces: list[int] = []
+    counting = _counting_policy(traces)
+    members = {shared_policy(counting): 1.0 for _ in range(20)}
+    mixture = marl_bgs.pool(members)
+    inputs = _inputs(48)
+    keys = jax.random.split(jax.random.key(15), 48)
+    execution = _execution(mixture)
+    template = _adapter_template(mixture)
+    memory = _initial_memory(execution, mixture.variables, template, inputs, keys)
+
+    def trace() -> SystemOutput:
+        return _jax_apply(
+            execution,
+            mixture.variables,
+            template,
+            memory,
+            inputs,
+            keys,
+            keys,
+            jnp.zeros(48, jnp.bool_),
+            keep_learning_outputs=False,
+        )
+
+    jax.make_jaxpr(trace)()
+    assert len(traces) == 1
+
+
+@pytest.mark.parametrize("wave_width", (1, 4, 20), ids=("v1", "v4", "v20"))
+@pytest.mark.parametrize("legacy_keys", (False, True), ids=("typed", "legacy"))
+def test_homogeneous_group_matches_full_batch_across_wave_modes(
+    monkeypatch: pytest.MonkeyPatch,
+    wave_width: int,
+    legacy_keys: bool,
+) -> None:
+    monkeypatch.setattr(policy_execution, "_POOL_GROUP_WAVE_WIDTH", wave_width)
+    size = 48
+    inputs = _inputs(size)
+    valid = jnp.ones(size, jnp.bool_).at[jnp.asarray([3, 19, 47])].set(False)
+    active = inputs.active_mask.at[6, 4].set(False)
+    inputs = inputs._replace(valid=valid, active_mask=active)
+    lane = _lane_member()
+    counting = _counting_policy()
+    members = [
+        *(replace(lane, variables=jnp.int32(i)) for i in range(12)),
+        *(shared_policy(counting) for _ in range(8)),
+        _lane_member(reset=True),
+    ]
+    pool_sys = marl_bgs.pool({member: 1.0 for member in members})
+    execution = _execution(pool_sys)
+    comp = policy_execution._composition(execution)
+    assert comp is not None
+    template = _adapter_template(pool_sys)
+    root = jax.random.PRNGKey(41) if legacy_keys else jax.random.key(41)
+    keys = jax.random.split(root, size)
+    memory = _initial_memory(execution, pool_sys.variables, template, inputs, keys)
+    # Give member 0 (inside group) 14 games (multi-tile overflow), leave
+    # several members idle, and include out-of-range choices -1 and 99.
+    choices = np.full(size, 0, dtype=np.int32)
+    choices[14:26] = np.arange(1, 13, dtype=np.int32) % 12
+    choices[26:38] = 12 + (np.arange(12, dtype=np.int32) % 6)
+    choices[38:44] = 20
+    choices[44] = -1
+    choices[45] = 99
+    choices[46] = 19
+    memory = memory._replace(choice=jnp.asarray(choices, jnp.int32))
+
+    def run(min_members: int, keep: bool) -> SystemOutput:
+        monkeypatch.setattr(policy_execution, "_TEAM_POOL_MIN_MEMBERS", min_members)
+
+        def invoke(mem: Tree, inp: SystemInput, key: Array) -> SystemOutput:
+            return comp.run(
+                pool_sys.variables,
+                mem,
+                inp,
+                key,
+                keep_learning_outputs=keep,
+                owns_whole_team=False,
+            )
+
+        return cast(SystemOutput, jax.jit(invoke)(memory, inputs, keys))
+
+    for keep in (False, True):
+        full = run(len(members) + 1, keep)
+        grouped = run(len(members), keep)
+        for full_head, grp_head in zip(full.actions, grouped.actions, strict=True):
+            np.testing.assert_array_equal(np.asarray(grp_head), np.asarray(full_head))
+        np.testing.assert_array_equal(
+            np.asarray(grouped.policy_ids), np.asarray(full.policy_ids)
+        )
+        for full_leaf, grp_leaf in zip(
+            jax.tree.leaves(full.next_memory),
+            jax.tree.leaves(grouped.next_memory),
+            strict=True,
+        ):
+            np.testing.assert_array_equal(np.asarray(grp_leaf), np.asarray(full_leaf))
+        if not keep:
+            assert grouped.learning_outputs == full.learning_outputs == ()
+            continue
+        for idx, (full_out, grp_out) in enumerate(
+            zip(full.learning_outputs, grouped.learning_outputs, strict=True)
+        ):
+            played = np.asarray(valid & (memory.choice == idx))
+            for full_leaf, grp_leaf in zip(
+                jax.tree.leaves(full_out), jax.tree.leaves(grp_out), strict=True
+            ):
+                if idx < 20:
+                    np.testing.assert_array_equal(
+                        np.asarray(grp_leaf)[played], np.asarray(full_leaf)[played]
+                    )
+                    assert not np.any(np.asarray(grp_leaf)[~played])
+                else:
+                    np.testing.assert_array_equal(
+                        np.asarray(grp_leaf), np.asarray(full_leaf)
+                    )
+
+
+@pytest.mark.parametrize("scenario", ("all-one-member", "zero-valid"))
+def test_homogeneous_group_extreme_game_distributions(
+    monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    monkeypatch.setattr(policy_execution, "_POOL_GROUP_WAVE_WIDTH", 4)
+    size = 32
+    inputs = _inputs(size)
+    if scenario == "zero-valid":
+        inputs = inputs._replace(valid=jnp.zeros(size, jnp.bool_))
+    lane = _lane_member()
+    members = [replace(lane, variables=jnp.int32(i)) for i in range(6)]
+    pool_sys = marl_bgs.pool({member: 1.0 for member in members})
+    execution = _execution(pool_sys)
+    comp = policy_execution._composition(execution)
+    assert comp is not None
+    template = _adapter_template(pool_sys)
+    keys = jax.random.split(jax.random.key(53), size)
+    memory = _initial_memory(execution, pool_sys.variables, template, inputs, keys)
+    memory = memory._replace(choice=jnp.full(size, 3, jnp.int32))
+
+    def run(min_members: int) -> SystemOutput:
+        monkeypatch.setattr(policy_execution, "_TEAM_POOL_MIN_MEMBERS", min_members)
+
+        def invoke(mem: Tree, inp: SystemInput, key: Array) -> SystemOutput:
+            return comp.run(
+                pool_sys.variables,
+                mem,
+                inp,
+                key,
+                keep_learning_outputs=False,
+                owns_whole_team=False,
+            )
+
+        return cast(SystemOutput, jax.jit(invoke)(memory, inputs, keys))
+
+    full = run(len(members) + 1)
+    grouped = run(len(members))
+    for full_head, grp_head in zip(full.actions, grouped.actions, strict=True):
+        np.testing.assert_array_equal(np.asarray(grp_head), np.asarray(full_head))
+    np.testing.assert_array_equal(
+        np.asarray(grouped.policy_ids), np.asarray(full.policy_ids)
+    )
+    for full_leaf, grp_leaf in zip(
+        jax.tree.leaves(full.next_memory),
+        jax.tree.leaves(grouped.next_memory),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(np.asarray(grp_leaf), np.asarray(full_leaf))
+
+
+def test_homogeneous_group_non_game_axis_learning_outputs_falls_back_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def scalar_learning(
+        variables: Array, memory: Array, inputs: SystemInput, keys: Array
+    ) -> SystemOutput:
+        del keys
+        move = jnp.broadcast_to(variables, inputs.active_mask.shape).astype(jnp.int32)
+        zero = jnp.zeros_like(move)
+        return SystemOutput(
+            ActorAction(move, zero, zero),
+            memory + 1,
+            learning_outputs=jnp.asarray(1.0, jnp.float32),
+        )
+
+    def init_mem(variables: Array, inputs: SystemInput, keys: Array) -> Array:
+        del variables, keys
+        return jnp.zeros(inputs.active_mask.shape, jnp.int32)
+
+    apply_fn = _declare_lane_independent(scalar_learning)
+    members = [
+        System(f"Scalar{i}", apply_fn, jnp.int32(i), init=init_mem) for i in range(4)
+    ]
+    pool_sys = marl_bgs.pool({member: 1.0 for member in members})
+    execution = _execution(pool_sys)
+    comp = policy_execution._composition(execution)
+    assert comp is not None
+    size = 16
+    inputs = _inputs(size)
+    keys = jax.random.split(jax.random.key(61), size)
+    memory = _initial_memory(
+        execution, pool_sys.variables, _adapter_template(pool_sys), inputs, keys
+    )
+    memory = memory._replace(choice=jnp.arange(size, dtype=jnp.int32) % 4)
+    monkeypatch.setattr(policy_execution, "_TEAM_POOL_MIN_MEMBERS", 2)
+
+    def invoke(mem: Tree, inp: SystemInput, key: Array) -> SystemOutput:
+        return comp.run(
+            pool_sys.variables,
+            mem,
+            inp,
+            key,
+            keep_learning_outputs=True,
+            owns_whole_team=False,
+        )
+
+    out = cast(SystemOutput, jax.jit(invoke)(memory, inputs, keys))
+    assert len(out.learning_outputs) == 4
+    for leaf in out.learning_outputs:
+        assert np.asarray(leaf).shape == ()
