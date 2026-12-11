@@ -208,6 +208,7 @@ def test_runtime_details_reuses_m8_and_records_only_declared_selectors(
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-fixture")
     monkeypatch.setenv("JAX_PLATFORMS", "cuda,cpu")
     monkeypatch.setenv("JAX_DISABLE_JIT", "false")
+    monkeypatch.setenv("XLA_CLIENT_MEM_FRACTION", "0.4")
     monkeypatch.delenv("XLA_PYTHON_CLIENT_MEM_FRACTION", raising=False)
     monkeypatch.setenv("UNRELATED_PRIVATE_SETTING", "must not be recorded")
     details = runner._runtime_details("0.test", 32)
@@ -219,6 +220,7 @@ def test_runtime_details_reuses_m8_and_records_only_declared_selectors(
     assert details["declared_environment"]["CUDA_VISIBLE_DEVICES"] == "GPU-fixture"
     assert details["declared_environment"]["JAX_PLATFORMS"] == "cuda,cpu"
     assert details["declared_environment"]["JAX_DISABLE_JIT"] == "false"
+    assert details["declared_environment"]["XLA_CLIENT_MEM_FRACTION"] == "0.4"
     assert details["declared_environment"]["XLA_PYTHON_CLIENT_MEM_FRACTION"] is None
     assert "UNRELATED_PRIVATE_SETTING" not in details["declared_environment"]
 

@@ -870,7 +870,7 @@ def test_cli_reserves_complete_cleanup_before_declared_deadline(
     assert environment["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
     if action == "job":
         assert environment["CUDA_VISIBLE_DEVICES"] == "GPU-test"
-        assert environment["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.85"
+        assert environment["XLA_CLIENT_MEM_FRACTION"] == "0.85"
         assert environment["JAX_COMPILATION_CACHE_DIR"] == str(
             tmp_path / "compilation-cache"
         )

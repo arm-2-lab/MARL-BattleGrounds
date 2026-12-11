@@ -541,7 +541,7 @@ def test_explicit_resume_reuses_deadline_and_frozen_environment(
     assert spawn.call_args.kwargs["stdin"] == subprocess.DEVNULL
     assert spawn.call_args.kwargs["start_new_session"] is True
     env = spawn.call_args.kwargs["env"]
-    assert env["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.85"
+    assert env["XLA_CLIENT_MEM_FRACTION"] == "0.85"
     assert env["JAX_COMPILATION_CACHE_DIR"] == str(root / "compilation-cache")
     saved = screen._launch._read(root / "study.json")
     assert saved == original

@@ -182,7 +182,8 @@ def test_environment_applies_only_explicit_memory_and_cache_settings(
     env = launch._environment(
         "GPU-internal", memory_fraction=0.85, compilation_cache=cache
     )
-    assert env["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.85"
+    assert env["XLA_CLIENT_MEM_FRACTION"] == "0.85"
+    assert "XLA_PYTHON_CLIENT_MEM_FRACTION" not in env
     assert env["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
     assert env["JAX_COMPILATION_CACHE_DIR"] == str(cache)
     assert env["JAX_ENABLE_COMPILATION_CACHE"] == "true"
@@ -191,6 +192,7 @@ def test_environment_applies_only_explicit_memory_and_cache_settings(
     assert env["CUDA_VISIBLE_DEVICES"] == "GPU-internal"
     assert not cache.exists()
     default = launch._environment(None)
+    assert "XLA_CLIENT_MEM_FRACTION" not in default
     assert "XLA_PYTHON_CLIENT_MEM_FRACTION" not in default
     assert "JAX_COMPILATION_CACHE_DIR" not in default
     assert "JAX_ENABLE_COMPILATION_CACHE" not in default

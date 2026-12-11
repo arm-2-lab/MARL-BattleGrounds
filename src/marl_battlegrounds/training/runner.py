@@ -3282,6 +3282,7 @@ def _runtime_details(package_version: str, num_envs: int) -> dict[str, Any]:
                 "JAX_ENABLE_X64",
                 "JAX_DISABLE_JIT",
                 "XLA_PYTHON_CLIENT_PREALLOCATE",
+                "XLA_CLIENT_MEM_FRACTION",
                 "XLA_PYTHON_CLIENT_MEM_FRACTION",
                 "XLA_PYTHON_CLIENT_ALLOCATOR",
             )

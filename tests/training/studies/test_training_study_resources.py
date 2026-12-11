@@ -87,6 +87,7 @@ def test_resource_environment_preserves_researcher_imports(
     monkeypatch.setenv("PYTHONPATH", "/research/methods")
     monkeypatch.setenv("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     monkeypatch.setenv("JAX_ENABLE_X64", "true")
+    monkeypatch.setenv("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.9")
     monkeypatch.delenv("XLA_PYTHON_CLIENT_ALLOCATOR", raising=False)
     declared = {
         "devices": [{"device": _GPU, "max_workers": 2, "memory_fraction": 0.4}],
@@ -104,7 +105,8 @@ def test_resource_environment_preserves_researcher_imports(
     assert env["CUDA_VISIBLE_DEVICES"] == _GPU
     assert env["JAX_PLATFORMS"].split(",") == ["cuda", "cpu"]
     assert os.environ["JAX_PLATFORMS"] == inherited_platforms
-    assert env["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.4"
+    assert env["XLA_CLIENT_MEM_FRACTION"] == "0.4"
+    assert "XLA_PYTHON_CLIENT_MEM_FRACTION" not in env
     assert env["JAX_COMPILATION_CACHE_DIR"] == str(tmp_path / "cache")
     assert env["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] == "0"
     assert env["JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES"] == "none"

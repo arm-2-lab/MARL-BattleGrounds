@@ -416,9 +416,11 @@ def resource_environment(
     entry also sets XLA_PYTHON_CLIENT_PREALLOCATE=false unless the caller set
     that flag, so a worker takes GPU memory as it needs it instead of JAX's
     default 75% up front, and its recorded memory is real use. Optional
-    memory_fraction replaces JAX's allocator fraction, which still caps the
-    allocator without preallocation; other inherited flags,
-    Python paths and provider settings stay unchanged. compilation_cache, when
+    memory_fraction sets JAX's allocator fraction, XLA_CLIENT_MEM_FRACTION,
+    which still caps the allocator without preallocation, and drops the
+    deprecated XLA_PYTHON_CLIENT_MEM_FRACTION, which JAX refuses beside it;
+    other inherited flags, Python paths and provider settings stay unchanged.
+    compilation_cache, when
     set, selects an enabled persistent JAX cache with _cache_settings: it also
     keeps programs that compile in under a second, and its entries hold no
     folder path, so they stay valid when copied or moved. None leaves the
@@ -439,9 +441,8 @@ def resource_environment(
                     "The platform allocator ignores memory_fraction; "
                     "use JAX's default allocator"
                 )
-            environment["XLA_PYTHON_CLIENT_MEM_FRACTION"] = str(
-                device["memory_fraction"]
-            )
+            environment.pop("XLA_PYTHON_CLIENT_MEM_FRACTION", None)
+            environment["XLA_CLIENT_MEM_FRACTION"] = str(device["memory_fraction"])
     if compilation_cache is not None:
         xla_flags = environment.get("XLA_FLAGS", "")
         if autotune_cache_path(xla_flags) is not None or (
@@ -751,6 +752,7 @@ def resource_facts(environment: Mapping[str, str]) -> Record:
         for key in (
             "CUDA_VISIBLE_DEVICES",
             "JAX_PLATFORMS",
+            "XLA_CLIENT_MEM_FRACTION",
             "XLA_PYTHON_CLIENT_MEM_FRACTION",
             "XLA_PYTHON_CLIENT_PREALLOCATE",
             "XLA_PYTHON_CLIENT_ALLOCATOR",
@@ -824,7 +826,7 @@ def _environment(
     if gpu_uuid is not None:
         env["CUDA_VISIBLE_DEVICES"] = gpu_uuid
     if memory_fraction is not None:
-        env["XLA_PYTHON_CLIENT_MEM_FRACTION"] = str(float(memory_fraction))
+        env["XLA_CLIENT_MEM_FRACTION"] = str(float(memory_fraction))
     if compilation_cache is not None:
         env.update(_cache_settings(compilation_cache))
     return env
