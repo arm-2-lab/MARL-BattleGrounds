@@ -53,6 +53,7 @@ def _manual_collection() -> Generator[None]:
 def _owner(tmp_path: Path) -> Any:  # noqa: ANN401
     owner = object.__new__(runner._Run)
     owner.root = tmp_path
+    owner.panel = None
     owner.host = {"save_seconds": 0.0}
     owner._checkpoint_cleanup_pending = False
     owner._report_cache = None
