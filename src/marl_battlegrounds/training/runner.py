@@ -579,33 +579,37 @@ def _bind_training_population(
     return population, references, additions, added_references, selection
 
 
-def _run_details_uses_32_128(details_path: Path) -> bool:
-    """Return True if a saved validation pass recorded 32 envs and 128-tick chunks."""
+def _recorded_pass_batches(details_path: Path) -> list[tuple[int, int, int | None]]:
+    """Read recorded ``(num_envs, chunk_size, num_episodes)`` tuples from one pass."""
     if not details_path.is_file():
-        return False
+        return []
     raw = json.loads(details_path.read_text())
     passes = (
         cast(Mapping[str, Any], raw).get("passes") if isinstance(raw, Mapping) else None
     )
     if not isinstance(passes, Mapping):
-        return False
+        return []
+    recorded: list[tuple[int, int, int | None]] = []
     for entry in cast(Mapping[str, Any], passes).values():
         if not isinstance(entry, Mapping):
             continue
         details = cast(Mapping[str, Any], entry).get("details")
-        if (
-            isinstance(details, Mapping)
-            and cast(Mapping[str, Any], details).get("num_envs") == 32
-            and cast(Mapping[str, Any], details).get("chunk_size") == 128
-        ):
-            return True
-    return False
+        if not isinstance(details, Mapping):
+            continue
+        detail_map = cast(Mapping[str, Any], details)
+        num_envs = detail_map.get("num_envs")
+        chunk_size = detail_map.get("chunk_size")
+        num_episodes = detail_map.get("num_episodes")
+        if type(num_envs) is int and type(chunk_size) is int:
+            episodes = num_episodes if type(num_episodes) is int else None
+            recorded.append((num_envs, chunk_size, episodes))
+    return recorded
 
 
-def _lineage_uses_legacy_validation_batch(
+def _recorded_validation_batches(
     root: Path, records: Sequence[Mapping[str, Any]]
-) -> bool:
-    """Check whether any saved or inherited validation pass recorded ``32/128``.
+) -> list[tuple[int, int, int | None]]:
+    """Collect validation batch metadata from saved and inherited passes in a lineage.
 
     Parameters
     ----------
@@ -618,19 +622,22 @@ def _lineage_uses_legacy_validation_batch(
 
     Returns
     -------
-    bool
-        ``True`` if any saved or inherited routine or confirmation pass in this
-        lineage recorded ``num_envs=32`` and ``chunk_size=128``, else ``False``.
+    list of tuple of (int, int, int or None)
+        Recorded ``(num_envs, chunk_size, num_episodes)`` entries found across
+        saved and inherited routine/confirmation passes.
     """
+    seen: set[Path] = set()
+    recorded: list[tuple[int, int, int | None]] = []
     for record in records:
         paths = record.get("pass_paths")
         if not isinstance(paths, Sequence) or isinstance(paths, (str, bytes)):
             continue
         for item in cast(Sequence[object], paths):
-            if isinstance(item, str) and _run_details_uses_32_128(
-                Path(item) / "run_details.json"
-            ):
-                return True
+            if isinstance(item, str):
+                details_path = Path(item) / "run_details.json"
+                if details_path not in seen:
+                    seen.add(details_path)
+                    recorded.extend(_recorded_pass_batches(details_path))
     validation_root = root / "validation"
     if validation_root.is_dir():
         for child in sorted(validation_root.iterdir()):
@@ -640,9 +647,10 @@ def _lineage_uses_legacy_validation_batch(
             ):
                 continue
             for details_path in sorted(child.rglob("run_details.json")):
-                if _run_details_uses_32_128(details_path):
-                    return True
-    return False
+                if details_path not in seen:
+                    seen.add(details_path)
+                    recorded.extend(_recorded_pass_batches(details_path))
+    return recorded
 
 
 def _validation_setup(
@@ -2004,6 +2012,12 @@ def _train(
         source = cast(dict[str, Any], identity["source"])
         dependencies = identity["dependencies"]
         runtime = _runtime_details(str(source["package_version"]), config.num_envs)
+        if config.validation_num_envs is not None:
+            validation.check_validation_num_envs(
+                config.validation_num_envs,
+                backend=runtime["provenance"]["backend"],
+                field="validation_num_envs",
+            )
         runtime["setup_stage_seconds"] = setup_seconds
         execution_identity_now = execution_identity(runtime=runtime["provenance"])
         extension_state = None
@@ -4697,46 +4711,67 @@ class _Run:
         )
 
     def _validation_batch(self) -> tuple[int, int]:
-        """Choose one validation ``(num_envs, chunk_size)`` pair per run lineage.
+        """Resolve and verify one validation ``(num_envs, chunk_size)`` pair.
 
         Returns
         -------
         tuple of (int, int)
-            On CPU, ``(min(32, config.num_envs), 128)``. On GPU, ``(32, 128)``
-            whenever any saved or inherited routine or confirmation pass in
-            this run lineage recorded ``32/128`` (preventing mixed widths on
-            resumed runs or continuations), otherwise ``(64, 64)``. Cached on
-            the runner after the first validation call so every pass in the run
-            uses one consistent batch width.
+            Configured ``(validation_num_envs, validation_chunk_size)`` with
+            defaults ``32`` on GPU or ``min(32, config.num_envs)`` on CPU for
+            ``num_envs``, and ``128`` for ``chunk_size``.
+
+        Raises
+        ------
+        ValueError
+            Any saved or inherited routine or confirmation pass in this lineage
+            recorded a different ``(num_envs, chunk_size)`` pair (after
+            allowing legacy unpadded passes clamped to ``num_episodes``).
         """
         cached = getattr(self, "_cached_validation_batch", None)
         if cached is not None:
-            return cast(tuple[int, int], cached)
+            return cached
         import jax
 
-        if jax.default_backend() != "gpu":
-            choice = (min(32, self.config.num_envs), 128)
-            self._cached_validation_batch = choice
-            return choice
-        if _lineage_uses_legacy_validation_batch(
-            self.root,
-            self.host["routine_results"]
-            + self.host["confirmation_results"]
-            + self.inherited["records"],
-        ):
-            choice = (32, 128)
-        else:
-            choice = (64, 64)
+        envs = self.config.validation_num_envs
+        if envs is None:
+            envs = (
+                32 if jax.default_backend() != "cpu" else min(32, self.config.num_envs)
+            )
+        choice = (envs, self.config.validation_chunk_size or 128)
+        mismatched = sorted(
+            {
+                (rec_envs, rec_chunk)
+                for rec_envs, rec_chunk, rec_episodes in _recorded_validation_batches(
+                    self.root,
+                    self.host["routine_results"]
+                    + self.host["confirmation_results"]
+                    + self.inherited["records"],
+                )
+                if rec_chunk != choice[1]
+                or rec_envs
+                not in (
+                    (choice[0], min(choice[0], rec_episodes))
+                    if rec_episodes is not None and rec_episodes > 0
+                    else (choice[0],)
+                )
+            }
+        )
+        if mismatched:
+            recorded = ", ".join(f"{n}/{c}" for n, c in mismatched)
+            raise ValueError(
+                f"Validation batch {choice[0]}/{choice[1]} does not match "
+                f"earlier pass(es) in this run lineage ({recorded}); resume or "
+                "continue on the code version and settings that created it"
+            )
         self._cached_validation_batch = choice
         return choice
 
     def validate(self, actor: Path, purpose: str) -> dict[str, Any]:
         """Run or recover one validation task in the run's mode; record its result.
 
-        GPU training validation runs at ``num_envs=64, chunk_size=64`` for new
-        run lineages, or keeps ``32/128`` across the entire lineage when any
-        saved or inherited routine or confirmation pass recorded ``32/128``.
-        CPU runs at ``min(32, config.num_envs)`` with ``chunk_size=128``.
+        Uses ``config.validation_num_envs`` and ``config.validation_chunk_size``
+        when configured, defaulting to ``32/128`` on GPU and
+        ``min(32, config.num_envs)/128`` on CPU.
         """
         from marl_battlegrounds.training.checkpoints import (
             read_checkpoint_description,
@@ -5161,6 +5196,8 @@ class _Run:
             validation_root_comparison,
         )
 
+        if self.panel is not None:
+            self._validation_batch()
         self.event(
             "attempt_started",
             elapsed_start_seconds=self.prior_elapsed,

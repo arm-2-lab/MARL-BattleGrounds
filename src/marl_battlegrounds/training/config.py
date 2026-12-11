@@ -396,6 +396,21 @@ class TrainConfig:
         resume config that names other maps is refused. Custom maps need a
         panel made with ``opponents=`` (or ``validation_opponents``); a
         historical two-actor panel refuses them.
+    validation_num_envs : int or None, default=None
+        Parallel validation game count used by ``train`` for routine and
+        confirmation validation passes. None keeps the default: ``32`` on GPU
+        and ``min(32, num_envs)`` on CPU. A given value must be a positive
+        Python integer (booleans rejected); GPU validation accepts ``32`` or
+        ``64``. None is omitted from ``config_to_dict`` so runs that do not set
+        it keep their historical saved bytes. Resumes and continuations keep
+        the saved setting so one run lineage never mixes validation batch
+        widths.
+    validation_chunk_size : int or None, default=None
+        Number of ticks per recording block during training validation passes.
+        None keeps the default ``128``. A given value must be a positive Python
+        integer (booleans rejected). None is omitted from ``config_to_dict`` so
+        runs that do not set it keep their historical saved bytes. Resumes and
+        continuations keep the saved setting.
     checkpoint_interval_updates : int or None, default=None
         Recovery-save interval in completed updates: PPO updates for PPO,
         optimizer steps for QMIX and PQN-VDN. A save happens whenever
@@ -488,6 +503,8 @@ class TrainConfig:
     routine_seed_pairs: int = 10
     confirmation_seed_pairs: int = 50
     validation_maps: tuple[int, ...] | None = None
+    validation_num_envs: int | None = None
+    validation_chunk_size: int | None = None
     checkpoint_interval_updates: int | None = None
     checkpoint_env_steps: tuple[int, ...] = ()
     random_diagnostic_seed_pairs: int | None = None
@@ -568,6 +585,10 @@ class TrainConfig:
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive Python integer")
+        for name in ("validation_num_envs", "validation_chunk_size"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value <= 0):
+                raise ValueError(f"{name} must be a positive Python integer or None")
         for name in (
             "score_threshold_curriculum",
             "shaping",
@@ -931,9 +952,10 @@ def config_to_dict(config: TrainConfig) -> dict[str, Any]:
         stays 1 (a config saved before the rule lacks the key).
         validation_maps is written as a sorted list only when it is set;
         None (all five validation maps) is left out, so default runs keep
-        the exact bytes they had before the setting existed. task is left out
-        when it is "tdm", and validate_training_partners when it is True,
-        for the same reason.
+        the exact bytes they had before the setting existed.
+        validation_num_envs and validation_chunk_size are likewise omitted when
+        None, task when it is "tdm", and validate_training_partners when it is
+        True, for the same reason.
 
     Notes
     -----
@@ -951,6 +973,10 @@ def config_to_dict(config: TrainConfig) -> dict[str, Any]:
     # their saved configs and every comparison with them unchanged.
     if data["validation_maps"] is None:
         del data["validation_maps"]
+    if data["validation_num_envs"] is None:
+        del data["validation_num_envs"]
+    if data["validation_chunk_size"] is None:
+        del data["validation_chunk_size"]
     if data["task"] == "tdm":
         del data["task"]
     if data["validate_training_partners"]:
@@ -976,10 +1002,12 @@ def config_from_dict(value: dict[str, Any]) -> TrainConfig:
         may contain only its own method's block: a QMIX config no ppo or pqn,
         a PQN-VDN config no ppo or qmix, a PPO config no qmix or pqn (method
         defaults to "mappo"). red_zone_depth is the Red Zone depth in map
-        units; 0.0 turns the rule off. An omitted validation_maps means None,
-        all five validation maps, which is also how every config saved before
-        the setting existed reads. An omitted task means "tdm", and an omitted
-        validate_training_partners means True, for the same reason.
+        units; 0.0 turns the rule off. An omitted validation_maps,
+        validation_num_envs or validation_chunk_size means None (the default
+        five validation maps and 32/128 validation batch on GPU, or
+        min(32, num_envs)/128 on CPU), which is also how every config saved
+        before those settings existed reads. An omitted task means "tdm", and
+        an omitted validate_training_partners means True, for the same reason.
 
     Returns
     -------

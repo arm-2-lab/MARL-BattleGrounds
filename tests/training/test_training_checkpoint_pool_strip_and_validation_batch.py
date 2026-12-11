@@ -1,4 +1,4 @@
-"""Verify frozen pool-member checkpoint stripping and 64/64 validation batching.
+"""Verify frozen pool-member checkpoint stripping and configurable validation batching.
 
 Contracts checked:
 - Learner checkpoints with frozen JAX opponent and/or partner pools omit those
@@ -11,18 +11,19 @@ Contracts checked:
 - Earlier checkpoints without ``omitted_pool_members`` restore directly from
   ``state/``; non-pool runs omit the flag; tampered metadata or mutated bound
   member weights are refused with ValueError.
-- GPU training validation accepts ``num_envs`` in ``(32, 64)`` and rejects other
-  widths; ``runner.validate`` chooses one validation batch per run lineage
-  (using ``64/64`` on fresh GPU runs, while keeping ``32/128`` for every new
-  pass whenever any saved or inherited routine/confirmation pass recorded
-  ``32/128``); ``_method_snapshot`` caches frozen JAX Systems weakly without
-  leaking or sharing mutable registration dicts.
+- ``TrainConfig`` exposes ``validation_num_envs`` and ``validation_chunk_size``
+  (omitted from ``config_to_dict`` when ``None``, round-tripping explicit
+  positive integers, rejecting invalid values); ``_Run._validation_batch``
+  defaults to ``32/128`` on GPU and ``min(32, num_envs)/128`` on CPU while
+  honoring explicit config such as ``64/64``, and refuses to mix widths across
+  any saved or inherited lineage pass (for example a ``64/64`` pass resumed
+  under a ``None`` config); GPU validation checks ``num_envs`` in ``(32, 64)``
+  through one shared helper ``validation.check_validation_num_envs``.
 """
 
 # pyright: reportPrivateUsage=false
 from __future__ import annotations
 
-import gc
 import json
 from dataclasses import asdict, replace
 from hashlib import sha256
@@ -40,7 +41,7 @@ from marl_battlegrounds.baselines.ppo import (
     initialize_ppo,
     make_ppo_system,
 )
-from marl_battlegrounds.evaluation.policy_execution import Policy, System
+from marl_battlegrounds.evaluation.policy_execution import System
 from marl_battlegrounds.training import checkpoints, runner, validation
 from marl_battlegrounds.training._checkpoint_metadata import _json_bytes
 from marl_battlegrounds.training._compilation import execution_identity
@@ -55,6 +56,11 @@ from marl_battlegrounds.training.checkpoints import (
     save_checkpoint,
 )
 from marl_battlegrounds.training.collection import collect_training_rollout
+from marl_battlegrounds.training.config import (
+    TrainConfig,
+    config_from_dict,
+    config_to_dict,
+)
 from marl_battlegrounds.training.curriculum import make_training_schedule
 from marl_battlegrounds.training.learner import init_learner
 
@@ -268,96 +274,164 @@ def test_frozen_pool_members_are_omitted_and_rebound_bit_identically(
         read_checkpoint_details(path)
 
 
-def test_gpu_validation_accepts_64_rejects_other_and_locks_lineage_width(
+def test_validation_batch_config_defaults_round_trip_and_gpu_bounds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
-    with pytest.raises(ValueError, match="requires num_envs in \\(32, 64\\)"):
-        validation._validate_system_panel(
-            cast(Any, object()),
-            cast(Any, object()),
-            output_dir=tmp_path,
-            purpose="routine",
-            seed_pairs=1,
-            num_envs=16,
-            chunk_size=64,
-            event_callback=None,
-            root_seed=1,
-            red_zone_depth=5.0,
-        )
+    # Default TrainConfig omits validation batch keys to preserve historical bytes.
+    default_cfg = TrainConfig(num_envs=512, total_env_steps=512 * 1024)
+    saved_default = config_to_dict(default_cfg)
+    assert "validation_num_envs" not in saved_default
+    assert "validation_chunk_size" not in saved_default
+    assert config_from_dict(saved_default) == default_cfg
+
+    # Explicit 64/64 round-trips cleanly.
+    fast_cfg = TrainConfig(
+        num_envs=512,
+        total_env_steps=512 * 1024,
+        validation_num_envs=64,
+        validation_chunk_size=64,
+    )
+    saved_fast = config_to_dict(fast_cfg)
+    assert saved_fast["validation_num_envs"] == 64
+    assert saved_fast["validation_chunk_size"] == 64
+    assert config_from_dict(saved_fast) == fast_cfg
+
+    # Invalid values are rejected before allocating arrays or opening files.
+    for bad in (0, -4, True, 1.5):
+        with pytest.raises(ValueError, match="validation_num_envs"):
+            TrainConfig(validation_num_envs=cast(Any, bad))
+        with pytest.raises(ValueError, match="validation_chunk_size"):
+            TrainConfig(validation_chunk_size=cast(Any, bad))
 
     def _make_owner(
-        run_root: Path, *, inherited_records: list[dict[str, Any]]
+        cfg: TrainConfig,
+        run_root: Path,
+        inherited_records: list[dict[str, Any]] | None = None,
     ) -> runner._Run:
         owner = object.__new__(runner._Run)
         owner.root = run_root
-        owner.config = cast(Any, type("Cfg", (), {"num_envs": 512})())
+        owner.config = cfg
         owner.host = {"routine_results": [], "confirmation_results": []}
-        owner.inherited = {"records": inherited_records}
+        owner.inherited = {"records": inherited_records or []}
         return owner
 
-    # Fresh GPU run uses 64/64.
     fresh_root = tmp_path / "fresh"
     fresh_root.mkdir()
-    fresh_owner = _make_owner(fresh_root, inherited_records=[])
-    assert fresh_owner._validation_batch() == (64, 64)
 
-    # A resumed run with a saved 32/128 pass keeps 32/128 for every new pass.
-    resumed_root = tmp_path / "resumed"
-    saved_pass = resumed_root / "validation" / "routine_step0" / "opp0" / "pass0"
-    saved_pass.mkdir(parents=True)
+    # CPU defaults and explicit overrides.
+    monkeypatch.setattr(jax, "default_backend", lambda: "cpu")
+    assert _make_owner(
+        TrainConfig(num_envs=8, total_env_steps=8 * 1024), fresh_root
+    )._validation_batch() == (8, 128)
+    assert _make_owner(default_cfg, fresh_root)._validation_batch() == (32, 128)
+    assert _make_owner(fast_cfg, fresh_root)._validation_batch() == (64, 64)
+
+    # Legacy unpadded CPU passes clamped to num_episodes remain compatible.
+    clamped_pass = tmp_path / "clamped_pass"
+    clamped_pass.mkdir()
     key = json.dumps(["validation", "task-pass-1"], separators=(",", ":"))
-    (saved_pass / "run_details.json").write_text(
-        json.dumps({"passes": {key: {"details": {"num_envs": 32, "chunk_size": 128}}}})
+    (clamped_pass / "run_details.json").write_text(
+        json.dumps(
+            {
+                "passes": {
+                    key: {
+                        "details": {
+                            "num_envs": 2,
+                            "chunk_size": 128,
+                            "num_episodes": 2,
+                        }
+                    }
+                }
+            }
+        )
     )
-    resumed_owner = _make_owner(resumed_root, inherited_records=[])
-    assert resumed_owner._validation_batch() == (32, 128)
-    assert resumed_owner._validation_batch() == (32, 128)
+    assert _make_owner(
+        TrainConfig(num_envs=8, total_env_steps=8 * 1024),
+        fresh_root,
+        inherited_records=[{"pass_paths": [str(clamped_pass)]}],
+    )._validation_batch() == (8, 128)
 
-    # A continuation whose inherited parent pass recorded 32/128 keeps 32/128.
-    child_root = tmp_path / "child"
-    child_root.mkdir()
-    child_owner = _make_owner(
-        child_root,
-        inherited_records=[{"pass_paths": [str(saved_pass)]}],
+    # GPU defaults to 32/128 and honors explicit 64/64; one shared helper checks bounds.
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    assert _make_owner(default_cfg, fresh_root)._validation_batch() == (32, 128)
+    assert _make_owner(fast_cfg, fresh_root)._validation_batch() == (64, 64)
+    for invalid_gpu_envs in (16, 128):
+        with pytest.raises(
+            ValueError, match="requires validation_num_envs in \\(32, 64\\)"
+        ):
+            validation.check_validation_num_envs(
+                invalid_gpu_envs, backend="gpu", field="validation_num_envs"
+            )
+        with pytest.raises(ValueError, match="requires num_envs in \\(32, 64\\)"):
+            validation._validate_system_panel(
+                cast(Any, object()),
+                cast(Any, object()),
+                output_dir=tmp_path,
+                purpose="routine",
+                seed_pairs=1,
+                num_envs=invalid_gpu_envs,
+                chunk_size=64,
+                event_callback=None,
+                root_seed=1,
+                red_zone_depth=5.0,
+            )
+
+    # Inherited or saved 64/64 pass under a None config (resolving to 32/128) raises.
+    legacy_64_pass = tmp_path / "legacy_64" / "validation" / "routine_step0" / "pass0"
+    legacy_64_pass.mkdir(parents=True)
+    (legacy_64_pass / "run_details.json").write_text(
+        json.dumps(
+            {
+                "passes": {
+                    key: {
+                        "details": {
+                            "num_envs": 64,
+                            "chunk_size": 64,
+                            "num_episodes": 100,
+                        }
+                    }
+                }
+            }
+        )
     )
-    assert child_owner._validation_batch() == (32, 128)
-
-
-def test_method_snapshot_weakly_caches_frozen_jax_systems(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    member = _ppo_member(303, "cached_member")
-    first, id1, reg1, ref1 = validation._method_snapshot(member)
-    assert ref1 is None
-    assert id(first) in validation._FROZEN_METHOD_SNAPSHOTS
-
-    calls = 0
-    original_freeze = __import__(
-        "marl_battlegrounds.evaluation.system_evaluation",
-        fromlist=["freeze_evaluation_method"],
-    ).freeze_evaluation_method
-
-    def counted_freeze(val: System | Policy | str) -> System | Policy:
-        nonlocal calls
-        calls += 1
-        return original_freeze(val)
-
-    monkeypatch.setattr(
-        "marl_battlegrounds.evaluation.system_evaluation.freeze_evaluation_method",
-        counted_freeze,
+    with pytest.raises(ValueError, match=r"32/128.*64/64"):
+        _make_owner(
+            default_cfg,
+            fresh_root,
+            inherited_records=[{"pass_paths": [str(legacy_64_pass)]}],
+        )._validation_batch()
+    with pytest.raises(ValueError, match=r"32/128.*64/64"):
+        _make_owner(default_cfg, tmp_path / "legacy_64")._validation_batch()
+    # Matching 64/64 config succeeds against a 64/64 lineage and caches cleanly.
+    matched = _make_owner(
+        fast_cfg,
+        fresh_root,
+        inherited_records=[{"pass_paths": [str(legacy_64_pass)]}],
     )
-    second, id2, reg2, ref2 = validation._method_snapshot(first)
-    assert second is first and id2 == id1 and reg2 == reg1 and ref2 is None
-    assert calls == 0
+    assert matched._validation_batch() == (64, 64)
+    assert matched._validation_batch() == (64, 64)
 
-    # Returned registration must be a defensive copy.
-    reg2["name"] = "mutated"
-    _, _, reg3, _ = validation._method_snapshot(first)
-    assert reg3["name"] == reg1["name"]
-
-    # Weakref finalizer evicts cache entry when frozen System is GC'd.
-    cached_id = id(first)
-    del first, second
-    gc.collect()
-    assert cached_id not in validation._FROZEN_METHOD_SNAPSHOTS
+    # Inherited 32/128 pass under an explicit 64/64 config raises too.
+    legacy_32_pass = tmp_path / "legacy_32_pass"
+    legacy_32_pass.mkdir()
+    (legacy_32_pass / "run_details.json").write_text(
+        json.dumps(
+            {
+                "passes": {
+                    key: {
+                        "details": {
+                            "num_envs": 32,
+                            "chunk_size": 128,
+                            "num_episodes": 100,
+                        }
+                    }
+                }
+            }
+        )
+    )
+    with pytest.raises(ValueError, match=r"64/64.*32/128"):
+        _make_owner(
+            fast_cfg,
+            fresh_root,
+            inherited_records=[{"pass_paths": [str(legacy_32_pass)]}],
+        )._validation_batch()

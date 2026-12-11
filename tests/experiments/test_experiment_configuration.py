@@ -13,8 +13,8 @@ choices.
 Cover all original fields (plus actor retention, the Q methods' reward_scale,
 PQN normalization, TarMAC's messages and message_rounds, PPO's
 critic_use_uncontrolled, greedy_eval, agent_model, bm_poam, hypermarl and
-aux_ppo, and validation_maps, task and
-validate_training_partners, whose defaults are left out of saved configs),
+aux_ppo, and validation_maps, validation_num_envs, validation_chunk_size,
+task and validate_training_partners, whose defaults are left out of saved configs),
 eight method groups,
 complete pool replacement, ordinary Hydra overrides and rejection paths. Each method's
 software_check settings file also builds a valid TrainConfig on its own, as the
@@ -216,6 +216,12 @@ def test_every_api_field_is_available(record: str, field: str, tmp_path: Path) -
             composed("validation_maps=[46,42,43,44]"), base_dir=tmp_path
         )
         assert config_to_dict(chosen)["validation_maps"] == [42, 43, 44, 46]
+    elif field in ("validation_num_envs", "validation_chunk_size"):
+        # Every recipe leaves validation batch sizes at None, omitted when saved.
+        assert cfg[field] is None and getattr(resolved, field) is None
+        assert field not in effective
+        chosen = resolve_training_config(composed(f"{field}=64"), base_dir=tmp_path)
+        assert config_to_dict(chosen)[field] == 64
     elif field == "task":
         # Every recipe trains Team Deathmatch, which saved configs leave out.
         assert cfg[field] == resolved.task == "tdm"
@@ -234,8 +240,9 @@ def test_original_census_and_generated_presets_do_not_drift() -> None:
     # PQN normalization, the validation map choice, the task, TarMAC's
     # messages and message_rounds, the MAPPO critic's agent_specific_state,
     # the training-partner check, PPO's critic_use_uncontrolled and greedy_eval,
-    # and PPO's optional agent_model, bm_poam, hypermarl and aux_ppo settings.
-    assert len(FIELDS) == 104
+    # and PPO's optional agent_model, bm_poam, hypermarl and aux_ppo settings,
+    # plus validation_num_envs and validation_chunk_size.
+    assert len(FIELDS) == 106
     result = subprocess.run(
         [
             sys.executable,

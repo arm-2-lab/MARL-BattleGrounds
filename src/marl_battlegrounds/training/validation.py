@@ -26,7 +26,6 @@ import re
 import subprocess
 import sys
 import time
-import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
@@ -963,7 +962,36 @@ def create_panel(
 
 
 _GPU_VALIDATION_ENVS: tuple[int, ...] = (32, 64)
-_FROZEN_METHOD_SNAPSHOTS: dict[int, tuple[weakref.ref[Any], str, Record]] = {}
+
+
+def check_validation_num_envs(
+    num_envs: int, *, backend: str | None = None, field: str = "num_envs"
+) -> None:
+    """Reject unsupported GPU validation batch widths through one shared rule.
+
+    Parameters
+    ----------
+    num_envs : int
+        Parallel validation game count to check.
+    backend : str or None, optional
+        JAX backend name (for example ``"cpu"`` or ``"gpu"``). None reads
+        ``jax.default_backend()``.
+    field : str, optional
+        Parameter or setting name included in the error message.
+
+    Raises
+    ------
+    ValueError
+        A non-CPU backend requested a batch width outside ``(32, 64)``.
+    """
+    if backend is None:
+        import jax
+
+        backend = jax.default_backend()
+    if backend != "cpu" and num_envs not in _GPU_VALIDATION_ENVS:
+        raise ValueError(
+            f"Training validation on GPU requires {field} in {_GPU_VALIDATION_ENVS}"
+        )
 
 
 def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
@@ -972,10 +1000,7 @@ def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
     Strings use the shared built-in/actor-folder/model/factory loader. A factory
     is called once. A released model name becomes its exact ``hf://`` address,
     which is the returned reload reference. Numerical values are frozen; opaque
-    provider state stays declared as unknown. Already-frozen JAX Systems
-    returned by this helper reuse their cached registration by weak object
-    identity (returning a defensive copy) until garbage-collected, avoiding
-    repeated array hashing across validation passes. Return the live method,
+    provider state stays declared as unknown. Return the live method,
     registration ID, description and reload reference. This performs no policy
     decision and serializes no client object.
     """
@@ -983,7 +1008,7 @@ def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
         load_method,
         validate_saved_method_reference,
     )
-    from marl_battlegrounds.evaluation.policy_execution import Policy, System
+    from marl_battlegrounds.evaluation.policy_execution import Policy
     from marl_battlegrounds.evaluation.recording_identity import (
         normalize_system_registration,
         policy_description,
@@ -993,10 +1018,6 @@ def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
         _saved_reference,  # pyright: ignore[reportPrivateUsage]
     )
 
-    if isinstance(value, System) and value.execution == "jax":
-        cached = _FROZEN_METHOD_SNAPSHOTS.get(id(value))
-        if cached is not None and cached[0]() is value:
-            return value, cached[1], deepcopy(cached[2]), None
     reference = value if isinstance(value, str) else None
     if reference is not None:
         reference = _saved_reference(reference)
@@ -1013,16 +1034,7 @@ def _method_snapshot(value: object) -> tuple[Any, str, Record, str | None]:
     identifier, registration = normalize_system_registration(
         description, phase="validation"
     )
-    record = cast(Record, registration)
-    if isinstance(method, System) and method.execution == "jax":
-        key = id(method)
-        _FROZEN_METHOD_SNAPSHOTS[key] = (
-            weakref.ref(method),
-            identifier,
-            deepcopy(record),
-        )
-        weakref.finalize(method, _FROZEN_METHOD_SNAPSHOTS.pop, key, None)
-    return method, identifier, record, reference
+    return method, identifier, cast(Record, registration), reference
 
 
 def _checked_deployment(value: Mapping[str, Any]) -> Record:
@@ -2324,8 +2336,7 @@ def _validate_system_panel(
 
     _integer(num_envs, "num_envs", minimum=1)
     _integer(chunk_size, "chunk_size", minimum=1)
-    if jax.default_backend() != "cpu" and num_envs not in _GPU_VALIDATION_ENVS:
-        raise ValueError("Training validation on GPU requires num_envs in (32, 64)")
+    check_validation_num_envs(num_envs, backend=jax.default_backend())
     from marl_battlegrounds.evaluation.policy_execution import Policy, System
 
     # Keep artifact metadata for saved learners. Built-ins, factories and live
@@ -3096,8 +3107,7 @@ def _run_pass(request: Record, *, event_callback: EventCallback | None) -> Path:
     if backend == "none":
         assert run_dir is not None
         return run_dir
-    if current != "cpu" and request["num_envs"] not in _GPU_VALIDATION_ENVS:
-        raise ValueError("Training validation on GPU requires num_envs in (32, 64)")
+    check_validation_num_envs(request["num_envs"], backend=current)
     event: Record = {
         "event": "evaluation_segment",
         "task_id": request["task_id"],

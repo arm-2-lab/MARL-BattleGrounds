@@ -47,6 +47,8 @@ validation_fractions:
 routine_seed_pairs: 10
 confirmation_seed_pairs: 50
 validation_maps: null
+validation_num_envs: null
+validation_chunk_size: null
 checkpoint_interval_updates: null
 checkpoint_env_steps: []
 random_diagnostic_seed_pairs: null
