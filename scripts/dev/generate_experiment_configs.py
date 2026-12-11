@@ -193,6 +193,32 @@ SELECTED_RECIPES: dict[str, dict[str, Any]] = {
             "normalization": "batch_norm",
         },
     },
+    # PQN-IQL has no tournament run yet, so it reuses PQN-VDN's schedule and
+    # seed with per-agent rewards and LayerNorm on the input and hidden layers.
+    "pqn_iql": {
+        **_TOURNAMENT_PROTOCOL,
+        "checkpoint_interval_updates": 1600,
+        "seed": 12259871,
+        "num_envs": 768,
+        "reward": _PER_AGENT_REWARD,
+        "pqn": {
+            "rollout_length": 128,
+            "memory_window": 4,
+            "epochs": 4,
+            "num_minibatches": 12,
+            "q_lr": 0.00025,
+            "lr_linear_decay": True,
+            "max_grad_norm": 1.0,
+            "gamma": 0.99,
+            "td_lambda": 0.85,
+            "eps_start": 1.0,
+            "eps_finish": 0.01,
+            "eps_decay_fraction": 0.00798352295017654,
+            "input_scale": 1.0,
+            "reward_scale": 10.0,
+            "normalization": "all_layer_norm",
+        },
+    },
 }
 
 

@@ -600,7 +600,7 @@ def _learner(details: Record) -> None:
             "Anonymous origin cannot retain an unclassified recording token"
         )
     fields = {"updates", "env_steps"}
-    if _schema_method(details["schemas"]) in ("qmix", "pqn_vdn"):
+    if _schema_method(details["schemas"]) in ("qmix", "pqn_vdn", "pqn_iql"):
         fields |= {"completed_blocks", "learning_blocks"}
     counters = _keys(details["counters"], fields, fields, "origin.counters")
     if any(type(value) is not int or value < 0 for value in counters.values()):

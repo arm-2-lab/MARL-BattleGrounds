@@ -1076,8 +1076,10 @@ def _check_past_copies(
         and set(catalog) != {str(index) for index in range(start, capture_count)}
     ):
         raise ValueError("Saved history catalog is missing or adds capture IDs")
+    from marl_battlegrounds.baselines.methods import Q_METHODS
+
     method = config.get("method", "mappo")
-    q_method = method in ("qmix", "pqn_vdn")
+    q_method = method in Q_METHODS
     owners = {metadata["run_id"]: details}
     parent = details
     while continuation := parent["metadata"].get("continuation"):
@@ -1289,10 +1291,10 @@ def validate_host_state(
         need not exist. Ancestor descriptions remain usable after payload pruning.
         Exported weights, input scale, spawn frame and complete model schema
         must match their learner boundary and the saved training method. For
-        a QMIX or PQN-VDN run every saved validation and Random result must
-        name its method (``"qmix"`` or ``"pqn_vdn"``) and an integer
-        ``optimizer_steps`` equal to its learner boundary's and export's
-        count; PPO results carry neither.
+        a QMIX, PQN-VDN or PQN-IQL run every saved validation and Random result
+        must name its method (``"qmix"``, ``"pqn_vdn"`` or ``"pqn_iql"``) and
+        an integer ``optimizer_steps`` equal to its learner boundary's and
+        export's count; PPO results carry neither.
 
     Notes
     -----
@@ -1353,8 +1355,10 @@ def validate_host_state(
             continuation.get("inherited_candidates", []) if continuation else [],
             declaration=declaration,
         )
+    from marl_battlegrounds.baselines.methods import PQN_METHODS
+
     qmix_run = method == "qmix"
-    pqn_run = method == "pqn_vdn"
+    pqn_run = method in PQN_METHODS
     settings = config[method_settings_field(method)]
     # The run's Red Zone depth sets the layout of its saved validation tasks,
     # and its mode (absent means Team Deathmatch) the games they played.
@@ -2484,8 +2488,8 @@ def _check_result_method(
 ) -> None:
     """Match a saved validation result's method fields to its actor.
 
-    A QMIX or PQN-VDN run's results must name that method ("qmix" or
-    "pqn_vdn") and carry the actor's integer optimizer_steps (from
+    A QMIX, PQN-VDN or PQN-IQL run's results must name that method ("qmix",
+    "pqn_vdn" or "pqn_iql") and carry the actor's integer optimizer_steps (from
     artifact_identity); a PPO run's results must carry neither field.
 
     Parameters
@@ -2495,17 +2499,20 @@ def _check_result_method(
     actor : dict
         The artifact identity of the actor the result evaluated.
     method : str
-        The run's training method name, such as "mappo", "qmix" or "pqn_vdn".
+        The run's training method name, such as "mappo", "qmix", "pqn_vdn"
+        or "pqn_iql".
 
     Raises
     ------
     ValueError
-        A QMIX or PQN-VDN result names another method, or its optimizer_steps
-        is not the actor's integer count; or a PPO result carries method or
-        optimizer_steps.
+        A QMIX, PQN-VDN or PQN-IQL result names another method, or its
+        optimizer_steps is not the actor's integer count; or a PPO result
+        carries method or optimizer_steps.
     """
-    if method in ("qmix", "pqn_vdn"):
-        label = "QMIX" if method == "qmix" else "PQN-VDN"
+    from marl_battlegrounds.baselines.methods import Q_METHODS
+
+    if method in Q_METHODS:
+        label = {"qmix": "QMIX", "pqn_vdn": "PQN-VDN", "pqn_iql": "PQN-IQL"}[method]
         if result.get("method") != method:
             raise ValueError(f"Saved {label} result names another method")
         steps = result.get("optimizer_steps")

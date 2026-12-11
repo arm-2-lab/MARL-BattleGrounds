@@ -318,6 +318,7 @@ def prepare_software_check(opponent_bundle: str | Path, output_dir: str | Path) 
         "tarmac",
         "qmix",
         "pqn_vdn",
+        "pqn_iql",
     )
     if set(order) != set(TRAINING_METHODS):
         raise ValueError("Software-check method census differs from training methods")

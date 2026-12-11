@@ -99,6 +99,16 @@ SELECTED: dict[str, tuple[int, int, dict[str, Any]]] = {
             "reward_scale": 10.0,
         },
     ),
+    "pqn_iql": (
+        12259871,
+        768,
+        {
+            "num_minibatches": 12,
+            "eps_decay_fraction": 0.00798352295017654,
+            "reward_scale": 10.0,
+            "normalization": "all_layer_norm",
+        },
+    ),
 }
 PER_AGENT = "marl_battlegrounds.training.reward_recipes:combat_support_reward"
 TEAM = "marl_battlegrounds.training.reward_recipes:combat_support_team_reward"
@@ -111,6 +121,7 @@ REWARD = {
     "tarmac": PER_AGENT,
     "qmix": TEAM,
     "pqn_vdn": TEAM,
+    "pqn_iql": PER_AGENT,
 }
 # Every tournament run: 40,108,032 transitions with a check every 10%, then a
 # continuation to 250,675,200 with a check every 5% of the added budget.
@@ -164,10 +175,14 @@ def test_default_recipe_is_the_selected_search_recipe(
     actual = config_to_dict(
         resolve_training_config(composed(f"method={method}"), base_dir=tmp_path)
     )
-    # The defaults fixture predates HAPPO and TarMAC, whose defaults are MAPPO's.
+    # The defaults fixture predates HAPPO, TarMAC and PQN-IQL.
     defaults: dict[str, Any] = json.loads(
         (ROOT / "tests/fixtures/training_config_defaults.json").read_text()
-    )["mappo" if method in ("happo", "tarmac") else method]
+    )[
+        "mappo"
+        if method in ("happo", "tarmac")
+        else ("pqn_vdn" if method == "pqn_iql" else method)
+    ]
     defaults = {**defaults, "method": method}
     block = method_settings_field(method)
     seed, games, settings = SELECTED[method]

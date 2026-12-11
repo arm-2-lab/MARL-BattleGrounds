@@ -121,7 +121,7 @@ def test_all_configuration_defaults_match_before_extraction(method: str) -> None
 
 
 def test_happo_defaults_are_mappo_with_one_actor_per_class() -> None:
-    assert set(TRAINING_METHODS) == {*HISTORICAL_METHODS, "happo", "tarmac"}
+    assert set(TRAINING_METHODS) == {*HISTORICAL_METHODS, "happo", "tarmac", "pqn_iql"}
     mappo = config_to_dict(config_from_dict({"method": "mappo"}))
     happo = config_to_dict(config_from_dict({"method": "happo"}))
     assert happo == {

@@ -45,6 +45,7 @@ from marl_battlegrounds.baselines.config import (
 from marl_battlegrounds.baselines.methods import (
     TrainingMethod,
     is_ppo_method,
+    is_pqn_method,
     method_settings_field,
     validate_training_method,
 )
@@ -139,7 +140,7 @@ class TrainConfig:
     seed : int, default=42
         Root seed for model and independent collection/shuffle/sampling streams.
     method : {"mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac", \
-"qmix", "pqn_vdn"}, default="mappo"
+"qmix", "pqn_vdn", "pqn_iql"}, default="mappo"
         Learner saved with the run. MAPPO uses physical critic inputs; IPPO
         uses each actor's permitted inputs. The ff_ methods use two 128-wide
         layers without recurrent memory. "happo" (HAPPO, Kuba et al., ICLR
@@ -161,8 +162,10 @@ class TrainConfig:
         refuses 2. TarMAC actors exchange messages, so they cannot be saved as a
         portable model file yet; share or load the actor folder (load_system, opponent
         pools, tournaments). "qmix" is recurrent QMIX with compact replay, configured by
-        qmix instead of ppo. "pqn_vdn" is recurrent PQN-VDN (no replay or target
-        network), configured by pqn.
+        qmix instead of ppo. "pqn_vdn" is recurrent PQN-VDN (team-sum utilities,
+        no replay or target network), configured by pqn. "pqn_iql" is recurrent
+        PQN-IQL (independent per-agent Q-learning, no replay or target network),
+        configured by pqn.
     task : str, default="tdm"
         The game mode every training and validation game of this run plays: a
         task name that ``make`` accepts: "tdm" (Team Deathmatch) or "ctf"
@@ -428,8 +431,8 @@ class TrainConfig:
         steps. The resolved number is what is saved, so a resume keeps its
         run's interval. Initialization, capture points and the final boundary
         always save. The number is resolved when the
-        config is built, so ``dataclasses.replace(ppo_config, method="qmix")``
-        or ``method="pqn_vdn"`` keeps PPO's 400; pass
+        config is built, so ``dataclasses.replace(ppo_config, method="qmix")``,
+        ``method="pqn_vdn"`` or ``method="pqn_iql"`` keeps PPO's 400; pass
         ``checkpoint_interval_updates=None`` in that replace call to get the
         16000 default.
     checkpoint_env_steps : tuple[int, ...], default=()
@@ -537,14 +540,12 @@ class TrainConfig:
             if not isinstance(cast(object, self.qmix), QMIXConfig):
                 raise TypeError("qmix must be QMIXConfig or None")
         elif self.qmix is not None:
-            raise ValueError(
-                "A PQN-VDN run takes no QMIX settings"
-                if method == "pqn_vdn"
-                else "A PPO run takes no QMIX settings"
-            )
-        if method == "pqn_vdn":
+            label = {"pqn_vdn": "PQN-VDN", "pqn_iql": "PQN-IQL"}.get(method, "PPO")
+            raise ValueError(f"A {label} run takes no QMIX settings")
+        if is_pqn_method(method):
+            label = "PQN-IQL" if method == "pqn_iql" else "PQN-VDN"
             if self.ppo != PPOConfig():
-                raise ValueError("A PQN-VDN run takes no PPO settings")
+                raise ValueError(f"A {label} run takes no PPO settings")
             if self.pqn is None:
                 object.__setattr__(self, "pqn", DEFAULT_PQN_CONFIG)
             if not isinstance(cast(object, self.pqn), PQNConfig):
@@ -1047,7 +1048,9 @@ def config_from_dict(value: dict[str, Any]) -> TrainConfig:
     if unknown:
         raise ValueError(f"Unknown training config fields: {sorted(unknown)}")
     method = data.get("method", "mappo")
-    label = {"qmix": "QMIX", "pqn_vdn": "PQN-VDN"}.get(str(method), "PPO")
+    label = {"qmix": "QMIX", "pqn_vdn": "PQN-VDN", "pqn_iql": "PQN-IQL"}.get(
+        str(method), "PPO"
+    )
     kept = method_settings_field(method)
     for name in ("ppo", "qmix", "pqn"):
         if name != kept and name in data:

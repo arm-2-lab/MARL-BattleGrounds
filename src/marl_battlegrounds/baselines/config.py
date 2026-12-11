@@ -104,8 +104,8 @@ _TARMAC_NAMES = {
     "blocked": "TarMAC (trained without messages)",
 }
 
-PQN_NORMALIZATIONS = ("batch_norm", "layer_norm")
-"""PQN hidden-layer normalization choices, matching the donor's NORM_TYPE names."""
+PQN_NORMALIZATIONS = ("batch_norm", "layer_norm", "all_layer_norm")
+"""PQN normalization choices for input and hidden layers."""
 
 TEAM_SLOTS = 5
 """Team A actor slots mixed into one team value; smaller rosters pad inactive."""
@@ -370,13 +370,15 @@ def _positive(value: object, name: str) -> float:
 
 
 def _pqn_normalization(value: object) -> str:
-    """Check one PQN hidden-layer normalization name and return it.
+    """Check one PQN normalization name and return it.
 
-    value must be the string "batch_norm" or "layer_norm"; anything else,
-    including other types, raises ValueError. Host-only, no device work.
+    value must be "batch_norm", "layer_norm" or "all_layer_norm"; anything
+    else, including other types, raises ValueError. Host-only, no device work.
     """
     if not isinstance(value, str) or value not in PQN_NORMALIZATIONS:
-        raise ValueError("normalization must be batch_norm or layer_norm")
+        raise ValueError(
+            "normalization must be batch_norm, layer_norm or all_layer_norm"
+        )
     return value
 
 
@@ -973,16 +975,17 @@ class PQNConfig:
         units. A constant positive scale does not change which actions are
         best. The default 1.0 leaves the update unchanged, and a saved run
         without this field used 1.0.
-    normalization : {"batch_norm", "layer_norm"}, default="batch_norm"
-        Normalization after each of the two hidden Dense layers, like the
-        donor's ``NORM_TYPE``. "batch_norm" is the donor's SMAX choice and
-        keeps running statistics for those layers. "layer_norm" normalizes
-        each actor's row on its own (no running statistics), which the PQN
-        paper reports as the more stable choice. The input BatchNorm stays in
-        both cases, as with the donor's ``NORM_INPUT``. The choice changes the
-        saved weight layout, so an actor is always rebuilt with the
-        normalization it was trained with. A saved run or actor without this
-        field used "batch_norm".
+    normalization : {"batch_norm", "layer_norm", "all_layer_norm"}, default="batch_norm"
+        Normalization applied to the input and the two hidden Dense layers.
+        "batch_norm" keeps BatchNorm on the input and both hidden layers with
+        running statistics; "layer_norm" keeps input BatchNorm and uses
+        per-actor LayerNorm on both hidden layers; "all_layer_norm" uses
+        per-actor LayerNorm on the input and both hidden layers with no
+        running statistics and zero cross-agent forward coupling during both
+        training and action selection. The choice changes the saved weight
+        layout, so an actor is always rebuilt with the normalization it was
+        trained with. A saved run or actor without this field used
+        "batch_norm".
 
     Raises
     ------

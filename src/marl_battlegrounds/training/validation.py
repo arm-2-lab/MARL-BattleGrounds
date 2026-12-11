@@ -367,7 +367,9 @@ def run_validation_declaration(
     total = _integer(config["total_env_steps"], "total_env_steps", minimum=1)
     batch = _integer(config["num_envs"], "num_envs", minimum=1)
     length = _integer(settings["rollout_length"], "rollout_length", minimum=1)
-    initial = settings["memory_window"] + length if method == "pqn_vdn" else 0
+    initial = (
+        settings["memory_window"] + length if method in ("pqn_vdn", "pqn_iql") else 0
+    )
     if total % batch:
         raise ValueError("total_env_steps must be divisible by num_envs")
     roots = (
@@ -819,15 +821,15 @@ def _artifact(path: str | Path) -> Record:
 def _method_fields(identity: Mapping[str, Any]) -> Record:
     """Return the method fields a validation summary adds for its actor.
 
-    identity comes from _artifact. A QMIX or PQN-VDN actor adds its method
-    (``"qmix"`` or ``"pqn_vdn"``) and its integer ``optimizer_steps``, so
-    selection can drop actors saved before learning (QMIX warmup, PQN-VDN
-    initial collection) and resume can check them against the learner; PPO
-    summaries gain nothing, keeping their historical bytes. The task identity
-    and score are unaffected.
+    identity comes from _artifact. A QMIX, PQN-VDN or PQN-IQL actor adds its
+    method (``"qmix"``, ``"pqn_vdn"`` or ``"pqn_iql"``) and its integer
+    ``optimizer_steps``, so selection can drop actors saved before learning
+    (QMIX warmup, PQN initial collection) and resume can check them against the
+    learner; PPO summaries gain nothing, keeping their historical bytes. The
+    task identity and score are unaffected.
     """
     method = identity.get("method")
-    if method not in ("qmix", "pqn_vdn"):
+    if method not in ("qmix", "pqn_vdn", "pqn_iql"):
         return {}
     return {"method": method, "optimizer_steps": identity["optimizer_steps"]}
 
@@ -4216,7 +4218,7 @@ def _verified_random_result(
     # epsilon (PQN-VDN also its statistics), so evaluation digests that tree; compare
     # with the verified loaded System's variables.
     expected_variables = actor["weight_digest"]
-    if actor.get("method") in ("qmix", "pqn_vdn"):
+    if actor.get("method") in ("qmix", "pqn_vdn", "pqn_iql"):
         from marl_battlegrounds.evaluation.recording_identity import tree_digest
         from marl_battlegrounds.training.checkpoints import load_system
 

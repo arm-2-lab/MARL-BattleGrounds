@@ -14,11 +14,15 @@ from typing import Any, cast
 
 from marl_battlegrounds.baselines.methods import (
     PPO_METHODS,
+    PQN_METHODS,
+    Q_METHODS,
     TRAINING_METHODS,
     method_settings_field,
 )
 
 _PPO_METHODS = frozenset(PPO_METHODS)
+_PQN_METHODS = frozenset(PQN_METHODS)
+_Q_METHODS = frozenset(Q_METHODS)
 _MAX_COUNT = 2**31 - 1
 _PQN_FLOOR = 1e-10
 CONTINUATION_CHANGE_KEYS = frozenset(
@@ -217,12 +221,12 @@ def learner_continuation(
             or checked["learning_blocks"] > checked["blocks"]
             or checked["last_refresh_rounds"] > checked["rounds"]
             or checked["pqn_learning_rounds"] > checked["rounds"]
-            or (method != "pqn_vdn" and checked["pqn_learning_rounds"] != 0)
+            or (method not in _PQN_METHODS and checked["pqn_learning_rounds"] != 0)
         ):
             raise ValueError("Reward reset counts exceed the saved boundary")
         data["reward_reset"] = RewardReset(**checked)
     horizon = data["pqn_planned_learning_blocks"]
-    if method == "pqn_vdn":
+    if method in _PQN_METHODS:
         data["pqn_planned_learning_blocks"] = _integer(
             horizon, "PQN horizon", minimum=1
         )
@@ -240,11 +244,11 @@ def learner_continuation(
             raise ValueError("PPO continuation cannot change Q-learning schedules")
     elif data["actor_lr"] is not None or data["critic_lr"] is not None:
         raise ValueError("Q-learning continuation cannot set PPO rates")
-    if method == "pqn_vdn" and data["q_lr"] is not None:
+    if method in _PQN_METHODS and data["q_lr"] is not None:
         raise ValueError("PQN rates belong to its explicit future optimizer schedule")
-    if method != "pqn_vdn" and data["allow_terminal_rate"]:
+    if method not in _PQN_METHODS and data["allow_terminal_rate"]:
         raise ValueError("Only PQN can permit its terminal rate")
-    if method != "pqn_vdn" and data["pqn_rate"] is not None:
+    if method not in _PQN_METHODS and data["pqn_rate"] is not None:
         raise ValueError("Only PQN has a future optimizer schedule")
     for name in ("pqn_rate", "exploration"):
         raw = data[name]
@@ -400,7 +404,7 @@ def continuation_counts(
             "Continuation rounds precede its start or block size is invalid"
         )
     added = rounds - start
-    if continuation.method == "pqn_vdn":
+    if continuation.method in _PQN_METHODS:
         refill_end = reward_refill_end(
             continuation,
             initial_rounds=initial_rounds,
@@ -453,10 +457,10 @@ def continuation_boundary(
             initial_rounds=initial_rounds,
             memory_window=initial_rounds - rollout_length,
         )
-        if continuation.method == "pqn_vdn"
+        if continuation.method in _PQN_METHODS
         else 0
     )
-    if continuation.method == "pqn_vdn" and start < refill_end:
+    if continuation.method in _PQN_METHODS and start < refill_end:
         if wanted <= refill_end:
             end = min(total_rounds, refill_end)
         else:
@@ -573,8 +577,8 @@ def resolve_learner_continuation(
         factory(**{**settings, **inherited})
     values["loss_settings"] = sorted(inherited.items())
     length = int(settings["rollout_length"])
-    initial = int(settings["memory_window"]) + length if method == "pqn_vdn" else 0
-    if reward_reset and method in {"qmix", "pqn_vdn"}:
+    initial = int(settings["memory_window"]) + length if method in _PQN_METHODS else 0
+    if reward_reset and method in _Q_METHODS:
         refreshed = _integer(last_refresh_rounds, "Last history publication")
         if refreshed > rounds:
             raise ValueError("History publication exceeds collected rounds")
@@ -590,11 +594,11 @@ def resolve_learner_continuation(
                     initial_rounds=initial,
                     memory_window=int(settings["memory_window"]),
                 )
-                if method == "pqn_vdn"
+                if method in _PQN_METHODS
                 else 0,
             )
         )
-    if method == "pqn_vdn" and previous is None:
+    if method in _PQN_METHODS and previous is None:
         if original_total_env_steps is None or original_total_env_steps % num_envs:
             raise ValueError("The original PQN budget is required")
         original_rounds = original_total_env_steps // num_envs
@@ -610,7 +614,7 @@ def resolve_learner_continuation(
             raise ValueError("learning_rate must be a declaration")
         rate = dict(cast(Mapping[str, Any], rate))
         kind = rate.get("kind")
-        if method == "pqn_vdn":
+        if method in _PQN_METHODS:
             values["allow_terminal_rate"] = True
         if method in _PPO_METHODS:
             if set(rate) != {"kind", "actor_lr", "critic_lr"} or kind != "constant":
@@ -684,7 +688,7 @@ def resolve_learner_continuation(
     )
     _integer(final_blocks, "Final completed blocks")
     per_block = int(settings["epochs"]) * int(settings.get("num_minibatches", 1))
-    if method == "pqn_vdn":
+    if method in _PQN_METHODS:
         final_updates = counters["updates"] + (final_learning - learning) * per_block
         _integer(final_updates, "Final optimizer steps")
         future = context.pqn_rate
@@ -870,7 +874,7 @@ def branch_learner_keys(state: Any, seed: int, *, method: str) -> Any:  # noqa: 
     tag = (
         QMIX_SAMPLING_ROOT_TAG
         if method == "qmix"
-        else (PQN_SHUFFLE_ROOT_TAG if method == "pqn_vdn" else SHUFFLE_ROOT_TAG)
+        else (PQN_SHUFFLE_ROOT_TAG if method in _PQN_METHODS else SHUFFLE_ROOT_TAG)
     )
     field = "sampling_root" if method == "qmix" else "shuffle_root"
     return state._replace(carry=carry, **{field: jax.random.fold_in(root, tag)})

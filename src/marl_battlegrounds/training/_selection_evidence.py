@@ -262,7 +262,7 @@ def _actor(root: Path, identifier: str, run: Record, snapshot: _Snapshot) -> Rec
             )
         )
         or (
-            method in ("qmix", "pqn_vdn")
+            method in ("qmix", "pqn_vdn", "pqn_iql")
             and identity.get("optimizer_steps") != parent["counters"]["updates"]
         )
     ):

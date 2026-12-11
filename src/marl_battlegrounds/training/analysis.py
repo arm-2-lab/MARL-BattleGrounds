@@ -1091,11 +1091,11 @@ def _candidates(
 ) -> dict[str, Record]:
     """Validate complete unique noninitial checkpoint summaries for selection.
 
-    A row with no experience is dropped. A row marked ``method == "qmix"``
-    or ``"pqn_vdn"`` must carry a nonnegative integer optimizer_steps
-    (missing, negative or Boolean values raise ValueError) and is dropped at
-    zero, so QMIX warmup and PQN-VDN initial-collection actors that never
-    learned are never selected. Compatible PPO, QMIX and PQN-VDN rows (same
+    A row with no experience is dropped. A row marked ``method == "qmix"``,
+    ``"pqn_vdn"`` or ``"pqn_iql"`` must carry a nonnegative integer
+    optimizer_steps (missing, negative or Boolean values raise ValueError) and
+    is dropped at zero, so QMIX warmup and PQN initial-collection actors that
+    never learned are never selected. Compatible PPO, QMIX and PQN rows (same
     frozen panel, maps, ordered rosters and scoring protocol) may be selected
     together. Missing roster fields retain the historical canonical 5v5 meaning.
     Rows must also share one scoring rule: the same recorded red_zone_depth,
@@ -1118,7 +1118,7 @@ def _candidates(
         if not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("Selection score must be finite and between zero and one")
         trained = bool(steps)
-        if result.get("method") in ("qmix", "pqn_vdn"):
+        if result.get("method") in ("qmix", "pqn_vdn", "pqn_iql"):
             trained &= bool(_integer(result.get("optimizer_steps"), "optimizer_steps"))
         if trained:
             selected[identifier] = dict(result)
@@ -1745,9 +1745,10 @@ def _settings(config: Mapping[str, Any]) -> Record:
 
     config is the parsed config.json. Returns the block that
     ``methods.method_settings_field`` names: config["qmix"] for "qmix",
-    config["pqn"] for "pqn_vdn" and config["ppo"] otherwise (a missing
-    method means MAPPO); a missing or non-object block gives an empty dict,
-    so callers apply their own defaults. An unknown method raises ValueError.
+    config["pqn"] for "pqn_vdn" and "pqn_iql", and config["ppo"] otherwise
+    (a missing method means MAPPO); a missing or non-object block gives an
+    empty dict, so callers apply their own defaults. An unknown method raises
+    ValueError.
     """
     from marl_battlegrounds.baselines.methods import method_settings_field
 
@@ -1925,7 +1926,7 @@ def _summary(
                     latest.get("env_steps", 0) if latest is not None else 0,
                 )
             }
-            if config.get("method") == "pqn_vdn"
+            if config.get("method") in ("pqn_vdn", "pqn_iql")
             else {}
         ),
     }
@@ -2248,7 +2249,7 @@ def _write_summary(summaries: Sequence[Record], destination: Path) -> Path:
                             "Losses, Q values, exploration, learning rates, rewards "
                             "and per-block costs remain in learning_curve.csv.",
                         )
-                        if summary["method"] == "pqn_vdn"
+                        if summary["method"] in ("pqn_vdn", "pqn_iql")
                         else (
                             "Used policy samples: "
                             f"{latest.get('used_policy_samples', 'Unavailable')}. "
@@ -4171,7 +4172,7 @@ def _analyze_impl(
         curve_inputs[str(directory)] = (config.get("method"), results)
         if config.get("method") == "qmix":
             qmix_runs.append((run_label, updates))
-        if config.get("method") == "pqn_vdn":
+        if config.get("method") in ("pqn_vdn", "pqn_iql"):
             pqn_runs.append((run_label, updates))
         for row in updates:
             curves.append(

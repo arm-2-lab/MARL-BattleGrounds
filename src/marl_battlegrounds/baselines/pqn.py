@@ -15,10 +15,11 @@
 # Adapted from JaxMARL for MARL-BGs.
 # See docs/method_sources.md in the source repository for source identities
 # and deliberate changes.
-"""Provide recurrent PQN-VDN networks, its actor System and one minibatch update.
+"""Provide recurrent PQN-VDN and PQN-IQL networks, actor System and minibatch update.
 
 This module adapts JaxMARL's recurrent PQN-VDN (``pqn_vdn_rnn.py``) at
-revision ``976aeb152cb184a5095021968bba94da96eb6394``. It re-exports
+revision ``976aeb152cb184a5095021968bba94da96eb6394`` and adds its independent
+Q-learning counterpart, recurrent PQN-IQL. It re-exports
 settings and budget guards from baselines.config and owns the local
 Q-networks with input BatchNorm and hidden BatchNorm or LayerNorm (the
 donor's ``NORM_TYPE`` switch), the epsilon-greedy actor System, the
@@ -28,11 +29,14 @@ no collection loop, recent-data storage, checkpoint, curriculum or training
 run; ``training.pqn_learner`` joins these pieces to the shared collection
 owner.
 
-Actors read only their permitted SharedObs input and their own memory. The
-team value is the plain sum of the local utilities (VDN): there is no mixer,
-critic or physical-state input. BatchNorm statistics move only in training
-minibatches; action selection always uses the saved statistics, so one lane's
-action never depends on another lane's input. Networks trained before Red
+Actors read only their permitted SharedObs input and their own memory. In
+PQN-VDN the team value is the plain sum of the local utilities (VDN); in
+PQN-IQL (``independent=True``) each owned actor learns its own Q-value against
+its own per-agent reward and per-agent lambda-return target without summing
+across teammates. Neither uses a mixer, critic or physical-state input.
+BatchNorm statistics move only in training minibatches; action selection always
+uses the saved statistics, so one lane's action never depends on another lane's
+input. Networks trained before Red
 Zone, on historical actor input schema 1, play through a separate cached
 schema-1 hook that removes the Red Zone depth column and keeps the old
 spawn-side formula. Requires the optional training extra. The network, action
@@ -153,6 +157,8 @@ type Tree = Any
 
 PQN_METHOD = "pqn_vdn"
 """Training method name that selects PQN-VDN in configurations and checkpoints."""
+PQN_IQL_METHOD = "pqn_iql"
+"""Training method name that selects PQN-IQL in configurations and checkpoints."""
 PQN_HIDDEN_SIZE = 512
 """Width of both hidden Dense layers and of each actor's recurrent memory."""
 _BATCH_NORM_MOMENTUM = 0.99
@@ -293,7 +299,8 @@ class PQNInferenceVariables(NamedTuple):
         Raw Flax ``batch_stats`` subtree: running mean and variance of every
         BatchNorm layer. With normalization "batch_norm" these are three
         layers (input 5165, two hidden 512); with "layer_norm" only the input
-        layer (LayerNorm keeps no statistics). They move only in training
+        layer (LayerNorm keeps no statistics); with "all_layer_norm" the
+        subtree is empty (no BatchNorm layers). They move only in training
         minibatches, never during action selection.
 
     Notes
@@ -389,8 +396,10 @@ class PQNBatch(NamedTuple):
     actions : Array
         Int32 (C,D,5) recorded actions mapped into the network frame.
     rewards : Array
-        Float32 (C,D) team training reward of each row: the mean task reward
-        over configured Team A slots plus the team shaping reward.
+        Float32 (C,D) team training reward of each row for PQN-VDN (the mean
+        task reward over configured Team A slots plus the team shaping reward),
+        or float32 (C,D,5) per-slot training reward for PQN-IQL (each owned
+        slot's task reward plus team shaping reward, zero on unowned slots).
     episode_start : Array
         Bool (C,D). True on an episode's first decision; memory resets first.
     ended : Array
@@ -442,9 +451,11 @@ class PQNMetrics(NamedTuple):
     Attributes
     ----------
     loss : Array
-        Float32 mean squared team TD error over eligible pairs; 0 when none.
+        Float32 mean squared TD error over eligible team pairs (PQN-VDN) or
+        owned active slot pairs (PQN-IQL); 0 when none.
     mean_q : Array
-        Float32 mean VDN value of the recorded actions over those pairs.
+        Float32 mean VDN value (PQN-VDN) or per-slot Q value (PQN-IQL) of the
+        recorded actions over those pairs.
     mean_target : Array
         Float32 mean lambda-return target over those pairs.
     grad_norm : Array
@@ -533,13 +544,14 @@ class PQNNetwork(nn.Module):
     shared by all actors and teammates; memory stays separate per actor.
 
     input_scale is a fixed positive finite multiplier applied to every feature
-    before the input BatchNorm; it changes no parameter shape. normalization
-    picks the two hidden normalizations, as the donor's ``NORM_TYPE`` does:
-    "batch_norm" (the donor's SMAX choice; parameters ``BatchNorm_1`` and
-    ``BatchNorm_2`` with running statistics) or "layer_norm" (parameters
-    ``LayerNorm_0`` and ``LayerNorm_1``, epsilon 1e-6, no statistics: each
-    actor row is normalized over its own 512 values). The input BatchNorm is
-    ``BatchNorm_0`` in both cases.
+    before the input normalization; it changes no parameter shape. normalization
+    picks the normalization layout: "batch_norm" (input ``BatchNorm_0`` and
+    hidden ``BatchNorm_1``, ``BatchNorm_2`` with running statistics),
+    "layer_norm" (input ``BatchNorm_0`` and hidden ``LayerNorm_0``,
+    ``LayerNorm_1`` with epsilon 1e-6), or "all_layer_norm" (input
+    ``LayerNorm_0`` and hidden ``LayerNorm_1``, ``LayerNorm_2``, no running
+    statistics and zero cross-agent forward coupling during both training and
+    action selection).
     """
 
     input_scale: float = 1.0
@@ -602,7 +614,8 @@ class PQNNetwork(nn.Module):
         ------
         ValueError
             input_scale is not a finite positive real number, or
-            normalization is not "batch_norm" or "layer_norm".
+            normalization is not "batch_norm", "layer_norm" or
+            "all_layer_norm".
 
         Notes
         -----
@@ -618,13 +631,15 @@ class PQNNetwork(nn.Module):
         rows, games = valid.shape
         actors = games * TEAM_SLOTS
         scale = _input_scale(self.input_scale)
-        layer_norm = _pqn_normalization(self.normalization) == "layer_norm"
+        norm = _pqn_normalization(self.normalization)
+        all_layer_norm = norm == "all_layer_norm"
+        layer_norm = norm in ("layer_norm", "all_layer_norm")
         if scale != 1.0:
             features = features * scale
         row = valid[..., None] & active
         if actor_group is not None:
             params = self.variables["params"]
-            statistics = self.variables["batch_stats"]
+            statistics = self.variables.get("batch_stats", {})
             groups = actor_group.reshape(-1)
             x = jnp.where(row[..., None], features, 0.0).reshape(-1, features.shape[-1])
             eligible = row if normalization_mask is None else row & normalization_mask
@@ -691,11 +706,12 @@ class PQNNetwork(nn.Module):
                     groups,
                 )
 
-            x = normalize_group(x, 0)
+            x = layer_normalize_group(x, 0) if all_layer_norm else normalize_group(x, 0)
             for index in range(2):
                 hidden = _group_dense(x, params[f"Dense_{index}"], groups)
+                ln_index = index + 1 if all_layer_norm else index
                 x = nn.relu(
-                    layer_normalize_group(hidden, index)
+                    layer_normalize_group(hidden, ln_index)
                     if layer_norm
                     else normalize_group(hidden, index + 1)
                 )
@@ -724,7 +740,11 @@ class PQNNetwork(nn.Module):
                 epsilon=_BATCH_NORM_EPSILON,
             )(value, mask=mask)
 
-        x = normalize(x)
+        x = (
+            nn.LayerNorm(epsilon=_LAYER_NORM_EPSILON)(x)
+            if all_layer_norm
+            else normalize(x)
+        )
         for _ in range(2):
             hidden = nn.Dense(PQN_HIDDEN_SIZE)(x)
             x = nn.relu(
@@ -850,7 +870,7 @@ def _network_variables(
         jnp.ones((1, 1, TEAM_SLOTS), jnp.bool_),
         train=False,
     )
-    return PQNInferenceVariables(variables["params"], variables["batch_stats"])
+    return PQNInferenceVariables(variables["params"], variables.get("batch_stats", {}))
 
 
 def pqn_optimizer(
@@ -1051,8 +1071,9 @@ def _apply_pqn_actor(
         Index into SPAWN_FRAMES (0 world, 1 left), bound by the factory. A
         number, because M8 records numerical keyword defaults in identity.
     normalization_index : int, default=0
-        Index into PQN_NORMALIZATIONS (0 "batch_norm", 1 "layer_norm"): the
-        hidden-layer normalization the weights were trained with.
+        Index into PQN_NORMALIZATIONS (0 "batch_norm", 1 "layer_norm",
+        2 "all_layer_norm"): the normalization layout the weights were trained
+        with.
 
     Returns
     -------
@@ -1461,6 +1482,87 @@ def _grouped_layer_norm_pqn_actor_apply(
     return apply
 
 
+@functools.lru_cache(maxsize=16)
+def _all_layer_norm_pqn_actor_apply(
+    scale: float, spawn_frame: str
+) -> Callable[[PQNActorVariables, Array, SystemInput, Array], SystemOutput]:
+    """Return the cached apply hook for a shared all-LayerNorm PQN actor.
+
+    scale and spawn_frame are already checked host values. normalization_index 2
+    ("all_layer_norm") is bound as a numeric keyword default in System identity,
+    keeping BatchNorm and hidden-LayerNorm hooks separate and unchanged.
+    """
+    frame_index = SPAWN_FRAMES.index(spawn_frame)
+
+    def apply(
+        variables: PQNActorVariables,
+        memory: Array,
+        inputs: SystemInput,
+        keys: Array,
+        *,
+        input_scale: float = scale,
+        spawn_frame_index: int = frame_index,
+        normalization_index: int = PQN_NORMALIZATIONS.index("all_layer_norm"),
+    ) -> SystemOutput:
+        """Apply an all-LayerNorm PQN actor; see _apply_pqn_actor."""
+        return _apply_pqn_actor(
+            variables,
+            memory,
+            inputs,
+            keys,
+            input_scale=input_scale,
+            spawn_frame_index=spawn_frame_index,
+            normalization_index=normalization_index,
+        )
+
+    _declare_oracle_step(
+        apply,
+        functools.partial(
+            _pqn_step,
+            input_scale=scale,
+            spawn_frame_index=frame_index,
+            normalization_index=PQN_NORMALIZATIONS.index("all_layer_norm"),
+        ),
+    )
+    return apply
+
+
+@functools.lru_cache(maxsize=32)
+def _grouped_all_layer_norm_pqn_actor_apply(
+    scale: float, frame: str, sharing: str
+) -> Callable[[PQNActorVariables, Array, SystemInput, Array], SystemOutput]:
+    """Return the cached apply hook for a grouped all-LayerNorm PQN actor.
+
+    Checked scale/frame/sharing and normalization_index 2 ("all_layer_norm")
+    become numeric keyword defaults in the hook's recorded identity.
+    """
+
+    def apply(
+        variables: PQNActorVariables,
+        memory: Array,
+        inputs: SystemInput,
+        keys: Array,
+        *,
+        input_scale: float = scale,
+        spawn_frame_index: int = SPAWN_FRAMES.index(frame),
+        parameter_sharing_index: int = _PARAMETER_SHARING.index(sharing),
+        normalization_index: int = PQN_NORMALIZATIONS.index("all_layer_norm"),
+    ) -> SystemOutput:
+        """Apply a grouped all-LayerNorm actor; see _apply_grouped_pqn_actor."""
+        return _apply_grouped_pqn_actor(
+            variables,
+            memory,
+            inputs,
+            keys,
+            input_scale=input_scale,
+            spawn_frame_index=spawn_frame_index,
+            parameter_sharing_index=parameter_sharing_index,
+            normalization_index=normalization_index,
+        )
+
+    return apply
+
+
 def make_pqn_system(
     network: PQNInferenceVariables,
     *,
@@ -1493,12 +1595,12 @@ def make_pqn_system(
         Actor weight ownership used during training. Grouped variables carry
         five groups; memory stays per physical actor. Historical schema 1
         supports all only. The mode is part of the System identity.
-    normalization : {"batch_norm", "layer_norm"}, default="batch_norm"
-        Hidden-layer normalization used to train these weights
+    normalization : {"batch_norm", "layer_norm", "all_layer_norm"}, default="batch_norm"
+        Normalization layout used to train these weights
         (``PQNConfig.normalization``). It must match the network's layout;
-        the network fails when called otherwise. "layer_norm" needs actor
-        input schema 2. It is part of the System identity;
-        "batch_norm" keeps the identity actors had before this option.
+        the network fails when called otherwise. "layer_norm" and
+        "all_layer_norm" need actor input schema 2. It is part of the System
+        identity; "batch_norm" keeps the identity actors had before this option.
     name : str, default="PQN-VDN"
         Nonempty display name; it proves nothing about training.
     checkpoint : str or None, default=None
@@ -1546,10 +1648,16 @@ def make_pqn_system(
     sharing = _parameter_sharing(parameter_sharing)
     if sharing != "all" and actor_input_schema == 1:
         raise ValueError("Grouped actors require the current actor input schema")
-    layer_norm = _pqn_normalization(normalization) == "layer_norm"
-    if layer_norm and actor_input_schema == 1:
+    norm = _pqn_normalization(normalization)
+    if norm != "batch_norm" and actor_input_schema == 1:
         raise ValueError("LayerNorm actors require the current actor input schema")
-    if layer_norm:
+    if norm == "all_layer_norm":
+        selected = (
+            _all_layer_norm_pqn_actor_apply(scale, frame)
+            if sharing == "all"
+            else _grouped_all_layer_norm_pqn_actor_apply(scale, frame, sharing)
+        )
+    elif norm == "layer_norm":
         selected = (
             _layer_norm_pqn_actor_apply(scale, frame)
             if sharing == "all"
@@ -1571,19 +1679,21 @@ def make_pqn_system(
     )
 
 
-def _check_batch(batch: PQNBatch) -> tuple[int, int]:
+def _check_batch(batch: PQNBatch, *, independent: bool = False) -> tuple[int, int]:
     """Check PQNBatch leaf shapes and dtypes statically; return (C, D).
 
-    Raises ValueError for a mismatch. The feature width may differ from the
-    real constant, so tests can check shapes cheaply.
+    Raises ValueError for a mismatch. When independent is True (PQN-IQL),
+    rewards must have shape (C, D, TEAM_SLOTS); otherwise (C, D). The feature
+    width may differ from the real constant, so tests can check shapes cheaply.
     """
     if batch.valid.ndim != 2 or batch.valid.shape[0] < 2:
         raise ValueError("PQNBatch needs (C,D) rows with C >= 2")
     rows, games = batch.valid.shape
+    reward_shape = (rows, games, TEAM_SLOTS) if independent else (rows, games)
     expected = {
         "action_mask": ((rows, games, TEAM_SLOTS, NUM_ACTIONS), jnp.bool_),
         "actions": ((rows, games, TEAM_SLOTS), jnp.int32),
-        "rewards": ((rows, games), jnp.float32),
+        "rewards": (reward_shape, jnp.float32),
         "episode_start": ((rows, games), jnp.bool_),
         "ended": ((rows, games), jnp.bool_),
         "valid": ((rows, games), jnp.bool_),
@@ -1678,21 +1788,27 @@ def lambda_returns(
 
 
 def _minibatch_loss(
-    params: Tree, batch_stats: Tree, batch: PQNBatch, pqn: PQNConfig
+    params: Tree,
+    batch_stats: Tree,
+    batch: PQNBatch,
+    pqn: PQNConfig,
+    *,
+    independent: bool = False,
 ) -> tuple[Array, tuple[Tree, Array, Array]]:
-    """Return the masked PQN-VDN loss and its training-forward by-products.
+    """Return the masked PQN loss and its training-forward by-products.
 
     params and batch_stats are the Flax subtrees before the step; batch is one
     checked PQNBatch with at least one eligible pair (the caller guarantees
     it); pqn supplies gamma, td_lambda, input_scale, normalization and
     reward_scale, which multiplies the true-unit batch rewards before the
     lambda-return targets (so mean_q and mean_target are in scaled units).
-    Returns
-    ``(loss, (new_batch_stats, mean_q, mean_target))``: the mean squared team
-    TD error over eligible pairs, the statistics after this training forward,
-    and the mean VDN value and mean target over those pairs. Padding is
-    replaced by finite neutral values first; inactive slots add nothing.
-    Differentiable in params only; targets carry no gradient. Pure JAX.
+    When independent is False (PQN-VDN), returns the mean squared team TD error
+    over eligible pairs and the mean VDN value and team target. When independent
+    is True (PQN-IQL), computes per-slot lambda-return targets from per-slot
+    rewards and legal maxima without summing across teammates, and averages the
+    squared error, chosen Q value and target over owned active left-row slots.
+    Padding is replaced by finite neutral values first; inactive slots add
+    nothing. Differentiable in params only; targets carry no gradient. Pure JAX.
     """
     valid = batch.valid
     owned = (
@@ -1710,7 +1826,6 @@ def _minibatch_loss(
     if groups is not None:
         present = _actor_group_presence(groups[:-1], owned[:-1] & pair[..., None])
         normalization_mask = owned & present[groups]
-    denominator = jnp.maximum(jnp.sum(pair, dtype=jnp.int32), 1).astype(jnp.float32)
     neutral = jnp.arange(NUM_ACTIONS) == 0
     live = valid[..., None] & owned
     features = (
@@ -1720,7 +1835,7 @@ def _minibatch_loss(
     )
     mask = jnp.where(live[..., None], batch.action_mask, neutral)
     actions = jnp.where(live, batch.actions, 0)
-    rewards = jnp.where(valid, batch.rewards, 0.0)
+    rewards = jnp.where(live if independent else valid, batch.rewards, 0.0)
     if pqn.reward_scale != 1.0:
         # The scale is static, so the default keeps the unscaled program.
         rewards = rewards * jnp.float32(pqn.reward_scale)
@@ -1743,6 +1858,31 @@ def _minibatch_loss(
     )
     stopped = jax.lax.stop_gradient(values)
     best = jnp.max(_masked_logits(stopped, mask), axis=-1)
+    chosen = jnp.take_along_axis(values, actions[..., None], axis=-1)[..., 0]
+    if independent:
+        slot_pair = pair[..., None] & owned[:-1]
+        slot_denominator = jnp.maximum(jnp.sum(slot_pair, dtype=jnp.int32), 1).astype(
+            jnp.float32
+        )
+        slot_best = jnp.where(live, best, 0.0)
+        targets = jax.lax.stop_gradient(
+            lambda_returns(
+                rewards,
+                jnp.broadcast_to((valid & batch.ended)[..., None], live.shape),
+                slot_best,
+                jnp.broadcast_to(valid[..., None], live.shape),
+                gamma=pqn.gamma,
+                td_lambda=pqn.td_lambda,
+            )
+        )
+        slot_chosen = chosen[:-1]
+        error = jnp.where(slot_pair, slot_chosen - targets, 0.0)
+        loss = jnp.sum(jnp.square(error)) / slot_denominator
+        mean_q = jnp.sum(jnp.where(slot_pair, slot_chosen, 0.0)) / slot_denominator
+        mean_target = jnp.sum(jnp.where(slot_pair, targets, 0.0)) / slot_denominator
+        new_stats = updates.get("batch_stats", batch_stats)
+        return loss, (new_stats, mean_q, mean_target)
+    denominator = jnp.maximum(jnp.sum(pair, dtype=jnp.int32), 1).astype(jnp.float32)
     team_best = jnp.sum(jnp.where(live, best, 0.0), axis=-1)
     targets = jax.lax.stop_gradient(
         lambda_returns(
@@ -1754,13 +1894,13 @@ def _minibatch_loss(
             td_lambda=pqn.td_lambda,
         )
     )
-    chosen = jnp.take_along_axis(values, actions[..., None], axis=-1)[..., 0]
     team = jnp.sum(jnp.where(live, chosen, 0.0), axis=-1)[:-1]
     error = jnp.where(pair, team - targets, 0.0)
     loss = jnp.sum(jnp.square(error)) / denominator
     mean_q = jnp.sum(jnp.where(pair, team, 0.0)) / denominator
     mean_target = jnp.sum(jnp.where(pair, targets, 0.0)) / denominator
-    return loss, (updates["batch_stats"], mean_q, mean_target)
+    new_stats = updates.get("batch_stats", batch_stats)
+    return loss, (new_stats, mean_q, mean_target)
 
 
 def update_pqn(
@@ -1770,8 +1910,9 @@ def update_pqn(
     pqn: PQNConfig,
     planned_learning_blocks: int,
     learning_rate: Callable[[Array], Array] | None = None,
+    independent: bool = False,
 ) -> tuple[PQNTrainState, PQNMetrics]:
-    """Compute one PQN-VDN optimizer step on one expanded minibatch.
+    """Compute one PQN-VDN or PQN-IQL optimizer step on one expanded minibatch.
 
     Parameters
     ----------
@@ -1789,6 +1930,10 @@ def update_pqn(
     learning_rate : callable or None, default=None
         Checked future rate at the absolute optimizer count. None preserves
         the original rule. It changes no optimizer state or counter layout.
+    independent : bool, default=False
+        Static Python bool. False runs PQN-VDN (team-sum utilities and scalar
+        team rewards of shape (C, D)); True runs PQN-IQL (per-slot utilities,
+        per-slot rewards of shape (C, D, 5) and independent per-slot targets).
 
     Returns
     -------
@@ -1807,11 +1952,13 @@ def update_pqn(
     -----
     One training-mode forward from ``initial_memory`` over all C rows gives
     the action values and new BatchNorm statistics (masked to valid active
-    rows, the last real row included). The prediction is the VDN sum of the
-    recorded actions' values over active slots. The target uses the same
-    forward's stopped values: the sum over active slots of each slot's legal
-    maximum (-inf masking), then :func:`lambda_returns`. There is no target
-    network. The loss averages the squared team error over eligible pairs.
+    rows, the last real row included). With ``independent=False`` (PQN-VDN),
+    the prediction is the VDN sum of the recorded actions' values over active
+    slots and the target sums each active slot's legal maximum (-inf masking)
+    before :func:`lambda_returns`. With ``independent=True`` (PQN-IQL), each
+    owned active slot keeps its own Q value, per-slot legal maximum and
+    per-slot lambda return, and the loss averages squared slot errors over
+    owned active left-row slots. There is no target network in either variant.
     With learner_active, only owned slots supply utilities and statistics.
     Class and slot modes normalize each group from its assigned learner rows,
     clip each group's gradient and use independent RAdam histories. A group
@@ -1821,7 +1968,7 @@ def update_pqn(
     mode retains its original global clipping and optimizer tree. Pure JAX;
     wrap in jit with fixed settings.
     """
-    _check_batch(batch)
+    _check_batch(batch, independent=independent)
     groups = _batch_actor_groups(
         pqn.parameter_sharing, batch.actor_group, batch.active.shape
     )
@@ -1862,7 +2009,7 @@ def update_pqn(
     def step(_: None) -> tuple[PQNTrainState, PQNMetrics]:
         """Run the training forward, clip, and apply one RAdam step."""
         (loss, (stats, mean_q, mean_target)), grads = jax.value_and_grad(
-            _minibatch_loss, has_aux=True
+            functools.partial(_minibatch_loss, independent=independent), has_aux=True
         )(state.network.params, state.network.batch_stats, batch, pqn)
         if groups is None:
             updates, opt_state = optimizer.update(

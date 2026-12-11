@@ -46,7 +46,9 @@ from marl_battlegrounds.baselines.config import (
     validate_ppo_method,
 )
 from marl_battlegrounds.baselines.methods import (
+    Q_METHODS,
     is_ppo_method,
+    is_pqn_method,
     method_settings_field,
     validate_training_method,
 )
@@ -78,6 +80,7 @@ _MODELS = {
     "tarmac": "recurrent_tarmac_128",
     "qmix": "recurrent_qmix_256",
     "pqn_vdn": "recurrent_pqn_vdn_512",
+    "pqn_iql": "recurrent_pqn_iql_512",
 }
 
 _QMIX_SCHEMAS = {
@@ -243,7 +246,7 @@ def _config_method(config: object) -> str:
     """Read a saved learner method; only historical absence means MAPPO.
 
     config must be a JSON object. Reject unknown method values through the
-    shared method check (PPO names, "qmix" and "pqn_vdn"). No saved object is
+    shared method check (PPO names, "qmix", "pqn_vdn" and "pqn_iql"). No saved object is
     changed and no device work runs. Array shapes never decide which method produced a
     checkpoint.
     """
@@ -712,7 +715,7 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
     elif method == "qmix":
         required |= {"input_scale", "epsilon", "tie_rule"}
         required |= {"spawn_frame"} if "spawn_frame" in details else set()
-    elif method == "pqn_vdn":
+    elif is_pqn_method(method):
         required |= {"input_scale", "spawn_frame", "epsilon", "tie_rule"}
     else:
         # Actor exports carry these optional inference settings only when set.
@@ -739,8 +742,8 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
     ):
         raise ValueError("Checkpoint omitted_pool_members must be True when present")
     _actor_parameter_sharing(details)
-    if _actor_normalization(details) != "batch_norm" and method != "pqn_vdn":
-        raise ValueError("Only PQN-VDN models have a normalization choice")
+    if _actor_normalization(details) != "batch_norm" and not is_pqn_method(method):
+        raise ValueError("Only PQN models have a normalization choice")
     if _actor_messages(details) != "attention" and method != "tarmac":
         raise ValueError("Only TarMAC models have a messages choice")
     if _actor_message_rounds(details) != 1 and method != "tarmac":
@@ -753,7 +756,7 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
         raise ValueError("Only PPO models have an agent model")
     if _actor_hypermarl(details) is not None and not is_ppo_method(method):
         raise ValueError("Only PPO models have HyperMARL heads")
-    if method in ("qmix", "pqn_vdn") and details["kind"] == "actor":
+    if method in Q_METHODS and details["kind"] == "actor":
         steps = _object(details["metadata"], "Actor provenance").get("optimizer_steps")
         if (
             type(details["epsilon"]) is not float
@@ -763,17 +766,13 @@ def read_checkpoint_description(path: str | Path) -> dict[str, Any]:
             or type(steps) is not int
             or steps < 0
         ):
-            raise ValueError(
-                f"{'QMIX' if method == 'qmix' else 'PQN-VDN'} export must be "
-                "greedy with its optimizer count"
-            )
-    if method in ("qmix", "pqn_vdn") and details["kind"] == "learner":
+            label = {"qmix": "QMIX", "pqn_vdn": "PQN-VDN", "pqn_iql": "PQN-IQL"}[method]
+            raise ValueError(f"{label} export must be greedy with its optimizer count")
+    if method in Q_METHODS and details["kind"] == "learner":
         counters = _object(details["counters"], "Checkpoint counters")
         if set(counters) != _QMIX_COUNTERS:
-            raise ValueError(
-                f"{'QMIX' if method == 'qmix' else 'PQN-VDN'} checkpoint "
-                "counters are malformed"
-            )
+            label = {"qmix": "QMIX", "pqn_vdn": "PQN-VDN", "pqn_iql": "PQN-IQL"}[method]
+            raise ValueError(f"{label} checkpoint counters are malformed")
     _object(details["metadata"], "Checkpoint provenance")
     if not isinstance(details["actor_layout"], list):
         raise ValueError("Checkpoint actor layout must be an array schema")
@@ -798,7 +797,7 @@ def checkpoint_schemas(
     Parameters
     ----------
     method : {"mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac", "qmix", \
-"pqn_vdn"}, default="mappo"
+"pqn_vdn", "pqn_iql"}, default="mappo"
         Static method. Unknown values raise ValueError through the shared
         method check. MAPPO keeps its historical keys, including learner_keys.
     task : str, default="tdm"
@@ -833,8 +832,8 @@ def checkpoint_schemas(
             **inputs,
             "training_state": training_state_schema(task),
         }
-    if method == "pqn_vdn":
-        return {**_PQN_SCHEMAS, **inputs}
+    if is_pqn_method(method):
+        return {**_PQN_SCHEMAS, "model": _MODELS[method], **inputs}
     return {
         **_SCHEMAS,
         "model": _MODELS[validate_ppo_method(method)],
@@ -1027,7 +1026,7 @@ def _artifact_identity(details: dict[str, Any]) -> dict[str, Any]:
         else details["counters"]["env_steps"],
     }
     method = _schema_method(details["schemas"])
-    if method in ("qmix", "pqn_vdn"):
+    if method in Q_METHODS:
         identity["method"] = method
         identity["optimizer_steps"] = (
             metadata["optimizer_steps"] if actor else details["counters"]["updates"]
@@ -1169,12 +1168,12 @@ def _inference_digest(details: dict[str, Any]) -> str:
                 }
             )
         ).hexdigest()
-    if method == "pqn_vdn":
+    if is_pqn_method(method):
         exported = details["kind"] == "actor"
         return sha256(
             _json_bytes(
                 {
-                    "kind": "pqn_vdn_inference",
+                    "kind": f"{method}_inference",
                     "version": 1,
                     "model": _MODELS[method],
                     "actor_digest": details["actor_digest"],

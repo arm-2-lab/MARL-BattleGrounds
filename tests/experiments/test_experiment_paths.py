@@ -17,7 +17,11 @@ from typing import Any
 import pytest
 from hydra import compose, initialize_config_module
 
-from marl_battlegrounds.baselines.methods import TRAINING_METHODS, method_settings_field
+from marl_battlegrounds.baselines.methods import (
+    Q_METHODS,
+    TRAINING_METHODS,
+    method_settings_field,
+)
 from marl_battlegrounds.experiments.hydra import run_training
 from marl_battlegrounds.training import _checkpoint_metadata as metadata
 from marl_battlegrounds.training.config import TrainConfig, config_to_dict
@@ -30,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def saved_run(root: Path, method: str = "mappo") -> tuple[Path, dict[str, Any]]:
     config = config_to_dict(TrainConfig(method=method, seed=137))  # type: ignore[arg-type]
     counters = {"env_steps": 0, "updates": 0}
-    if method in ("qmix", "pqn_vdn"):
+    if method in Q_METHODS:
         counters.update(completed_blocks=0, learning_blocks=0)
     description: dict[str, Any] = {
         "schema_version": 1,

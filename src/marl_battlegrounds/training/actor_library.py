@@ -638,7 +638,7 @@ def collect_actors(
                         source_actor_seed=metadata["seed"],
                         optimizer_steps=metadata.get("optimizer_steps"),
                         action_behavior="Greedy"
-                        if entry["method"] in ("qmix", "pqn_vdn")
+                        if entry["method"] in ("qmix", "pqn_vdn", "pqn_iql")
                         or checkpoints._actor_greedy(actor)  # pyright: ignore[reportPrivateUsage]
                         else "Sampled",
                         captured_epsilon=metadata.get("capture_origin", {}).get(

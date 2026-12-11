@@ -110,6 +110,7 @@ _TEACHER_KINDS = {
     "ff_ippo": "log_probabilities",
     "qmix": "action_values",
     "pqn_vdn": "action_values",
+    "pqn_iql": "action_values",
 }
 
 
@@ -666,7 +667,7 @@ def _portable_sampling(  # pyright: ignore[reportUnusedFunction] - Read by sampl
     {"deterministic", "stochastic"} or None
         "stochastic" for the PPO families (mappo, ippo, ff_mappo, ff_ippo),
         whose programs sample from their log-probabilities with the agent's
-        key; "deterministic" for qmix and pqn_vdn, whose programs choose
+        key; "deterministic" for qmix, pqn_vdn and pqn_iql, whose programs choose
         greedily and ignore the key (see ``_builtin_decide``). None for a file
         made from a Policy, a wrapped or copied hook, and any other method.
 
@@ -884,12 +885,16 @@ class _PQNRow:
                         epsilon=_BATCH_NORM_EPSILON,
                     )(value, mask=None)
 
-                x = normalize(x)
+                x = (
+                    nn.LayerNorm(epsilon=_LAYER_NORM_EPSILON)(x)
+                    if normalization == "all_layer_norm"
+                    else normalize(x)
+                )
                 for _ in range(2):
                     hidden = nn.Dense(PQN_HIDDEN_SIZE)(x)
                     x = nn.relu(
                         nn.LayerNorm(epsilon=_LAYER_NORM_EPSILON)(hidden)
-                        if normalization == "layer_norm"
+                        if normalization in ("layer_norm", "all_layer_norm")
                         else normalize(hidden)
                     )
 
@@ -1007,7 +1012,7 @@ def _builtin_decide(method: str, settings: Mapping[str, Any]) -> _Decide:
 
         return qmix
 
-    if method == "pqn_vdn":
+    if method in ("pqn_vdn", "pqn_iql"):
         from marl_battlegrounds.baselines.qmix import greedy_actions
         from marl_battlegrounds.core.types import AGENT_FEATURE_CLASS_ID
 
@@ -1366,7 +1371,13 @@ def _export_builtin(folder: Path, path: Path) -> Path:
     actor = _restore_arrays(folder / "actor", template, None)
     if tree_digest(actor) != details["actor_digest"]:
         raise ValueError(f"{folder}: restored weights do not match the actor digest")
-    hidden = {"mappo": 128, "ippo": 128, "qmix": 256, "pqn_vdn": 512}.get(method)
+    hidden = {
+        "mappo": 128,
+        "ippo": 128,
+        "qmix": 256,
+        "pqn_vdn": 512,
+        "pqn_iql": 512,
+    }.get(method)
     memory = {"memory": np.zeros((hidden,), np.float32)} if hidden else {}
     # The program depends only on the family, its settings and the weight
     # layout, so every save of one model shares it; export it once.

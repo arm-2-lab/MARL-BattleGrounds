@@ -44,6 +44,7 @@ from marl_battlegrounds.baselines.config import (
     tarmac_name,
 )
 from marl_battlegrounds.baselines.methods import (
+    Q_METHODS,
     is_ppo_method,
     method_settings_field,
 )
@@ -187,7 +188,7 @@ def load_run(run_dir: str | Path) -> TrainResult:
             "run_summary.md",
         ]
         method = info["config"].get("method", "mappo")
-        if method in ("qmix", "pqn_vdn"):
+        if method in Q_METHODS:
             family = "qmix" if method == "qmix" else "pqn"
             names.extend([f"{family}_curves.png", f"{family}_curves.svg"])
         recorded = [name for name in names if (root / name).is_file()]
@@ -1872,6 +1873,7 @@ def _train(
                 reward_identity=reward_identity,
                 pqn=config.pqn,
                 task=config.task,
+                independent=config.method == "pqn_iql",
             )
         else:
             collection, state = learner.init_learner(
@@ -2932,7 +2934,12 @@ def _prepare_extension(
                 )
 
                 state = state._replace(
-                    recent=_empty_recent(collection, carry, config.pqn)
+                    recent=_empty_recent(
+                        collection,
+                        carry,
+                        config.pqn,
+                        independent=config.method == "pqn_iql",
+                    )
                 )
     context["reward_change"] = {
         "changed": changed_reward,
@@ -3886,6 +3893,7 @@ class _Run:
                         update_pqn_learner,
                         pqn=self.pqn,
                         planned_learning_blocks=self.planned_learning_blocks,
+                        independent=self.config.method == "pqn_iql",
                         **update_context,
                     ),
                     compiler_options=outer_jit_compiler_options(),

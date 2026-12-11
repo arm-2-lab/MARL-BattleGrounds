@@ -1,7 +1,7 @@
-"""Join shared training collection to recurrent PQN-VDN through a recent window.
+"""Join shared training collection to recurrent PQN-VDN and PQN-IQL learners.
 
-This module owns PQN-VDN's recent data and learner lifecycle. Recent data: the
-compact Team A row stored for every real decision, the last ``memory_window``
+This module owns PQN-VDN's and PQN-IQL's recent data and learner lifecycle. Recent
+data: the compact Team A row stored for every real decision, the last ``memory_window``
 real rows kept per game with the memory each actor held before acting, the
 learning window that joins those rows to a new block, and the expansion of the
 selected games into the network-frame ``PQNBatch`` that
@@ -16,7 +16,8 @@ imports nothing from the QMIX learner and never loads Flashbax.
 
 Stored rows hold only permitted Team A material: the five Team A observation
 rows, their 5x5 source permissions, Team A masks and chosen actions (world
-frame), the team task reward and shaping reward separately, lifecycle flags,
+frame), the team task reward (PQN-VDN) or per-slot task rewards (PQN-IQL) and
+shaping reward separately, lifecycle flags,
 and eight int32 identity fields; no physical state and no Q values. Rebuilding
 the actor inputs of a minibatch uses the same builder as live action
 selection, so the learner sees exactly what the actor saw. Every numerical
@@ -170,8 +171,11 @@ class PQNRow(NamedTuple):
         Int32 (5,) categorical indices of the submitted Team A actions, world
         frame.
     task_reward : Array
-        Float32 native team reward plus the mean custom adjustment over owned
-        active slots. The native team reward enters once, not once per actor.
+        For PQN-VDN (``independent=False``): float32 scalar native team reward
+        plus the mean custom adjustment over owned active slots (native team
+        reward enters once, not once per actor). For PQN-IQL
+        (``independent=True``): float32 (5,) per-slot task reward plus custom
+        adjustment on owned active slots, zero elsewhere.
     shaping_reward : Array
         Float32 team shaping reward (0 when shaping is off).
     learner_active : Array or None, default=None
@@ -378,15 +382,20 @@ class PQNUpdateResult(NamedTuple):
     used: PQNUsedCounts
 
 
-def _pqn_rows(rows: TrainingTransition) -> tuple[PQNRow, Array]:
+def _pqn_rows(
+    rows: TrainingTransition, *, independent: bool = False
+) -> tuple[PQNRow, Array]:
     """Pack transition rows with leading axes (..., B) into compact PQN rows.
 
     rows must come from a PQN collection: no physical state and
     ``PQNLearningOutputs`` learning outputs. Team A is routing rows 0-4 of
-    every observation leaf and permission axis. Returns ``(rows, pre_memory)``
-    with pre_memory float32 (..., B, 5, 512). Raises ValueError or TypeError
-    for another collection. Pure JAX; it copies only the selected Team A
-    slices.
+    every observation leaf and permission axis. When independent is True
+    (PQN-IQL), task_reward keeps per-slot float32 (..., B, 5) rewards masked to
+    owned active slots; when False (PQN-VDN), task_reward is reduced to a
+    scalar team reward per game via team_task_reward. Returns
+    ``(rows, pre_memory)`` with pre_memory float32 (..., B, 5, 512). Raises
+    ValueError or TypeError for another collection. Pure JAX; it copies only
+    the selected Team A slices.
     """
     if rows.training_state is not None:
         raise ValueError("PQN collection must not keep physical training state")
@@ -400,19 +409,27 @@ def _pqn_rows(rows: TrainingTransition) -> tuple[PQNRow, Array]:
         return jax.lax.slice_in_dim(value, 0, TEAM_SLOTS, axis=observer_axis)
 
     native = ActorAction(*(head[..., :TEAM_SLOTS] for head in rows.actions))
+    owned = (
+        rows.active
+        if rows.learner_active is None
+        else rows.active & rows.learner_active
+    )
+    per_slot = (
+        rows.task_rewards
+        if rows.custom_rewards is None
+        else rows.task_rewards + rows.custom_rewards
+    )
+    reward = (
+        jnp.where(owned, per_slot, 0.0)
+        if independent
+        else team_task_reward(per_slot, owned)
+    )
     packed = PQNRow(
         jax.tree.map(team_a, rows.observations.observation),
         rows.observations.source_availability[..., :TEAM_SLOTS, :TEAM_SLOTS],
         rows.action_mask,
         encode_actions(native),
-        team_task_reward(
-            rows.task_rewards
-            if rows.custom_rewards is None
-            else rows.task_rewards + rows.custom_rewards,
-            rows.active
-            if rows.learner_active is None
-            else rows.active & rows.learner_active,
-        ),
+        reward,
         rows.shaping_reward,
         rows.active,
         rows.alive,
@@ -433,14 +450,20 @@ def _pqn_rows(rows: TrainingTransition) -> tuple[PQNRow, Array]:
 
 
 def _empty_recent(
-    collection: TrainingCollection, carry: TrainingCarry, pqn: PQNConfig
+    collection: TrainingCollection,
+    carry: TrainingCarry,
+    pqn: PQNConfig,
+    *,
+    independent: bool = False,
 ) -> PQNRecent:
     """Return the size-0 kept rows: H neutral padding rows and zero memories.
 
     Padding comes from collection's own padding row (identities -1,
-    neutral-only masks, invalid, finite zeros), repeated H times. Pure JAX.
+    neutral-only masks, invalid, finite zeros), repeated H times. When
+    independent is True (PQN-IQL), task_reward keeps shape (H, B, 5); otherwise
+    (H, B). Pure JAX.
     """
-    padding, memory = _pqn_rows(_padding(collection, carry))
+    padding, memory = _pqn_rows(_padding(collection, carry), independent=independent)
     window = pqn.memory_window
 
     def repeat(value: Array) -> Array:
@@ -528,7 +551,13 @@ def _retain_recent(
     )
 
 
-def _expand_minibatch(rows: PQNRow, initial_memory: Array, pqn: PQNConfig) -> PQNBatch:
+def _expand_minibatch(
+    rows: PQNRow,
+    initial_memory: Array,
+    pqn: PQNConfig,
+    *,
+    independent: bool = False,
+) -> PQNBatch:
     """Rebuild network-frame inputs for the selected games of a window.
 
     rows has leading (C,D) for D selected games; initial_memory is float32
@@ -539,7 +568,9 @@ def _expand_minibatch(rows: PQNRow, initial_memory: Array, pqn: PQNConfig) -> PQ
     selection. In the "left" frame, flagged rows' views, masks and stored
     world actions are reflected. Actor groups come from raw self classes or
     physical slots before encoding. They are temporary batch fields, not stored
-    data. Rewards are task plus shaping. Returns float32
+    data. Rewards are task plus shaping: (C, D) for PQN-VDN (independent=False)
+    or (C, D, 5) for PQN-IQL (independent=True, broadcasting shaping_reward
+    across slots). Returns float32
     (C,D,5,5165) features among the PQNBatch leaves: 27,271,200 bytes for
     C=132 and D=2. Pure JAX.
     """
@@ -584,11 +615,16 @@ def _expand_minibatch(rows: PQNRow, initial_memory: Array, pqn: PQNConfig) -> PQ
         """Restore the (C,D) axes."""
         return value.reshape(steps, games, *value.shape[1:])
 
+    rewards = (
+        rows.task_reward + rows.shaping_reward[..., None]
+        if independent
+        else rows.task_reward + rows.shaping_reward
+    )
     return PQNBatch(
         restore(features),
         restore(categorical_action_mask(mask)),
         restore(actions),
-        rows.task_reward + rows.shaping_reward,
+        rewards,
         rows.episode_start,
         rows.ended,
         rows.valid,
@@ -701,8 +737,9 @@ def init_pqn_learner(
     partner_selection: Mapping[str, float] | Sequence[str] | None = None,
     pqn: PQNConfig = DEFAULT_PQN_CONFIG,
     task: TaskName = "tdm",
+    independent: bool = False,
 ) -> tuple[TrainingCollection, PQNLearnerState]:
-    """Initialize one untrained PQN-VDN learner and its verified collection setup.
+    """Initialize one untrained PQN-VDN or PQN-IQL learner and collection setup.
 
     Parameters
     ----------
@@ -761,7 +798,11 @@ def init_pqn_learner(
         Forwarded to init_training_collection with learner_slots.
     task : str, default="tdm"
         The run's mode name, as TrainConfig.task holds it. The collection
-        keeps it; PQN-VDN keeps no training state, so no width depends on it.
+        keeps it; PQN keeps no training state, so no width depends on it.
+    independent : bool, default=False
+        Static Python bool. False initializes PQN-VDN (scalar team task reward
+        per game); True initializes PQN-IQL (per-slot task rewards of shape
+        (H, B, 5) in kept rows and "PQN-IQL" as the actor system name).
 
     Returns
     -------
@@ -826,6 +867,7 @@ def init_pqn_learner(
         epsilon=1.0,
         input_scale=pqn.input_scale,
         spawn_frame=pqn.spawn_frame,
+        name="PQN-IQL" if independent else "PQN-VDN",
         parameter_sharing=pqn.parameter_sharing,
         normalization=pqn.normalization,
     )
@@ -861,7 +903,7 @@ def init_pqn_learner(
     state = PQNLearnerState(
         carry,
         initialized.opt_state,
-        _empty_recent(collection, carry, pqn),
+        _empty_recent(collection, carry, pqn, independent=independent),
         jax.random.fold_in(root, PQN_SHUFFLE_ROOT_TAG),
         jnp.int32(0),
         jnp.int32(0),
@@ -1275,6 +1317,7 @@ def learn_window(
     opponent_rows: int = 22,
     capture_capacity: int | Array = 20,
     continuation: LearnerContinuation | None = None,
+    independent: bool = False,
 ) -> tuple[PQNTrainState, PQNMetrics, PQNUsedCounts]:
     """Run every epoch and minibatch of one learning window.
 
@@ -1299,6 +1342,9 @@ def learn_window(
     continuation : LearnerContinuation or None, default=None
         Checked child schedule. Its optional future rate uses absolute optimizer
         counts; the saved optimizer tree and every counter stay intact.
+    independent : bool, default=False
+        Static Python bool. False runs PQN-VDN; True runs PQN-IQL with per-slot
+        rewards and per-slot lambda-return targets.
 
     Returns
     -------
@@ -1325,7 +1371,9 @@ def learn_window(
             return jnp.take(value, chosen, axis=1)
 
         selected = cast(PQNRow, jax.tree.map(select, rows))
-        batch = _expand_minibatch(selected, jnp.take(start, chosen, axis=0), pqn)
+        batch = _expand_minibatch(
+            selected, jnp.take(start, chosen, axis=0), pqn, independent=independent
+        )
         rate = None if continuation is None else continuation.pqn_rate
         candidate, metrics = update_pqn(
             state,
@@ -1333,6 +1381,7 @@ def learn_window(
             pqn=pqn,
             planned_learning_blocks=planned_learning_blocks,
             learning_rate=None if rate is None else rate.at_array,
+            independent=independent,
         )
         return candidate, (
             metrics,
@@ -1403,6 +1452,7 @@ def update_pqn_learner(
     pqn: PQNConfig = DEFAULT_PQN_CONFIG,
     planned_learning_blocks: int,
     continuation: LearnerContinuation | None = None,
+    independent: bool = False,
 ) -> tuple[PQNLearnerState, PQNUpdateResult]:
     """Accept one collected block: keep its rows, and learn once W is reached.
 
@@ -1433,6 +1483,10 @@ def update_pqn_learner(
         Checked static child boundary and future schedules. The original PQN
         horizon, saved blocks and optimizer clocks continue. If stored rewards
         changed, only kept rows restart; learning waits for a clean H-row prefix.
+    independent : bool, default=False
+        Static Python bool matching the value passed to init_pqn_learner.
+        False updates PQN-VDN; True updates PQN-IQL with per-slot rewards and
+        targets.
 
     Returns
     -------
@@ -1495,7 +1549,7 @@ def update_pqn_learner(
             LEARNER_ERROR_BOUNDARY,
         ),
     ).astype(jnp.int32)
-    rows, memory = _pqn_rows(rollout.transitions)
+    rows, memory = _pqn_rows(rollout.transitions, independent=independent)
     window_rows, window_memory, real_rows = _learning_window(
         state.recent, rows, memory, rollout.real_steps
     )
@@ -1550,6 +1604,7 @@ def update_pqn_learner(
                 opponent_rows=state.carry.progress.opponent_steps.shape[0],
                 capture_capacity=state.carry.history.capture_capacity,
                 continuation=continuation,
+                independent=independent,
             )
             complete = (
                 jnp.all(metrics.performed)
@@ -1750,6 +1805,7 @@ def validate_pqn_learner(
     *,
     pqn: PQNConfig = DEFAULT_PQN_CONFIG,
     recheck_installed_content: bool = True,
+    independent: bool = False,
 ) -> None:
     """Validate a complete accepted PQN boundary before any recording recovery.
 
@@ -1765,6 +1821,10 @@ def validate_pqn_learner(
     recheck_installed_content : bool, default=True
         Python bool. True reruns the installed-content preflight, as restore
         requires; saves pass False to reuse the verified descriptor.
+    independent : bool, default=False
+        Static Python bool matching the learner variant: False checks PQN-VDN's
+        scalar (H, B) kept task_reward shape; True checks PQN-IQL's per-slot
+        (H, B, 5) kept task_reward shape.
 
     Raises
     ------
@@ -1885,7 +1945,7 @@ def validate_pqn_learner(
 
     def empty_recent(values: TrainingCarry) -> PQNRecent:
         """Trace the kept-row layout this collection and settings allocate."""
-        return _empty_recent(collection, values, pqn)
+        return _empty_recent(collection, values, pqn, independent=independent)
 
     spec = jax.eval_shape(empty_recent, state.carry)
     if jax.tree.structure(state.recent) != jax.tree.structure(spec) or any(

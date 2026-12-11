@@ -83,7 +83,9 @@ from marl_battlegrounds.baselines.inputs import (
     ACTOR_INPUT_SCHEMA_VERSION,
 )
 from marl_battlegrounds.baselines.methods import (
+    Q_METHODS,
     is_ppo_method,
+    is_pqn_method,
     validate_training_method,
 )
 from marl_battlegrounds.baselines.ppo import (
@@ -260,7 +262,8 @@ class RestoredCheckpoint:
 
     state is the complete restored numerical learner: a PPO LearnerState for
     the six PPO methods, a QMIXLearnerState for ``method="qmix"`` or a
-    PQNLearnerState for ``method="pqn_vdn"``, as the saved model schema says.
+    PQNLearnerState for ``method="pqn_vdn"`` or ``"pqn_iql"``, as the saved
+    model schema says.
     It is typed ``Any`` so existing PPO code keeps reading its fields without
     casts; check the method (or use isinstance) when a caller handles more
     than one. details is checked JSON metadata; path is the
@@ -787,7 +790,7 @@ def _is_actor(row: dict[str, object], method: str = "mappo") -> bool:
     path = cast(list[object], row["path"])
     if method == "qmix":
         return path[:4] == [*prefix, {"field": "params"}]
-    if method == "pqn_vdn":
+    if is_pqn_method(method):
         return path[:4] == [*prefix, {"field": "network"}]
     return path[:3] == prefix
 
@@ -824,7 +827,7 @@ def _actor_payload(state: Tree, method: str = "mappo") -> Tree:
     (``_pqn_actor_item`` of the current network).
     """
     current = state.carry.history.current_variables
-    if method == "pqn_vdn":
+    if is_pqn_method(method):
         return _pqn_actor_item(current.network)
     return current.params if method == "qmix" else current
 
@@ -857,7 +860,7 @@ def _counters(state: Tree, games: int, method: str) -> dict[str, int]:
         "updates": int(state.completed_updates),
         "env_steps": int(state.carry.progress.rounds) * games,
     }
-    if method in ("qmix", "pqn_vdn"):
+    if method in Q_METHODS:
         counters["completed_blocks"] = int(state.completed_blocks)
         counters["learning_blocks"] = int(state.learning_blocks)
     return counters
@@ -992,14 +995,15 @@ def _check_method_settings(
 ) -> None:
     """Refuse settings objects that belong to another method.
 
-    qmix may be given only for "qmix" and pqn only for "pqn_vdn". Raises
+    qmix may be given only for "qmix" and pqn only for PQN methods ("pqn_vdn"
+    or "pqn_iql"). Raises
     ValueError naming the method family ("PPO checkpoints take no QMIX
     settings" keeps its historical words). Reads and writes nothing.
     """
     family = "PPO" if is_ppo_method(method) else method.upper().replace("_", "-")
     if method != "qmix" and qmix is not None:
         raise ValueError(f"{family} checkpoints take no QMIX settings")
-    if method != "pqn_vdn" and pqn is not None:
+    if not is_pqn_method(method) and pqn is not None:
         raise ValueError(f"{family} checkpoints take no PQN settings")
 
 
@@ -1284,7 +1288,7 @@ def save_checkpoint(
         save is refused before any file changes.
         The default's frame is "left".
     method : {"mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac", "qmix", \
-"pqn_vdn"}, default="mappo"
+"pqn_vdn", "pqn_iql"}, default="mappo"
         Static learner method, matching metadata.config.method and the complete
         numerical state. Missing historical config method means MAPPO. Conflicts
         fail before obtaining a writer token or writing any payload.
@@ -1294,10 +1298,10 @@ def save_checkpoint(
         and validate_qmix_learner checks the state with it. It must be None
         for other methods, whose ppo argument is ignored for QMIX.
     pqn : PQNConfig or None, default=None
-        PQN-VDN settings; None means DEFAULT_PQN_CONFIG. Used only when
-        method is "pqn_vdn": every field must equal the saved config's "pqn"
-        block, and validate_pqn_learner checks the state with it. It must be
-        None for other methods.
+        PQN settings; None means DEFAULT_PQN_CONFIG. Used only when
+        method is "pqn_vdn" or "pqn_iql": every field must equal the saved
+        config's "pqn" block, and validate_pqn_learner checks the state with
+        it. It must be None for other methods.
 
     Returns
     -------
@@ -1356,7 +1360,7 @@ def save_checkpoint(
             qmix=settings,
             recheck_installed_content=False,
         )
-    elif method == "pqn_vdn":
+    elif is_pqn_method(method):
         from marl_battlegrounds.training.pqn_learner import validate_pqn_learner
 
         chosen = DEFAULT_PQN_CONFIG if pqn is None else pqn
@@ -1366,6 +1370,7 @@ def save_checkpoint(
             cast("PQNLearnerState", state),
             pqn=chosen,
             recheck_installed_content=False,
+            independent=method == "pqn_iql",
         )
     else:
         from marl_battlegrounds.training.learner import validate_learner
@@ -1602,7 +1607,7 @@ def restore_checkpoint(
         is refused before arrays are read. The default's frame is "left", so a
         checkpoint trained in "world" needs the matching config passed here.
     method : {"mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac", "qmix", \
-"pqn_vdn"}, default="mappo"
+"pqn_vdn", "pqn_iql"}, default="mappo"
         Static requested method. It must agree with saved/expected config and
         the model schema before any numerical arrays are restored. Missing
         historical config method means MAPPO, never a guess from array shapes.
@@ -1613,8 +1618,8 @@ def restore_checkpoint(
         possible for these settings (``_check_qmix_counters``), all before any
         array is read. It must be None for other methods.
     pqn : PQNConfig or None, default=None
-        PQN-VDN settings (None means DEFAULT_PQN_CONFIG), used only for
-        "pqn_vdn", with the same metadata-only checks: scale, frame, every
+        PQN settings (None means DEFAULT_PQN_CONFIG), used only for
+        "pqn_vdn" and "pqn_iql", with the same metadata-only checks: scale, frame, every
         field of the saved "pqn" block, and counters that describe a reachable
         boundary of the collection's total (``_check_pqn_counters``). The
         actor item is reinserted into the full state by name (parameters,
@@ -1742,7 +1747,7 @@ def restore_checkpoint(
             collection.schedule.num_envs,
             continuation=schedule_continuation(collection.schedule),
         )
-    elif method == "pqn_vdn":
+    elif is_pqn_method(method):
         if _actor_input_scale(details) != chosen.input_scale:
             raise ValueError("Checkpoint input_scale differs from PQN settings")
         if _actor_spawn_frame(details) != chosen.spawn_frame:
@@ -1828,7 +1833,7 @@ def restore_checkpoint(
     # A PQN-VDN item's leaves are in sorted-key order (statistics first); the
     # full state holds the network in NamedTuple order, so rebuild it by name.
     actor_leaves = iter(
-        jax.tree.leaves(_pqn_network(actor) if method == "pqn_vdn" else actor)
+        jax.tree.leaves(_pqn_network(actor) if is_pqn_method(method) else actor)
     )
     neutral = neutral_objective_fields(host=True)
     leaves: list[Any] = []
@@ -1887,10 +1892,15 @@ def restore_checkpoint(
         validate_qmix_learner(
             collection, cast("QMIXLearnerState", state), qmix=settings
         )
-    elif method == "pqn_vdn":
+    elif is_pqn_method(method):
         from marl_battlegrounds.training.pqn_learner import validate_pqn_learner
 
-        validate_pqn_learner(collection, cast("PQNLearnerState", state), pqn=chosen)
+        validate_pqn_learner(
+            collection,
+            cast("PQNLearnerState", state),
+            pqn=chosen,
+            independent=method == "pqn_iql",
+        )
     else:
         from marl_battlegrounds.training.learner import validate_learner
 
@@ -2069,7 +2079,7 @@ def _actor_template(
     ----------
     method : str, default="mappo"
         Training method: "mappo", "ippo", "ff_mappo", "ff_ippo", "happo",
-        "tarmac", "qmix" or "pqn_vdn". TarMAC's tree is TarMACActor's.
+        "tarmac", "qmix", "pqn_vdn" or "pqn_iql". TarMAC's tree is TarMACActor's.
     actor_input_schema : int, default=ACTOR_INPUT_SCHEMA_VERSION
         2 for 5,165-feature actors, which every mode records (the default), or
         1 for actors saved before Red Zone (5,164 features).
@@ -2118,13 +2128,13 @@ def _actor_template(
         or actor_input_schema not in ACTOR_FEATURE_SIZES
     ):
         raise ValueError("actor_input_schema must be 1 or 2.")
-    if _pqn_normalization(normalization) != "batch_norm" and method != "pqn_vdn":
-        raise ValueError("Only PQN-VDN models have a normalization choice")
+    if _pqn_normalization(normalization) != "batch_norm" and not is_pqn_method(method):
+        raise ValueError("Only PQN models have a normalization choice")
     if tarmac_message_rounds(message_rounds) != 1 and method != "tarmac":
         raise ValueError("Only TarMAC models have message rounds")
     if method == "qmix":
         template = qmix_actor_template(QMIXConfig(parameter_sharing=sharing))
-    elif method == "pqn_vdn":
+    elif is_pqn_method(method):
         template = _pqn_actor_item(
             pqn_actor_template(parameter_sharing=sharing, normalization=normalization)
         )
@@ -2179,7 +2189,7 @@ def _check_actor_provenance(metadata: object, method: str) -> dict[str, Any]:
         raise ValueError("Actor run ID must be nonempty")
     counts = (
         ("seed", "env_steps", "optimizer_steps")
-        if method in ("qmix", "pqn_vdn")
+        if method in Q_METHODS
         else (
             "seed",
             "env_steps",
@@ -2272,7 +2282,7 @@ def export_system(
         world exports keep their historical description bytes. PQN-VDN
         exports always write the frame.
     method : {"mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac", "qmix", \
-"pqn_vdn"}, default="mappo"
+"pqn_vdn", "pqn_iql"}, default="mappo"
         Method that trained these weights. Its model schema is the export's
         sole method authority. Equal actor shapes/bytes do not make different
         methods interchangeable; an existing different-method path is rejected.
@@ -2341,8 +2351,8 @@ def export_system(
     method = validate_training_method(method)
     sharing = _parameter_sharing(parameter_sharing)
     normalization = _pqn_normalization(normalization)
-    if normalization != "batch_norm" and method != "pqn_vdn":
-        raise ValueError("Only PQN-VDN models have a normalization choice")
+    if normalization != "batch_norm" and not is_pqn_method(method):
+        raise ValueError("Only PQN models have a normalization choice")
     messages = tarmac_messages(messages)
     if messages != "attention" and method != "tarmac":
         raise ValueError("Only TarMAC models have a messages choice")
@@ -2360,9 +2370,10 @@ def export_system(
             f"The weights have {_tarmac_rounds(actor_variables)} message rounds; "
             f"message_rounds is {message_rounds}"
         )
-    if method == "pqn_vdn":
+    if is_pqn_method(method):
         if not isinstance(cast(object, actor_variables), PQNInferenceVariables):
-            raise TypeError("A PQN-VDN export takes PQNInferenceVariables")
+            label = "PQN-IQL" if method == "pqn_iql" else "PQN-VDN"
+            raise TypeError(f"A {label} export takes PQNInferenceVariables")
         actor_variables = _pqn_actor_item(actor_variables)
     input_scale = _input_scale(input_scale)
     spawn_frame = _spawn_frame(spawn_frame)
@@ -2391,10 +2402,11 @@ def export_system(
         bool(jnp.all(jnp.isfinite(value))) for value in jax.tree.leaves(actor_variables)
     ):
         raise ValueError("Actor variables must be finite")
-    if method == "pqn_vdn" and not _nonnegative_variances(
+    if is_pqn_method(method) and not _nonnegative_variances(
         actor_variables["batch_stats"]
     ):
-        raise ValueError("A PQN-VDN running variance is negative")
+        label = "PQN-IQL" if method == "pqn_iql" else "PQN-VDN"
+        raise ValueError(f"A {label} running variance is negative")
     target = Path(destination).absolute()
     parent = _directory(target.parent)
     digest = tree_digest(actor_variables)
@@ -2445,10 +2457,10 @@ def export_system(
             details["agent_model"] = saved_agent_model(agent_model)
         if active_hyper is not None:
             details["hypermarl"] = saved_hypermarl(active_hyper)
-        if method in ("qmix", "pqn_vdn"):
+        if method in Q_METHODS:
             details["epsilon"] = 0.0
             details["tie_rule"] = QMIX_TIE_RULE
-        if spawn_frame != "world" or method == "pqn_vdn":
+        if spawn_frame != "world" or is_pqn_method(method):
             details["spawn_frame"] = spawn_frame
         details["checkpoint_id"] = sha256(_json_bytes(details)).hexdigest()
         _atomic_json(temporary / _ACTOR_DESCRIPTION, details)
@@ -2546,7 +2558,7 @@ def export_actor(
                 else details["collection"].get("pinned_opponent")
             ),
         }
-        if method in ("qmix", "pqn_vdn"):
+        if method in Q_METHODS:
             context["optimizer_steps"] = details["counters"]["updates"]
         actor = {
             "schema_version": details["schema_version"],
@@ -2580,9 +2592,9 @@ def export_actor(
         active_hyper = _actor_hypermarl(details)
         if active_hyper is not None:
             actor["hypermarl"] = saved_hypermarl(active_hyper)
-        if method in ("qmix", "pqn_vdn"):
+        if method in Q_METHODS:
             actor.update(epsilon=0.0, tie_rule=QMIX_TIE_RULE)
-        if frame != "world" or method == "pqn_vdn":
+        if frame != "world" or is_pqn_method(method):
             actor["spawn_frame"] = frame
         actor["checkpoint_id"] = sha256(_json_bytes(actor)).hexdigest()
         _check_actor_origin(actor, details)
@@ -2652,10 +2664,10 @@ def artifact_identity(path: str | Path) -> dict[str, Any]:
         schema (1 for artifacts saved before Red Zone, whose identities keep
         their original bytes). seed and env_steps come from an export's
         metadata or a learner's config and counters; seed may be None. PPO
-        results carry no separate method field. QMIX and PQN-VDN results add
-        "method" ("qmix" or "pqn_vdn") and the integer "optimizer_steps" (the
-        export's recorded count, or a learner's saved "updates" counter),
-        which validation summaries and selection use.
+        results carry no separate method field. QMIX, PQN-VDN and PQN-IQL
+        results add "method" ("qmix", "pqn_vdn" or "pqn_iql") and the integer
+        "optimizer_steps" (the export's recorded count, or a learner's saved
+        "updates" counter), which validation summaries and selection use.
 
     Raises
     ------
@@ -2805,8 +2817,9 @@ def _actor_system(details: dict[str, Any], actor: Tree) -> System:
         bool(jnp.all(jnp.isfinite(value))) for value in jax.tree.leaves(actor)
     ):
         raise ValueError("Restored actor is nonfinite or its digest differs")
-    if method == "pqn_vdn" and not _nonnegative_variances(actor["batch_stats"]):
-        raise ValueError("A PQN-VDN running variance is negative")
+    if is_pqn_method(method) and not _nonnegative_variances(actor["batch_stats"]):
+        label = "PQN-IQL" if method == "pqn_iql" else "PQN-VDN"
+        raise ValueError(f"A {label} running variance is negative")
     display_name = details.get("metadata", {}).get("display_name")
     if not isinstance(display_name, str) or not display_name.strip():
         display_name = None
@@ -2821,10 +2834,10 @@ def _actor_system(details: dict[str, Any], actor: Tree) -> System:
             actor_input_schema=schema,
             parameter_sharing=sharing,
         )
-    if method == "pqn_vdn":
+    if is_pqn_method(method):
         return make_pqn_system(
             _pqn_network(actor),
-            name=display_name or "PQN-VDN",
+            name=display_name or ("PQN-IQL" if method == "pqn_iql" else "PQN-VDN"),
             epsilon=0.0,
             checkpoint=_inference_digest(details),
             input_scale=_actor_input_scale(details),
@@ -2983,8 +2996,8 @@ def checkpoint_dependencies(method: str = "mappo") -> dict[str, str]:
     Parameters
     ----------
     method : {"mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac", "qmix", \
-"pqn_vdn"}, default="mappo"
-        Training method. QMIX also records Flashbax; PPO and PQN-VDN record
+"pqn_vdn", "pqn_iql"}, default="mappo"
+        Training method. QMIX also records Flashbax; PPO and PQN record
         exactly the historical set, so PPO identities keep their bytes.
 
     Returns
