@@ -2085,8 +2085,8 @@ def _actor_template(
         1 for actors saved before Red Zone (5,164 features).
     parameter_sharing : {"all", "class", "none"}, default="all"
         Actor weight ownership; grouped modes add a leading axis of five.
-    normalization : {"batch_norm", "layer_norm"}, default="batch_norm"
-        PQN-VDN hidden-layer normalization, which changes its parameter and
+    normalization : {"batch_norm", "layer_norm", "all_layer_norm"}, default="batch_norm"
+        PQN-VDN or PQN-IQL normalization, which changes its parameter and
         statistic layout. Other methods accept only "batch_norm".
     message_rounds : {1, 2}, default=1
         TarMAC's message rounds; 2 adds the second round's layer. Other
@@ -2291,11 +2291,12 @@ def export_system(
     parameter_sharing : {"all", "class", "none"}, default="all"
         Actor weight ownership used in training. Only grouped modes write a
         "parameter_sharing" key.
-    normalization : {"batch_norm", "layer_norm"}, default="batch_norm"
-        PQN-VDN hidden-layer normalization used in training
-        (``PQNConfig.normalization``). Only "layer_norm" writes a
-        "normalization" key, so BatchNorm exports keep their historical
-        description bytes. Other methods accept only "batch_norm".
+    normalization : {"batch_norm", "layer_norm", "all_layer_norm"}, default="batch_norm"
+        PQN-VDN or PQN-IQL normalization used in training
+        (``PQNConfig.normalization``). Non-default choices ("layer_norm" and
+        "all_layer_norm") write a "normalization" key, so BatchNorm exports
+        keep their historical description bytes. Other methods accept only
+        "batch_norm".
     task : str, default="tdm"
         The training run's mode name, as TrainConfig.task holds it. The
         description records that task's schemas (checkpoint_schemas), so a

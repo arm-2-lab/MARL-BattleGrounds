@@ -416,13 +416,14 @@ def _actor_parameter_sharing(details: dict[str, Any]) -> str:
 
 
 def _actor_normalization(details: dict[str, Any]) -> str:
-    """Read a saved PQN-VDN hidden-layer normalization; absence is "batch_norm".
+    """Read a saved PQN normalization; absence is "batch_norm".
 
     details is a checked actor or learner description. Actor exports carry an
-    explicit "normalization" key only for "layer_norm"; learner checkpoints
-    read their config's "pqn" block. Every saved model without the key (all
-    PPO and QMIX models and PQN-VDN models from before the option) used the
-    original layout, "batch_norm". Raises ValueError for an unknown value.
+    explicit "normalization" key for non-default choices ("layer_norm" or
+    "all_layer_norm"); learner checkpoints read their config's "pqn" block.
+    Every saved model without the key (all PPO and QMIX models and PQN models
+    from before the option) used the original layout, "batch_norm". Raises
+    ValueError for an unknown value.
     """
     value = (
         details.get("normalization", "batch_norm")
@@ -1086,8 +1087,8 @@ def _inference_digest(details: dict[str, Any]) -> str:
     identity for the same Q-network. PQN-VDN uses a version-1
     pqn_vdn_inference envelope with the same greedy fields; its actor_digest
     covers the parameters and the BatchNorm statistics, so a statistics-only
-    change is a different System. A PQN-VDN "layer_norm" model also binds
-    "normalization": "layer_norm" in its envelope; "batch_norm" adds no key,
+    change is a different System. A PQN "layer_norm" or "all_layer_norm" model
+    also binds its "normalization" key in its envelope; "batch_norm" adds no key,
     so every earlier identity is unchanged. A TarMAC model trained with "mean"
     or "blocked" binds "messages" in its ppo_inference envelope the same way,
     so equal weights played with different message choices are different

@@ -1993,6 +1993,8 @@ def _train(
                 and config.ppo.hypermarl.enabled
             ):
                 initial["hypermarl"] = saved_hypermarl(config.ppo.hypermarl)
+            if config.pqn is not None and config.pqn.normalization != "batch_norm":
+                initial["normalization"] = config.pqn.normalization
             if not is_ppo_method(config.method):
                 initial.update(epsilon=0.0, tie_rule=QMIX_TIE_RULE)
             initial_digest = checkpoints._inference_digest(initial)  # pyright: ignore[reportPrivateUsage]
@@ -4504,8 +4506,8 @@ class _Run:
     def actor(self) -> Path:
         """Export this boundary's exact actor; reuse an identical existing artifact.
 
-        A QMIX export holds only the Q-network parameters and a PQN-VDN export
-        only the network's parameters and statistics; both play greedily and
+        A QMIX export holds only the Q-network parameters and a PQN-VDN or PQN-IQL
+        export only the network's parameters and statistics; both play greedily and
         record the optimizer steps behind them. A checked input artifact may move;
         reusing this actor preserves its original provenance and never rewrites it.
         """
@@ -5747,7 +5749,7 @@ class _Run:
         }
 
     def _count_pqn_block(self, result: Any) -> None:  # noqa: ANN401
-        """Add one accepted PQN-VDN block to the exact host totals.
+        """Add one accepted PQN-VDN or PQN-IQL block to the exact host totals.
 
         result is the host copy of a PQNUpdateResult. Every accepted block
         adds one completed block; a learning block (performed) also adds a
@@ -5782,7 +5784,7 @@ class _Run:
             ]
 
     def _pqn_row(self, result: Any, seconds: float) -> dict[str, Any]:  # noqa: ANN401
-        """Build one PQN-VDN training-log row from host totals and a block result.
+        """Build one PQN-VDN or PQN-IQL training-log row from host totals and a block.
 
         Parameters
         ----------

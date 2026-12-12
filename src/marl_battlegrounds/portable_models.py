@@ -835,7 +835,7 @@ def _finish(
 
 
 class _PQNRow:
-    """Build PQN-VDN's per-agent network: PQNNetwork's shared path, any slot count."""
+    """Build PQN-VDN and PQN-IQL's shared per-agent network for any slot count."""
 
     @staticmethod
     @functools.cache
@@ -1025,7 +1025,7 @@ def _builtin_decide(method: str, settings: Mapping[str, Any]) -> _Decide:
             mask: ActionMask,
             key: Array,
         ) -> tuple[ActorAction, tuple[Array, ...], Array]:
-            """Choose one greedy PQN-VDN action; an unused slot gets zero memory."""
+            """Choose one greedy PQN-VDN or PQN-IQL action; unused slots stay zero."""
             del key
             # A roster member (alive or dead) has a class; an unused slot's view is
             # all zero.
@@ -1489,7 +1489,8 @@ def export_model(source: Policy | str | Path, path: str | Path) -> Path:
     ----------
     source : Policy, str or Path
         Either a saved built-in actor folder (recurrent or feedforward MAPPO
-        or IPPO, QMIX or PQN-VDN) or a JAX ``Policy``: a per-agent function
+        or IPPO, HAPPO, TarMAC, QMIX, PQN-VDN or PQN-IQL) or a JAX ``Policy``:
+        a per-agent function
         ``apply(variables, carry, actor_input, action_mask, key)`` with fixed
         memory shapes. A Policy's ``variables`` and ``initial_carry`` become
         the file's weights and starting memory.

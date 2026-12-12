@@ -1003,7 +1003,7 @@ Every command returns 0 on success, 1 when the work fails for a stated reason (p
 
 | Command | What It Does |
 |---|---|
-| `python -m marl_battlegrounds train` | Run or resume a declared PPO, QMIX or PQN-VDN experiment |
+| `python -m marl_battlegrounds train` | Run or resume a declared PPO, QMIX, PQN-VDN or PQN-IQL experiment |
 | `python -m marl_battlegrounds runs` | Find saved training runs and study cases |
 | `python -m marl_battlegrounds analyze-training` | Plot saved training and validation results |
 | `python -m marl_battlegrounds reselect-checkpoint` | Write a separate checkpoint decision from saved validation |

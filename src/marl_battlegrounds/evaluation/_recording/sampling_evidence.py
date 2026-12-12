@@ -274,8 +274,8 @@ def method_sampling_fact(method: object) -> Record:
     greedy PPO hook (``make_ppo_system(greedy=True)``) is deterministic. A
     System that ``portable_models.load_portable_model`` built from a file of a
     built-in family gets that family's answer from ``portable_models`` (PPO
-    families sample; QMIX and PQN-VDN files are greedy); a file made from a
-    Policy stays unknown.
+    families sample; QMIX, PQN-VDN and PQN-IQL files are greedy); a file made
+    from a Policy stays unknown.
 
     Return a small record with lower-case determinism and a plain source basis.
     Unknown or host methods return unknown. Adapter policies are checked one by
@@ -360,6 +360,7 @@ def method_sampling_fact(method: object) -> Record:
             "_pqn_actor_apply",
             "_schema_1_pqn_actor_apply",
             "_layer_norm_pqn_actor_apply",
+            "_all_layer_norm_pqn_actor_apply",
         ),
         "ppo": (
             "_scaled_actor_apply",
@@ -370,6 +371,12 @@ def method_sampling_fact(method: object) -> Record:
     }[family]
     known = any(
         method.apply is getattr(module, name)(scale, frame_name) for name in hooks
+    )
+    sharing = defaults.get("parameter_sharing_index")
+    sharing_name = (
+        module._PARAMETER_SHARING[sharing]
+        if type(sharing) is int and 0 <= sharing < len(module._PARAMETER_SHARING)
+        else None
     )
     if family == "ppo":
         recurrent = method.init is module._initial_actor_memory
@@ -386,12 +393,35 @@ def method_sampling_fact(method: object) -> Record:
                 "determinism": "stochastic",
                 "basis": "Exact installed sampled PPO actor hooks",
             }
-        sharing = defaults.get("parameter_sharing_index")
         memory = defaults.get("recurrent_actor")
         messages = defaults.get("messages_index")
         if (
-            type(sharing) is int
-            and 0 <= sharing < len(module._PARAMETER_SHARING)
+            sharing_name is not None
+            and type(memory) is bool
+            and method.init is (module._initial_actor_memory if memory else None)
+            and method.apply
+            is module._grouped_ppo_actor_apply(scale, frame_name, sharing_name, memory)
+        ):
+            return {
+                "determinism": "stochastic",
+                "basis": "Exact installed sampled grouped PPO actor hook",
+            }
+        tarmac_messages = defaults.get("tarmac_messages_index")
+        if (
+            type(tarmac_messages) is int
+            and 0 <= tarmac_messages < len(module.TARMAC_MESSAGES)
+            and method.init is module._initial_actor_memory
+            and method.apply
+            is module._tarmac_actor_apply(
+                scale, frame_name, module.TARMAC_MESSAGES[tarmac_messages]
+            )
+        ):
+            return {
+                "determinism": "stochastic",
+                "basis": "Exact installed sampled TarMAC PPO actor hook",
+            }
+        if (
+            sharing_name is not None
             and type(memory) is bool
             and type(messages) is int
             and -1 <= messages < len(module.TARMAC_MESSAGES)
@@ -400,7 +430,7 @@ def method_sampling_fact(method: object) -> Record:
             is module._greedy_actor_apply(
                 scale,
                 frame_name,
-                module._PARAMETER_SHARING[sharing],
+                sharing_name,
                 memory,
                 None if messages < 0 else module.TARMAC_MESSAGES[messages],
             )
@@ -427,6 +457,19 @@ def method_sampling_fact(method: object) -> Record:
                 ),
             }
         return unknown
+    if not known and sharing_name is not None:
+        grouped_hooks = {
+            "qmix": ("_grouped_qmix_actor_apply",),
+            "pqn": (
+                "_grouped_pqn_actor_apply",
+                "_grouped_layer_norm_pqn_actor_apply",
+                "_grouped_all_layer_norm_pqn_actor_apply",
+            ),
+        }[family]
+        known = any(
+            method.apply is getattr(module, name)(scale, frame_name, sharing_name)
+            for name in grouped_hooks
+        )
     initializer = "_initial_q_memory" if family == "qmix" else "_initial_pqn_memory"
     variables_type = "QMIXActorVariables" if family == "qmix" else "PQNActorVariables"
     if (

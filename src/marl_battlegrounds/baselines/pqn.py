@@ -840,9 +840,9 @@ def _network_variables(
 
     parameter_sharing selects one shared network or five independently keyed
     groups, adding one leading axis to parameters and statistics.
-    normalization ("batch_norm" or "layer_norm") picks the hidden layers'
-    normalization and so the parameter and statistic layout; the Dense, GRU
-    and input BatchNorm values from one key are the same for both.
+    normalization ("batch_norm", "layer_norm" or "all_layer_norm") picks the
+    network's normalization and so the parameter and statistic layout;
+    "all_layer_norm" replaces the input BatchNorm with LayerNorm as well.
     key is a typed Threefry key and input_scale the network's finite positive
     feature multiplier (it changes no parameter shape or value). features is
     the input width, ACTOR_FEATURE_SIZE (5,165) by default; the donor
@@ -1005,9 +1005,10 @@ def pqn_actor_template(
 
     parameter_sharing is all (the unchanged default), class or none. The latter
     two add a leading group axis of five to every parameter/statistic leaf.
-    normalization is "batch_norm" (the unchanged default) or "layer_norm",
-    which has LayerNorm parameters and no hidden-layer statistics. Raises
-    ValueError for an unknown value of either.
+    normalization is "batch_norm" (the unchanged default), "layer_norm"
+    (LayerNorm hidden layers with input BatchNorm statistics), or
+    "all_layer_norm" (LayerNorm on input and hidden layers with empty
+    BatchNorm statistics). Raises ValueError for an unknown value of either.
 
     Returns
     -------

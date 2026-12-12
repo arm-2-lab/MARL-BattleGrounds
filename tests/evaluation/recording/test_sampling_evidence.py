@@ -129,24 +129,79 @@ def test_method_facts_use_real_hooks_and_frozen_exploration_not_names() -> None:
         == "unknown"
     )
     for method in ("mappo", "ippo", "ff_mappo", "ff_ippo"):
+        for sharing in ("all", "class", "none"):
+            assert (
+                method_sampling_fact(
+                    ppo.make_ppo_system({}, method=method, parameter_sharing=sharing)
+                )["determinism"]
+                == "stochastic"
+            )
+            assert (
+                method_sampling_fact(
+                    ppo.make_ppo_system(
+                        {}, method=method, parameter_sharing=sharing, greedy=True
+                    )
+                )["determinism"]
+                == "deterministic"
+            )
+    for sharing in ("class", "none"):
         assert (
-            method_sampling_fact(ppo.make_ppo_system({}, method=method))["determinism"]
+            method_sampling_fact(
+                ppo.make_ppo_system({}, method="happo", parameter_sharing=sharing)
+            )["determinism"]
             == "stochastic"
+        )
+        assert (
+            method_sampling_fact(
+                ppo.make_ppo_system(
+                    {}, method="happo", parameter_sharing=sharing, greedy=True
+                )
+            )["determinism"]
+            == "deterministic"
+        )
+    for messages in ("attention", "blocked"):
+        assert (
+            method_sampling_fact(
+                ppo.make_ppo_system({}, method="tarmac", messages=messages)
+            )["determinism"]
+            == "stochastic"
+        )
+        assert (
+            method_sampling_fact(
+                ppo.make_ppo_system({}, method="tarmac", messages=messages, greedy=True)
+            )["determinism"]
+            == "deterministic"
         )
 
     def unknown_apply(*args: object) -> NoReturn:
         raise AssertionError("Classification must not call the unknown method")
 
-    for greedy, exploring in (
+    q_pairs = [
         (
-            qmix.make_qmix_system({}, epsilon=0.0),
-            qmix.make_qmix_system({}, epsilon=0.1),
-        ),
+            qmix.make_qmix_system({}, parameter_sharing=sharing, epsilon=0.0),
+            qmix.make_qmix_system({}, parameter_sharing=sharing, epsilon=0.1),
+        )
+        for sharing in ("all", "class", "none")
+    ]
+    pqn_pairs = [
         (
-            pqn.make_pqn_system(pqn.PQNInferenceVariables({}, {}), epsilon=0.0),
-            pqn.make_pqn_system(pqn.PQNInferenceVariables({}, {}), epsilon=0.1),
-        ),
-    ):
+            pqn.make_pqn_system(
+                pqn.PQNInferenceVariables({}, {}),
+                normalization=norm,
+                parameter_sharing=sharing,
+                epsilon=0.0,
+            ),
+            pqn.make_pqn_system(
+                pqn.PQNInferenceVariables({}, {}),
+                normalization=norm,
+                parameter_sharing=sharing,
+                epsilon=0.05,
+            ),
+        )
+        for norm in ("batch_norm", "layer_norm", "all_layer_norm")
+        for sharing in ("all", "class", "none")
+    ]
+    for greedy, exploring in (*q_pairs, *pqn_pairs):
         assert method_sampling_fact(greedy)["determinism"] == "deterministic"
         assert method_sampling_fact(exploring)["determinism"] == "stochastic"
         unknown = replace(greedy, apply=unknown_apply, name="An unrelated label")
