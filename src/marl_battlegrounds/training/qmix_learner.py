@@ -23,7 +23,7 @@ Requires the training extra.
 """
 
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from typing import Any, NamedTuple, cast
 
@@ -122,6 +122,7 @@ from marl_battlegrounds.training.learner import (
     LEARNER_ERROR_NONFINITE_BATCH,
     LEARNER_ERROR_NONFINITE_UPDATE,
     UpdateSummary,
+    _all_inexact_finite,  # pyright: ignore[reportPrivateUsage]
     _array,  # pyright: ignore[reportPrivateUsage]
     _cond,  # pyright: ignore[reportPrivateUsage]
     _finite,  # pyright: ignore[reportPrivateUsage]
@@ -1450,7 +1451,7 @@ def _qmix_spec(qmix: QMIXConfig, training_state_schema: int) -> QMIXTrainState:
     return cast(QMIXTrainState, jax.eval_shape(build, jax.random.key(0)))
 
 
-_saved_boundary_valid = cast(Callable[[QMIXLearnerState], Array], jax.jit(_finite))
+_saved_boundary_valid = _all_inexact_finite
 
 
 def _epsilon_matches(value: float, rounds: int, games: int, qmix: QMIXConfig) -> bool:

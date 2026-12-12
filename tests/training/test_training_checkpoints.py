@@ -48,6 +48,9 @@ Artifact relocation keeps historical exposure only with the same checked receipt
 and exact inference registration. Changed or missing receipts do not bypass checks.
 A carry saved before the reward component totals restores without migration. A
 reward's carry_steps counter is saved with the carry: a nonzero counter restores
+cleanly. Boundary finiteness and value-normalization admission run per-leaf
+without compiling a monolithic graph over large frozen pools, while still
+rejecting NaN, Inf, and invalid normalization statistics.
 exactly into a template whose counter is zero, as a resume does.
 """
 
@@ -2567,3 +2570,49 @@ def test_undrained_component_window_restores_with_saved_shape(
                     method="ff_ippo",
                 )
         assert _files(tmp_path) == before
+
+
+def test_saved_boundary_valid_checks_finiteness_and_value_norm_without_jit() -> None:
+    from typing import NamedTuple
+
+    from marl_battlegrounds.baselines.ppo import ValueNormState
+    from marl_battlegrounds.training.learner import (
+        _all_inexact_finite,  # pyright: ignore[reportPrivateUsage]
+        _saved_boundary_valid,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    class _DummyState(NamedTuple):
+        data: dict[str, jax.Array]
+        value_norm: ValueNormState | None
+
+    good_norm = ValueNormState(
+        running_mean=jnp.float32(0.5),
+        running_mean_sq=jnp.float32(1.0),
+        debiasing_term=jnp.float32(0.25),
+    )
+    zero_norm = ValueNormState(
+        running_mean=jnp.float32(0.0),
+        running_mean_sq=jnp.float32(0.0),
+        debiasing_term=jnp.float32(0.0),
+    )
+    ok_tree = {"w": jnp.ones((4, 4), dtype=jnp.float32), "i": jnp.int32(3)}
+    assert _all_inexact_finite(ok_tree) is True
+    nan_tree = {"w": jnp.array([1.0, jnp.nan], dtype=jnp.float32)}
+    inf_tree = {"w": jnp.array([1.0, jnp.inf], dtype=jnp.float32)}
+    assert _all_inexact_finite(nan_tree) is False
+    assert _all_inexact_finite(inf_tree) is False
+
+    assert _saved_boundary_valid(_DummyState(ok_tree, None)) is True  # type: ignore[arg-type]
+    assert _saved_boundary_valid(_DummyState(ok_tree, good_norm)) is True  # type: ignore[arg-type]
+    assert _saved_boundary_valid(_DummyState(ok_tree, zero_norm)) is True  # type: ignore[arg-type]
+
+    bad_norms = (
+        ValueNormState(jnp.float32(0.0), jnp.float32(-1e-3), jnp.float32(0.5)),
+        ValueNormState(jnp.float32(0.0), jnp.float32(1.0), jnp.float32(-0.1)),
+        ValueNormState(jnp.float32(0.0), jnp.float32(1.0), jnp.float32(1.1)),
+        ValueNormState(jnp.float32(0.1), jnp.float32(0.0), jnp.float32(0.0)),
+        ValueNormState(jnp.float32(0.0), jnp.float32(0.1), jnp.float32(0.0)),
+    )
+    for bad_norm in bad_norms:
+        assert _saved_boundary_valid(_DummyState(ok_tree, bad_norm)) is False  # type: ignore[arg-type]
+    assert _saved_boundary_valid(_DummyState(nan_tree, good_norm)) is False  # type: ignore[arg-type]

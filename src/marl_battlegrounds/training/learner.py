@@ -447,29 +447,70 @@ def _finite(tree: Tree) -> Array:
     return jnp.all(jnp.stack(checks)) if checks else jnp.bool_(True)
 
 
-def _valid_boundary(state: LearnerState) -> Array:
-    """Check finite leaves and possible averaging weights in one device result.
+def _all_inexact_finite(tree: Tree) -> bool:
+    """Return True when every floating-point leaf in tree is finite on the host.
 
+    Parameters
+    ----------
+    tree : PyTree
+        Learner boundary pytree, which may hold thousands of frozen opponent
+        and partner weight arrays.
+
+    Returns
+    -------
+    bool
+        True when every inexact array leaf contains only finite values.
+
+    Notes
+    -----
+    Evaluates per-leaf reductions eagerly followed by one batched host transfer
+    so save/restore boundary admission never compiles a monolithic
+    multi-thousand-node CUDA graph over frozen opponent and partner pools.
+    """
+    checks = [
+        jnp.all(jnp.isfinite(value))
+        for value in jax.tree.leaves(tree)
+        if jnp.issubdtype(value.dtype, jnp.inexact)
+    ]
+    return all(bool(ok) for ok in jax.device_get(checks))
+
+
+def _saved_boundary_valid(state: LearnerState) -> bool:
+    """Check finite leaves and value-normalization invariants on the host.
+
+    Parameters
+    ----------
+    state : LearnerState
+        Complete PPO learner boundary to admit before saving or after loading.
+
+    Returns
+    -------
+    bool
+        True when every floating-point leaf is finite and any enabled
+        value-normalization statistics satisfy their nonnegativity and
+        zero-weight invariants.
+
+    Notes
+    -----
     Saved normalization statistics must have nonnegative mean-square and a
     weight between zero and one. Zero weight means no samples, so both sums
-    must also be zero. Shapes are checked separately before this compiled call.
+    must also be zero. Shapes are checked separately before this call.
     """
-    valid = _finite(state)
+    if not _all_inexact_finite(state):
+        return False
     norm = state.value_norm
     if norm is not None:
-        valid &= (
-            (norm.running_mean_sq >= 0)
-            & (norm.debiasing_term >= 0)
-            & (norm.debiasing_term <= 1)
-            & (
-                (norm.debiasing_term > 0)
-                | ((norm.running_mean == 0) & (norm.running_mean_sq == 0))
-            )
+        mean, mean_sq, weight = jax.device_get(
+            (norm.running_mean, norm.running_mean_sq, norm.debiasing_term)
         )
-    return valid
-
-
-_saved_boundary_valid = cast(Callable[[LearnerState], Array], jax.jit(_valid_boundary))
+        m_val, ms_val, w_val = float(mean), float(mean_sq), float(weight)
+        if not (
+            ms_val >= 0.0
+            and 0.0 <= w_val <= 1.0
+            and (w_val > 0.0 or (m_val == 0.0 and ms_val == 0.0))
+        ):
+            return False
+    return True
 
 
 def _ppo_state(
@@ -1751,8 +1792,8 @@ default="mappo"
     ):
         _array(actual, expected.shape, expected.dtype, "Learner network/optimizer leaf")
     # Save/restore admission checks the whole numerical boundary, including
-    # frozen opponents and game/observation state, in one device reduction.
-    if not bool(_saved_boundary_valid(state)):
+    # frozen opponents and game/observation state, via eager per-leaf reductions.
+    if not _saved_boundary_valid(state):
         raise ValueError(
             "Learner contains nonfinite values or invalid normalization statistics"
         )

@@ -114,6 +114,7 @@ from marl_battlegrounds.training.learner import (
     LEARNER_ERROR_NONFINITE_BATCH,
     LEARNER_ERROR_NONFINITE_UPDATE,
     UpdateSummary,
+    _all_inexact_finite,  # pyright: ignore[reportPrivateUsage]
     _array,  # pyright: ignore[reportPrivateUsage]
     _cond,  # pyright: ignore[reportPrivateUsage]
     _finite,  # pyright: ignore[reportPrivateUsage]
@@ -1740,7 +1741,7 @@ def _pqn_spec(pqn: PQNConfig, planned_learning_blocks: int) -> PQNTrainState:
     return cast(PQNTrainState, jax.eval_shape(build, jax.random.key(0)))
 
 
-_saved_boundary_valid = cast(Callable[[PQNLearnerState], Array], jax.jit(_finite))
+_saved_boundary_valid = _all_inexact_finite
 
 
 def _epsilon_matches(
