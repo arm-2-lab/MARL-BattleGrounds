@@ -734,10 +734,14 @@ def test_screen_worker_leaves_regular_progress_to_parent(
     assert stream.getvalue().count(" UTC]") == 3
 
 
-def test_panel_score_remains_visible_without_random_hook() -> None:
+def test_legacy_validation_score_does_not_print_draw_half() -> None:
     text = io_helpers.progress_text({"validation_score": 0.75})
-    assert "Average Game Score 0.750" in text
-    assert "Win = 1; Draw = 0.5; Loss = 0" in text
+    assert "Average Game Score" not in text
+    assert "Draw = 0.5" not in text
+    wdl = io_helpers.progress_text(
+        {"validation_wins": 3, "validation_draws": 4, "validation_losses": 3}
+    )
+    assert "3 Wins, 4 Draws, 3 Losses" in wdl
 
 
 _PQN = {

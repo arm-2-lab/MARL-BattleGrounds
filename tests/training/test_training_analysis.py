@@ -203,7 +203,8 @@ def test_reports_use_saved_records_keep_missing_values_and_do_not_edit_inputs(
     for path in report["artifacts"].values():
         assert Path(path).is_file()
     assert Path(report["artifacts"]["png"]).read_bytes().startswith(b"\x89PNG")
-    assert "Fixed-Panel Expected Score" in Path(report["artifacts"]["svg"]).read_text()
+    assert "Fixed-Panel Point Margin" in Path(report["artifacts"]["svg"]).read_text()
+    assert "Expected Score" not in Path(report["artifacts"]["svg"]).read_text()
     assert "failed" in Path(report["artifacts"]["summary"]).read_text()
     assert (
         "Recorded Active Time: 3.0 seconds"
@@ -1017,3 +1018,159 @@ def test_incremental_report_cache_verifies_prefix_and_rejects_nonfinite(
             _analyze_run_cached(run, output_dir=tmp_path / "out_bad", cache=None)
         with pytest.raises(ValueError, match="Invalid accepted training update"):
             list(_export_update_rows(run, include_archives=False))
+
+
+def test_draw_zero_display_and_grouping_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import marl_battlegrounds.evaluation.results as eval_results
+    from marl_battlegrounds.training.analysis import (
+        _grouping_controls,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    controls = _grouping_controls({}, [42], ["tdm-alpha"], {"A"})
+    assert controls["measure"] == "point_margin"
+
+    cell = {
+        "opponent": "tdm-alpha",
+        "map_id": 42,
+        "games": 10,
+        "wins": 3,
+        "draws": 4,
+        "losses": 3,
+        "mean_team_a_score": 12.0,
+        "mean_team_b_score": 10.0,
+        "mean_team_a_kills": 12.0,
+        "mean_team_b_kills": 10.0,
+    }
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "run_details.json").write_text(
+        json.dumps({"run_id": "r1", "config": {"method": "ff_ippo"}})
+    )
+    (run / "training_updates.jsonl").write_text(
+        json.dumps(
+            {
+                "env_steps": 10,
+                "elapsed_seconds": 1.0,
+                "task_reward_mean": 1.0,
+                "shaping_mean": 0.0,
+            }
+        )
+        + "\n"
+    )
+    (run / "run_events.jsonl").write_text("")
+    routine = {
+        "purpose": "routine",
+        "complete": True,
+        "env_steps": 10,
+        "elapsed_seconds": 1.0,
+        "checkpoint_id": "ckpt_1",
+        "panel_digest": "panel1234",
+        "score": 0.5,
+        "ci_low": 0.2,
+        "ci_high": 0.8,
+        "interval_status": "Available",
+        "cells": [cell],
+    }
+    (run / "validation_results.json").write_text(json.dumps([routine]))
+    (run / "selection.json").write_text(
+        json.dumps({**routine, "purpose": "confirmation"})
+    )
+    (run / "status.json").write_text(
+        json.dumps(
+            {
+                "status": "complete",
+                "elapsed_seconds": 1.0,
+                "wall_seconds": 1.0,
+                "final_actor": str(run / "actors" / "ckpt_1"),
+                "selected_actor": str(run / "actors" / "ckpt_1"),
+            }
+        )
+    )
+    (check,) = _progress_checks(run / "validation_results.json")
+    (opp,) = check["opponents"]
+    assert opp["win_rate"] == pytest.approx(0.3)
+    assert opp["draw_rate"] == pytest.approx(0.4)
+    assert opp["loss_rate"] == pytest.approx(0.3)
+    assert "score" not in opp
+
+    # Without saved per-game rows, no interval band is drawn and the legend says so.
+    report = analyze([run], output_dir=tmp_path / "out_no_rows")
+    summary_text = Path(report["artifacts"]["summary"]).read_text()
+    assert "3W/4D/3L (Win Rate 0.300, Wins / Games); Point Margin +2.000" in (
+        summary_text
+    )
+    assert "Confirmation score" not in summary_text
+    assert "Draw = 0" not in summary_text
+    svg_no_rows = Path(report["artifacts"]["svg"]).read_text()
+    assert "Fixed-Panel Point Margin" in svg_no_rows
+    assert "Latest W/D/L: 3/4/3 (Win Rate 0.300, Wins / Games)" in svg_no_rows
+    assert "Point-Margin Interval Unavailable" in svg_no_rows
+    assert "Expected Score" not in svg_no_rows
+    assert "Draw = 0" not in svg_no_rows
+
+    # With saved per-game rows, learning_curves computes and draws the margin interval.
+    pass_dir = run / "validation" / "routine_ckpt_1" / "opp_0" / "pass_0"
+    pass_dir.mkdir(parents=True)
+    routine_with_rows = {**routine, "pass_paths": [str(pass_dir)]}
+    routine_with_rows_2 = {
+        **routine_with_rows,
+        "checkpoint_id": "ckpt_2",
+        "env_steps": 20,
+        "elapsed_seconds": 2.0,
+    }
+    (run / "validation_results.json").write_text(
+        json.dumps([routine_with_rows, routine_with_rows_2])
+    )
+
+    class _FakeSaved:
+        status = "complete"
+
+        def iter_table(self, name: str) -> list[dict[str, np.ndarray[Any, Any]]]:
+            assert name == "episodes"
+            return [
+                {
+                    "map_id": np.array([42, 42, 42, 42, 42, 42], dtype=np.int32),
+                    "seed_id": np.array([1, 1, 2, 2, 3, 3], dtype=np.int32),
+                    "team_a_score": np.array([10, 12, 14, 16, 8, 12], dtype=np.float32),
+                    "team_b_score": np.array(
+                        [10, 10, 10, 10, 10, 10], dtype=np.float32
+                    ),
+                }
+            ]
+
+    def _fake_load_results(
+        path: str | Path, *, phase: str | None = None, pass_id: str | None = None
+    ) -> _FakeSaved:
+        del path, phase, pass_id
+        return _FakeSaved()
+
+    monkeypatch.setattr(eval_results, "load_results", _fake_load_results)
+    from marl_battlegrounds.training.analysis import (
+        _bootstrap,  # pyright: ignore[reportPrivateUsage]
+        _point_margin_interval,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    expected_bounds = _bootstrap(
+        [np.array([1.0, 5.0, 0.0], dtype=np.float64)], draws=2000, seed=19_044_001
+    )
+    assert _point_margin_interval(routine_with_rows, run) == expected_bounds
+    # Legacy (no selection_schema_version=2) pools two passes by shared seed;
+    # schema-2 without partners keeps per-opponent blocks independent.
+    pooled_row = {**routine_with_rows, "pass_paths": [str(pass_dir), str(pass_dir)]}
+    indep_row = {**pooled_row, "selection_schema_version": 2}
+    assert _point_margin_interval(pooled_row, run) == expected_bounds
+    assert _point_margin_interval(indep_row, run) == _bootstrap(
+        [
+            np.array([1.0, 5.0, 0.0], dtype=np.float64),
+            np.array([1.0, 5.0, 0.0], dtype=np.float64),
+        ],
+        draws=2000,
+        seed=19_044_001,
+    )
+    report_with_rows = analyze([run], output_dir=tmp_path / "out_with_rows")
+    svg_with_rows = Path(report_with_rows["artifacts"]["svg"]).read_text()
+    assert "Point-Margin Interval Unavailable" not in svg_with_rows
+    assert "fill-opacity: 0.15" in svg_with_rows
+    assert "stroke-opacity: 0.4" in svg_with_rows

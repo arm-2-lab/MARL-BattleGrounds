@@ -665,12 +665,6 @@ def progress_text(status: dict[str, Any]) -> str:
             f"Latest Opponent Check: {status['validation_wins']} Wins, "
             f"{status['validation_draws']} Draws, {status['validation_losses']} Losses"
         )
-    elif status.get("validation_score") is not None:
-        lines.append(
-            "Latest Opponent Check: Average Game Score "
-            f"{status['validation_score']:.3f} "
-            "(Win = 1; Draw = 0.5; Loss = 0)"
-        )
     if status.get("latest_checkpoint"):
         lines.append("Recovery: Saved Progress Is Available")
     if status.get("error"):

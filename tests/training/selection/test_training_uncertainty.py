@@ -59,7 +59,13 @@ def _run(
         "ci_low": 0.0,
         "ci_high": 1.0,
         "cells": [
-            {"map_id": map_id, "opponent": opponent, "score": score}
+            {
+                "map_id": map_id,
+                "opponent": opponent,
+                "score": score,
+                "mean_team_a_score": 10.0 * score,
+                "mean_team_b_score": 0.0,
+            }
             for (map_id, opponent), score in zip(
                 ((42, "Alpha"), (42, "Beta"), (43, "Alpha"), (43, "Beta")),
                 scores,

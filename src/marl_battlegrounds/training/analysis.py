@@ -353,6 +353,147 @@ def _mean_cell(cells: Sequence[Mapping[str, Any]], key: str) -> float | None:
     return math.fsum(cast(list[float], values)) / len(values)
 
 
+def _wdl_rates(
+    cells: Sequence[Mapping[str, Any]],
+) -> tuple[int, int, int, int, float, float, float] | None:
+    """Aggregate W/D/L counts and strict draw = 0 rates from validation cells.
+
+    Returns ``(games, wins, draws, losses, win_rate, draw_rate, loss_rate)``
+    with ``win_rate = wins / games`` (draws count as 0 wins), or ``None`` when
+    cells omit W/D/L counts or have zero games.
+    """
+    if not cells or not all(
+        all(
+            isinstance(cell.get(key), int) and not isinstance(cell.get(key), bool)
+            for key in ("games", "wins", "draws", "losses")
+        )
+        for cell in cells
+    ):
+        return None
+    games = sum(int(cell["games"]) for cell in cells)
+    if games <= 0:
+        return None
+    wins = sum(int(cell["wins"]) for cell in cells)
+    draws = sum(int(cell["draws"]) for cell in cells)
+    losses = sum(int(cell["losses"]) for cell in cells)
+    return (
+        games,
+        wins,
+        draws,
+        losses,
+        wins / games,
+        draws / games,
+        losses / games,
+    )
+
+
+def _resolve_validation_pass_dir(raw_path: object, run_dir: Path) -> Path | None:
+    """Resolve one saved validation pass directory, including moved runs."""
+    if not isinstance(raw_path, str) or not raw_path:
+        return None
+    candidate = Path(raw_path)
+    if candidate.is_dir():
+        return candidate
+    parts = candidate.parts
+    if "validation" in parts:
+        local = run_dir.joinpath(*parts[parts.index("validation") :])
+        if local.is_dir():
+            return local
+    return None
+
+
+def _point_margin_interval(
+    row: Mapping[str, Any], run_dir: Path
+) -> tuple[float, float] | None:
+    """Compute a block-bootstrap point-margin interval from saved validation rows.
+
+    Uses ``_bootstrap`` (2,000 draws by default) over seed-pair means of
+    ``team_a_score - team_b_score``: per-(opponent, map) blocks for independent
+    schema-2 panels without partners, and pooled per-map blocks across shared
+    seeds for partner/deployment or legacy tasks. Returns ``None`` when sampling
+    evidence withholds the interval, saved pass folders are unavailable, or
+    saved episode rows are incomplete or non-finite.
+    """
+    if row.get("interval_status") not in (None, "Available"):
+        return None
+    if row.get("ci_low") is None or row.get("ci_high") is None:
+        return None
+    raw_paths = row.get("pass_paths")
+    if not isinstance(raw_paths, list) or not raw_paths:
+        return None
+    pass_dirs: list[Path] = []
+    for raw_path in cast(list[object], raw_paths):
+        resolved = _resolve_validation_pass_dir(raw_path, run_dir)
+        if resolved is None:
+            return None
+        pass_dirs.append(resolved)
+    from marl_battlegrounds.evaluation.results import load_results
+
+    per_pass: list[dict[int, dict[int, list[float]]]] = []
+    for pass_dir in pass_dirs:
+        try:
+            saved = load_results(pass_dir, phase="validation")
+        except (OSError, ValueError, KeyError):
+            return None
+        if saved.status != "complete":
+            return None
+        by_map: dict[int, dict[int, list[float]]] = {}
+        try:
+            for batch in saved.iter_table("episodes"):
+                map_ids = batch["map_id"]
+                seed_ids = batch["seed_id"]
+                team_a = batch["team_a_score"]
+                team_b = batch["team_b_score"]
+                for index in range(len(map_ids)):
+                    a_val = float(team_a[index])
+                    b_val = float(team_b[index])
+                    if not (math.isfinite(a_val) and math.isfinite(b_val)):
+                        return None
+                    map_id = int(map_ids[index])
+                    seed_id = int(seed_ids[index])
+                    by_map.setdefault(map_id, {}).setdefault(seed_id, []).append(
+                        a_val - b_val
+                    )
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not by_map:
+            return None
+        per_pass.append(by_map)
+    blocks: list[np.ndarray[Any, np.dtype[np.float64]]] = []
+    independent = row.get("selection_schema_version") == 2 and "partners" not in row
+    if not independent:
+        shared: dict[int, dict[int, list[float]]] = {}
+        for by_map in per_pass:
+            for map_id, by_seed in by_map.items():
+                for seed_id, values in by_seed.items():
+                    shared.setdefault(map_id, {}).setdefault(seed_id, []).extend(values)
+        for map_id in sorted(shared):
+            pair_means = [
+                math.fsum(values) / len(values)
+                for _, values in sorted(shared[map_id].items())
+            ]
+            blocks.append(np.asarray(pair_means, dtype=np.float64))
+    else:
+        for by_map in per_pass:
+            for map_id in sorted(by_map):
+                pair_means = [
+                    math.fsum(values) / len(values)
+                    for _, values in sorted(by_map[map_id].items())
+                ]
+                blocks.append(np.asarray(pair_means, dtype=np.float64))
+    if not blocks or not all(
+        values.size and np.isfinite(values).all() for values in blocks
+    ):
+        return None
+    draws = row.get("bootstrap_draws")
+    seed = row.get("bootstrap_seed")
+    return _bootstrap(
+        blocks,
+        draws=int(draws) if type(draws) is int and draws > 0 else 2000,
+        seed=int(seed) if type(seed) is int and seed >= 0 else 19_044_001,
+    )
+
+
 def _progress_checks(path: Path) -> list[Record]:
     """Summarize every finished routine validation check, oldest first.
 
@@ -367,8 +508,8 @@ def _progress_checks(path: Path) -> list[Record]:
         One record per complete check with purpose "routine", sorted by
         env_steps: ``env_steps``, ``checkpoint_id``, ``opponents`` (one dict
         per opponent in saved order with name, games, wins, draws, losses,
-        score, the average game score: win 1, draw 0.5, loss 0, and that
-        opponent's own ``points_for``, ``points_against``, ``margin``,
+        strict draw = 0 ``win_rate`` (wins / games), ``draw_rate``, ``loss_rate``,
+        and that opponent's own ``points_for``, ``points_against``, ``margin``,
         ``kills_for`` and ``kills_against`` per game, each averaging its map
         cells with equal weight; None when a cell lacks the value),
         ``points_for`` and ``points_against`` (our and their points per game),
@@ -415,13 +556,23 @@ def _progress_checks(path: Path) -> list[Record]:
             }
             own_for = _mean_cell(own, "mean_team_a_score")
             own_against = _mean_cell(own, "mean_team_b_score")
+            games = counts["games"]
+            win_rate, draw_rate, loss_rate = (
+                (
+                    counts["wins"] / games,
+                    counts["draws"] / games,
+                    counts["losses"] / games,
+                )
+                if games
+                else (None, None, None)
+            )
             opponents.append(
                 {
                     "name": name,
                     **counts,
-                    "score": (counts["wins"] + 0.5 * counts["draws"]) / counts["games"]
-                    if counts["games"]
-                    else None,
+                    "win_rate": win_rate,
+                    "draw_rate": draw_rate,
+                    "loss_rate": loss_rate,
                     "points_for": own_for,
                     "points_against": own_against,
                     "margin": None
@@ -2171,11 +2322,35 @@ def _write_summary(summaries: Sequence[Record], destination: Path) -> Path:
         selected = summary["selection"]
         if isinstance(selected, dict):
             selection = cast(Record, selected)
+            raw_cells = [
+                cast(Record, cell)
+                for cell in cast(list[object], selection.get("cells") or [])
+                if isinstance(cell, dict)
+            ]
+            wdl = _wdl_rates(raw_cells)
+            try:
+                conf_margin: float | None = _mean_point_margin(selection)
+            except ValueError:
+                conf_margin = None
+            parts: list[str] = []
+            if wdl is not None:
+                _, wins, draws, losses, win_rate, _, _ = wdl
+                parts.append(
+                    f"{wins}W/{draws}D/{losses}L "
+                    f"(Win Rate {win_rate:.3f}, Wins / Games)"
+                )
+            if conf_margin is not None:
+                parts.append(f"Point Margin {conf_margin:+.3f}")
+            outcome = (
+                f"Confirmation: {'; '.join(parts)}."
+                if parts
+                else "Confirmation results: Unavailable."
+            )
             lines.extend(
                 [
                     "Selected checkpoint: "
                     f"`{selection.get('checkpoint_id', 'Unavailable')}`. "
-                    f"Confirmation score: {selection.get('score', 'Unavailable')}. "
+                    f"{outcome} "
                     "Confirmation Red Zone Depth: "
                     f"{_red_zone_label(selection.get('red_zone_depth'))}.",
                     "",
@@ -2315,7 +2490,7 @@ def _write_summary(summaries: Sequence[Record], destination: Path) -> Path:
             "Per-run validation intervals describe game sampling for fixed actors. "
             "They do not "
             "measure training-seed variation.",
-            "Task reward and shaping remain separate. Confirmation scores are "
+            "Task reward and shaping remain separate. Confirmation results are "
             "used for selection and are not held-out test results.",
             "Task reward is divided by active-agent samples; shaping is divided "
             "by real environment transitions.",
@@ -2570,7 +2745,7 @@ def _grouping_controls(
     a base outside the choice or invalid numbers raise ValueError. The returned
     min_margin_gain is a float. No result is inspected and no files change.
     """
-    measure = raw.get("measure", "game_score")
+    measure = raw.get("measure", "point_margin")
     if measure not in ("game_score", "point_margin"):
         raise ValueError("Grouping measure must be game_score or point_margin")
     cells = [(map_id, name) for map_id in maps for name in opponents]
@@ -3927,16 +4102,16 @@ def analyze(
         together during resampling. Related continuations do not add independent
         units. Shared saved training seeds or lineage across groups require pairing
         and must stay within the same declared pair. Schema 2 adds measure
-        (game_score or native point_margin), optional complete nonnegative
-        cell_weights, and named mean-recipe decisions with direction and exact
-        tie_order. A decision may add a base rule (base, min_margin_gain,
-        min_units_won): a challenger replaces the base only when its mean gain
-        is above min_margin_gain and it wins at least min_units_won paired
-        units. Zero-weight cells still need evidence. Omitted controls preserve
-        equal-cell game scores. Recipe decisions require every declared compatible
-        unit and known seed/lineage; unavailable evidence never becomes zero.
-        None writes per-run reports
-        without adding grouped training-variation estimates.
+        (native point_margin by default, or game_score), optional complete
+        nonnegative cell_weights, and named mean-recipe decisions with
+        direction and exact tie_order. A decision may add a base rule (base,
+        min_margin_gain, min_units_won): a challenger replaces the base only
+        when its mean gain is above min_margin_gain and it wins at least
+        min_units_won paired units. Zero-weight cells still need evidence.
+        Omitted controls use equal-cell point margins. Recipe decisions require
+        every declared compatible unit and known seed/lineage; unavailable
+        evidence never becomes zero. None writes per-run reports without adding
+        grouped training-variation estimates.
     selection : path or None, default=None
         A completed re-selection decision JSON file for exactly these run paths
         and saved run IDs. Before writing reports, recheck its source/actor/game
@@ -4220,6 +4395,14 @@ def _analyze_impl(
                         "red_zone_depth": result.get("red_zone_depth"),
                     }
                 )
+        margin_intervals: dict[int, tuple[float, float] | None] = {
+            index: (
+                _point_margin_interval(row, directory) if row.get("complete") else None
+            )
+            for index, row in enumerate(results)
+            if row.get("purpose") in ("routine", "initialization")
+        }
+        indexed_results = list(enumerate(results))
         for x_index, x_name in enumerate(("env_steps", "elapsed_seconds")):
             for name, label in (
                 ("task_reward_mean", "Task Reward / Active Agent"),
@@ -4242,54 +4425,85 @@ def _analyze_impl(
             for panel, validation_depth in panels:
                 selected = sorted(
                     (
-                        row
-                        for row in results
+                        (index, row)
+                        for index, row in indexed_results
                         if str(row.get("panel_digest", "Unknown Panel")) == panel
                         and _red_zone_label(row.get("red_zone_depth"))
                         == validation_depth
                         and row.get("purpose") in ("routine", "initialization")
                     ),
-                    key=lambda row: row.get("env_steps", 0),
+                    key=lambda item: item[1].get("env_steps", 0),
                 )
                 if selected:
                     x = [
                         row.get(x_name) if row.get(x_name) is not None else np.nan
-                        for row in selected
+                        for _, row in selected
                     ]
-                    scores = [
-                        row.get("score") if row.get("complete") else np.nan
-                        for row in selected
-                    ]
+                    margins: list[float] = []
+                    lower: list[float] = []
+                    upper: list[float] = []
+                    latest_wdl: (
+                        tuple[int, int, int, int, float, float, float] | None
+                    ) = None
+                    for index, row in selected:
+                        if not row.get("complete"):
+                            margins.append(np.nan)
+                            lower.append(np.nan)
+                            upper.append(np.nan)
+                            continue
+                        try:
+                            margins.append(_mean_point_margin(row))
+                        except ValueError:
+                            margins.append(np.nan)
+                        bounds = margin_intervals.get(index)
+                        if bounds is None:
+                            lower.append(np.nan)
+                            upper.append(np.nan)
+                        else:
+                            lower.append(bounds[0])
+                            upper.append(bounds[1])
+                        row_cells = [
+                            cast(Record, cell)
+                            for cell in cast(list[object], row.get("cells") or [])
+                            if isinstance(cell, dict)
+                        ]
+                        wdl = _wdl_rates(row_cells)
+                        if wdl is not None:
+                            latest_wdl = wdl
+                    has_interval = any(
+                        math.isfinite(lo) and math.isfinite(hi)
+                        for lo, hi in zip(lower, upper, strict=True)
+                    )
+                    wdl_note = (
+                        f"\nLatest W/D/L: {latest_wdl[1]}/{latest_wdl[2]}/"
+                        f"{latest_wdl[3]} (Win Rate {latest_wdl[4]:.3f}, Wins / Games)"
+                        if latest_wdl is not None
+                        else ""
+                    )
+                    interval_note = (
+                        "" if has_interval else "\nPoint-Margin Interval Unavailable"
+                    )
                     plotted = axes[0, x_index].plot(
                         x,
-                        scores,
+                        margins,
                         marker="o",
                         label=(
                             f"{run_label}\nPanel {panel[:8]} / "
                             f"Validation Red Zone: {validation_depth}"
+                            f"{wdl_note}{interval_note}"
                         ),
                     )
-                    lower = [
-                        row.get("ci_low")
-                        if row.get("complete") and row.get("ci_low") is not None
-                        else np.nan
-                        for row in selected
-                    ]
-                    upper = [
-                        row.get("ci_high")
-                        if row.get("complete") and row.get("ci_high") is not None
-                        else np.nan
-                        for row in selected
-                    ]
-                    axes[0, x_index].vlines(
-                        x, lower, upper, colors=plotted[0].get_color(), alpha=0.4
-                    )
-                    axes[0, x_index].fill_between(
-                        x,
-                        lower,
-                        upper,
-                        alpha=0.15,
-                    )
+                    if has_interval:
+                        axes[0, x_index].vlines(
+                            x, lower, upper, colors=plotted[0].get_color(), alpha=0.4
+                        )
+                        axes[0, x_index].fill_between(
+                            x,
+                            lower,
+                            upper,
+                            color=plotted[0].get_color(),
+                            alpha=0.15,
+                        )
         summaries.append(summary)
     for x_index, label in enumerate(
         ("Environment Transitions", "Recorded Active Time (Seconds)")
@@ -4298,14 +4512,13 @@ def _analyze_impl(
             axis = axes[row_index, x_index]
             axis.set_xlabel(label)
             axis.set_ylabel(
-                "Fixed-Panel Expected Score"
+                "Fixed-Panel Point Margin\n(Ally Minus Enemy)"
                 if row_index == 0
                 else "Mean Reward (Separate Denominators)"
             )
             axis.grid(alpha=0.2)
             if axis.lines:
                 axis.legend(fontsize="small")
-        axes[0, x_index].set_ylim(-0.02, 1.02)
         if not any(
             np.isfinite(np.asarray(line.get_ydata(), dtype=float)).any()
             for line in axes[0, x_index].lines
@@ -4319,6 +4532,8 @@ def _analyze_impl(
                 transform=axes[0, x_index].transAxes,
                 color="0.4",
             )
+        else:
+            axes[0, x_index].axhline(0, color="0.5", linewidth=0.7, linestyle=":")
     paths: dict[str, str] = {}
     for suffix in ("png", "svg"):
         target = destination / f"learning_curves.{suffix}"
@@ -6264,6 +6479,53 @@ def _screen_statistics(
                 math.fsum(margins) / len(pair) if len(margins) == len(pair) else None,
             )
         blocks[map_id] = mapped
+    win_blocks: list[np.ndarray[Any, np.dtype[np.float64]]] = []
+    draw_blocks: list[np.ndarray[Any, np.dtype[np.float64]]] = []
+    loss_blocks: list[np.ndarray[Any, np.dtype[np.float64]]] = []
+    for map_id in result["maps"]:
+        grouped_outcomes: dict[int, list[float]] = {}
+        for row in rows:
+            if row["map_id"] == map_id:
+                grouped_outcomes.setdefault(row["seed_id"], []).append(
+                    _score(row["system_game_score"])
+                )
+        ordered = [pair for _, pair in sorted(grouped_outcomes.items())]
+        win_blocks.append(
+            np.asarray(
+                [sum(val == 1.0 for val in pair) / len(pair) for pair in ordered],
+                dtype=np.float64,
+            )
+        )
+        draw_blocks.append(
+            np.asarray(
+                [sum(val == 0.5 for val in pair) / len(pair) for pair in ordered],
+                dtype=np.float64,
+            )
+        )
+        loss_blocks.append(
+            np.asarray(
+                [sum(val == 0.0 for val in pair) / len(pair) for pair in ordered],
+                dtype=np.float64,
+            )
+        )
+    if win_blocks and all(
+        values.size and np.isfinite(values).all() for values in win_blocks
+    ):
+        wr_low: float | None
+        wr_high: float | None
+        wr_low, wr_high = _bootstrap(win_blocks, draws=2000, seed=19_044_001)
+        win_rate_val: float | None = float(
+            np.mean([values.mean() for values in win_blocks])
+        )
+        draw_rate_val: float | None = float(
+            np.mean([values.mean() for values in draw_blocks])
+        )
+        loss_rate_val: float | None = float(
+            np.mean([values.mean() for values in loss_blocks])
+        )
+    else:
+        win_rate_val, draw_rate_val, loss_rate_val = None, None, None
+        wr_low, wr_high = None, None
     margin_blocks = [
         np.asarray([pair[1] for pair in mapped.values()], dtype=np.float64)
         for mapped in blocks.values()
@@ -6275,13 +6537,21 @@ def _screen_statistics(
         )
     else:
         margin, low, high = None, None, None
-    conditional_bounds = {}
+    conditional_bounds: Record = {}
+    win_rate_ci_low: float | None = wr_low
+    win_rate_ci_high: float | None = wr_high
     if summary.get("interval_status", "Available") != "Available":
         conditional_bounds = {
             "conditional_kill_margin_ci_low": low,
             "conditional_kill_margin_ci_high": high,
+            "conditional_win_rate_ci_low": wr_low,
+            "conditional_win_rate_ci_high": wr_high,
         }
         low, high = None, None
+        win_rate_ci_low, win_rate_ci_high = None, None
+    total_wins = sum(cell["wins"] for cell in summary["cells"])
+    total_draws = sum(cell["draws"] for cell in summary["cells"])
+    total_losses = sum(cell["losses"] for cell in summary["cells"])
     return {
         **summary,
         **conditional_bounds,
@@ -6297,10 +6567,14 @@ def _screen_statistics(
                 ("mean_kills_against", f"mean_{team_b}"),
             )
         },
-        **{
-            name: sum(cell[name] for cell in summary["cells"])
-            for name in ("wins", "draws", "losses")
-        },
+        "wins": total_wins,
+        "draws": total_draws,
+        "losses": total_losses,
+        "win_rate": win_rate_val,
+        "draw_rate": draw_rate_val,
+        "loss_rate": loss_rate_val,
+        "win_rate_ci_low": win_rate_ci_low,
+        "win_rate_ci_high": win_rate_ci_high,
         "kill_margin": margin,
         "kill_margin_ci_low": low,
         "kill_margin_ci_high": high,
@@ -6446,7 +6720,7 @@ def _screen_plot(points: Sequence[Record], destination: Path) -> dict[str, str]:
             ("wall_seconds", "warm_training_seconds", "env_steps")
         ):
             for index, metric in enumerate(
-                ("kill_margin_change_from_initial", "score")
+                ("kill_margin_change_from_initial", "win_rate")
             ):
                 selected = [
                     row
@@ -6457,9 +6731,15 @@ def _screen_plot(points: Sequence[Record], destination: Path) -> dict[str, str]:
                     continue
                 divisor = 1 if x_name == "env_steps" else 60
                 x = [row[x_name] / divisor for row in selected]
-                low_key = "ci_low" if metric == "score" else "kill_margin_change_ci_low"
+                low_key = (
+                    "win_rate_ci_low"
+                    if metric == "win_rate"
+                    else "kill_margin_change_ci_low"
+                )
                 high_key = (
-                    "ci_high" if metric == "score" else "kill_margin_change_ci_high"
+                    "win_rate_ci_high"
+                    if metric == "win_rate"
+                    else "kill_margin_change_ci_high"
                 )
                 line = axes[index, column].plot(
                     x,
@@ -6492,7 +6772,7 @@ def _screen_plot(points: Sequence[Record], destination: Path) -> dict[str, str]:
             (
                 "Change in Kills Minus Deaths per Game\n"
                 "Since Before Training (Higher Is Better)",
-                "Game Result Score Against Random\nWin = 1, Draw = 0.5, Loss = 0",
+                "Win Rate Against Random\n(Wins / Games)",
             )
         ):
             axis = axes[index, column]
@@ -7039,7 +7319,8 @@ def analyze_screen(
         "time spent. Wins are not required. We compare the change in average "
         "kills minus deaths per game since before training; higher is better. "
         "Kills and deaths are also shown separately. Winning the original task "
-        "remains a separate outcome (win 1, draw 0.5, loss 0). "
+        "remains a separate outcome (win rate as wins / games, with "
+        "full W/D/L counts). "
         "No winner or next trial is selected automatically.",
         "Elapsed run time is the primary plot axis, in minutes. It includes "
         "setup, previous checks, saving and any pauses. Training time and environment "

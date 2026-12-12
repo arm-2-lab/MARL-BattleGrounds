@@ -23,7 +23,9 @@ play, step 2). A run does this, in order:
    included) and adds the newest member as an opponent.
 3. **Payoff games.** The round's final actor joins as a member and plays every
    other member: ``payoff_games`` games per pair on the training maps, spawn
-   ends exchanged, scored win 1, draw 1/2, loss 0.
+   ends exchanged. Under the zero-sum net win-margin form ``M = (W - L) / G``
+   (win +1, draw 0, loss -1), the solver uses the positive affine transform
+   ``(M + 1) / 2`` on ``[0, 1]``, which has the exact same Nash equilibria.
 4. **Candidate.** The newest member plays the validation panel (routine
    games). The Nash mixture over PSRO's own members only (no seeded member,
    so the entrant holds no outside model or bot) is this round's candidate
