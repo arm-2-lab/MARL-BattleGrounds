@@ -315,10 +315,10 @@ def spawn_frame_flag(actors: ActorInput, spawn_frame: str) -> Array:
     -------
     Array
         Boolean array of shape L. A 20-column view uses team_on_right, Core's
-        exact spawn-side rule, under which an exactly centred bank reads left.
+        exact spawn-side rule, under which an exactly centered bank reads left.
         A 19-column view uses the frozen pre-Red-Zone float32 mean formula,
         so a schema-1 actor reflects its view and maps its actions back
-        exactly as when it was trained, even on an exactly centred bank that
+        exactly as when it was trained, even on an exactly centered bank that
         the old formula reads as right. In both, unused observer rows, whose
         permitted view is all zero (map width 0), are never flagged, so
         padded lanes stay bit-identical to the world frame. Dead actors keep

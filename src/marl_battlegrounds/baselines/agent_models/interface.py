@@ -38,6 +38,8 @@ class GameSizes(NamedTuple):
         Number of categorical actions per slot.
     observation : int, default=1480
         Width of one slot's scaled observation target vector.
+    team_agents : int, default=5
+        Number of controlled Team A slots sharing the agent model.
     """
 
     slots: int = 10

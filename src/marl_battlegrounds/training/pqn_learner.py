@@ -770,6 +770,13 @@ def init_pqn_learner(
         Nonnegative finite weight, checked by the shaping owner.
     shaping_mode : {"potential", "score_delta"}, default="potential"
         Fixed shaping method, used when shaping is enabled.
+    reward : RewardFunction or None, default=None
+        Optional custom per-step reward callable forwarded to
+        ``init_training_collection``. None keeps the environment's native task
+        reward.
+    reward_identity : dict of (str, object) or None, default=None
+        Optional serializable identity metadata for ``reward`` recorded on
+        checkpoints and collection descriptors.
     metrics : {"priority", "none"}, default="priority"
         Collection metrics mode.
     recording : bool, default=False

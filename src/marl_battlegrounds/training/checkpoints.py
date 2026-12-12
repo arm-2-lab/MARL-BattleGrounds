@@ -914,7 +914,7 @@ def _check_pqn_counters(
     *,
     continuation: LearnerContinuation | None = None,
 ) -> None:
-    """Check saved PQN-VDN counters from metadata alone, before arrays are read.
+    """Check saved PQN-VDN/PQN-IQL counters from metadata alone before reading arrays.
 
     Parameters
     ----------
@@ -927,6 +927,9 @@ def _check_pqn_counters(
         Number of games B; env_steps must be a whole number of rounds r.
     total_rounds : int
         The run's declared total rounds R.
+    continuation : LearnerContinuation or None, default=None
+        Optional resolved continuation schedule for an extended child run,
+        allowing child boundaries to account for parent segment offsets.
 
     Raises
     ------
@@ -2232,6 +2235,90 @@ def _check_actor_provenance(metadata: object, method: str) -> dict[str, Any]:
     return context
 
 
+def actor_inference_fields(
+    method: str,
+    task: TaskName,
+    actor_digest: str,
+    *,
+    input_scale: float,
+    spawn_frame: str = "world",
+    parameter_sharing: str = "all",
+    normalization: str = "batch_norm",
+    messages: str = "attention",
+    message_rounds: int = 1,
+    greedy: bool = False,
+    agent_model: AgentModelConfig | None = None,
+    hypermarl: HyperMARLConfig | None = None,
+) -> dict[str, Any]:
+    """Build the canonical inference-identity fields shared by exports and digests.
+
+    Parameters
+    ----------
+    method : str
+        Canonical training method name (for example ``"ippo"``, ``"tarmac"``,
+        ``"qmix"``, ``"pqn_vdn"``, or ``"pqn_iql"``).
+    task : TaskName
+        Game mode recorded in ``schemas`` (``"tdm"``, ``"ctf"``, or ``"koth"``).
+    actor_digest : str
+        Hex SHA-256 digest of the exported actor variable tree.
+    input_scale : float
+        Positive observation scaling factor stored on the actor record.
+    spawn_frame : SpawnFrame, default="world"
+        Observation coordinate frame (``"world"`` or ``"spawn_normalized"``).
+        Omitted for default ``"world"`` on non-PQN methods to match schema 1.
+    parameter_sharing : ParameterSharing, default="all"
+        Weight-sharing mode (``"all"``, ``"class"``, or ``"none"``); omitted
+        when ``"all"``.
+    normalization : PQNNormalization, default="batch_norm"
+        PQN layer normalization mode (``"batch_norm"``, ``"layer_norm"``, or
+        ``"all_layer_norm"``); omitted when ``"batch_norm"``.
+    messages : TarMACMessages, default="attention"
+        TarMAC message mixing mode; omitted when ``"attention"``.
+    message_rounds : int, default=1
+        TarMAC communication rounds; omitted when ``1``.
+    greedy : bool, default=False
+        Whether a PPO actor acts greedily at evaluation; omitted when False.
+    agent_model : AgentModelConfig or None, default=None
+        Active partner-model configuration when present.
+    hypermarl : HyperMARLConfig or None, default=None
+        Active HyperMARL configuration (only recorded when ``enabled`` is True).
+
+    Returns
+    -------
+    dict of (str, Any)
+        Dictionary containing ``kind``, ``schemas``, ``actor_digest``,
+        ``input_scale``, and every non-default inference option hashed by
+        ``_inference_digest``.
+    """
+    active_hyper = hypermarl if hypermarl is not None and hypermarl.enabled else None
+    fields: dict[str, Any] = {
+        "kind": "actor",
+        "schemas": checkpoint_schemas(method, task),
+        "actor_digest": actor_digest,
+        "input_scale": input_scale,
+    }
+    if parameter_sharing != "all":
+        fields["parameter_sharing"] = parameter_sharing
+    if normalization != "batch_norm":
+        fields["normalization"] = normalization
+    if messages != "attention":
+        fields["messages"] = messages
+    if message_rounds != 1:
+        fields["message_rounds"] = message_rounds
+    if greedy:
+        fields["greedy"] = True
+    if agent_model is not None:
+        fields["agent_model"] = saved_agent_model(agent_model)
+    if active_hyper is not None:
+        fields["hypermarl"] = saved_hypermarl(active_hyper)
+    if method in Q_METHODS:
+        fields["epsilon"] = 0.0
+        fields["tie_rule"] = QMIX_TIE_RULE
+    if spawn_frame != "world" or is_pqn_method(method):
+        fields["spawn_frame"] = spawn_frame
+    return fields
+
+
 def export_system(
     actor_variables: Tree,
     destination: str | Path,
@@ -2436,33 +2523,24 @@ def export_system(
         _save_arrays(temporary / "actor", actor_variables)
         details: dict[str, Any] = {
             "schema_version": 1,
-            "kind": "actor",
-            "schemas": checkpoint_schemas(method, task),
+            **actor_inference_fields(
+                method,
+                task,
+                digest,
+                input_scale=input_scale,
+                spawn_frame=spawn_frame,
+                parameter_sharing=sharing,
+                normalization=normalization,
+                messages=messages,
+                message_rounds=message_rounds,
+                greedy=greedy,
+                agent_model=agent_model,
+                hypermarl=active_hyper,
+            ),
             "metadata": context,
             "actor_layout": _layout(actor_variables),
-            "actor_digest": digest,
-            "input_scale": input_scale,
             "files": _inventory(temporary),
         }
-        if sharing != "all":
-            details["parameter_sharing"] = sharing
-        if normalization != "batch_norm":
-            details["normalization"] = normalization
-        if messages != "attention":
-            details["messages"] = messages
-        if message_rounds != 1:
-            details["message_rounds"] = message_rounds
-        if greedy:
-            details["greedy"] = True
-        if agent_model is not None:
-            details["agent_model"] = saved_agent_model(agent_model)
-        if active_hyper is not None:
-            details["hypermarl"] = saved_hypermarl(active_hyper)
-        if method in Q_METHODS:
-            details["epsilon"] = 0.0
-            details["tie_rule"] = QMIX_TIE_RULE
-        if spawn_frame != "world" or is_pqn_method(method):
-            details["spawn_frame"] = spawn_frame
         details["checkpoint_id"] = sha256(_json_bytes(details)).hexdigest()
         _atomic_json(temporary / _ACTOR_DESCRIPTION, details)
         _sync_tree(temporary)

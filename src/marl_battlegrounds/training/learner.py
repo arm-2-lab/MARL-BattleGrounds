@@ -172,6 +172,10 @@ class LearnerState(NamedTuple):
     value_norm : ValueNormState or None
         Three shared critic statistics when enabled, otherwise None. They belong
         to the accepted update boundary and roll back with all other learner state.
+    model_state : PyTree, default=()
+        Optional partner-modeling or auxiliary-head training state
+        (``ModelTrainState`` for POAM/MIX or ``AuxTrainState`` for aux-PPO), or
+        ``()`` when neither is configured.
 
     Notes
     -----
@@ -259,7 +263,9 @@ class UpdateResult(NamedTuple):
     metrics is PPOMetrics with (epochs,minibatches) leaves. failed/reason mirror
     the returned LearnerState. snapshot is the existing fixed SnapshotEvent;
     its created flag describes a history capture, not whether learning occurred.
-    summary contains unrepeated experience sums/counts. Absent updates use zero
+    summary contains unrepeated experience sums/counts. model_metrics holds
+    optional scalar training diagnostics returned by an active agent model or
+    auxiliary head (empty dict when none is active). Absent updates use zero
     metric/summary payloads and an absent snapshot. Report these measurements as
     missing when performed is False. All branches retain identical JAX structure.
     """
@@ -1012,6 +1018,10 @@ default="mappo"
         centralized-critic method with ppo.agent_specific_state reconstructs
         the same inputs and gives each critic row its own beside the physical
         view.
+    final_output : Array or None, default=None
+        Optional float32 (B,5,D) detached agent-model encoder output at the
+        post-rollout bootstrap boundary when ``ppo.agent_model`` is active.
+        None when no agent model is configured.
 
     Returns
     -------

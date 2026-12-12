@@ -1186,8 +1186,9 @@ def with_later_settings(
     dict[str, object]
         A new dictionary: the block with each setting added after runs were
         first saved (PPO ``messages``, ``message_rounds``,
-        ``agent_specific_state``, ``critic_use_uncontrolled`` and
-        ``greedy_eval``; QMIX and PQN ``reward_scale``; PQN
+        ``agent_specific_state``, ``critic_use_uncontrolled``,
+        ``greedy_eval``, ``agent_model``, ``bm_poam``, ``hypermarl``, and
+        ``aux_ppo``; QMIX and PQN ``reward_scale``; PQN
         ``normalization``) set to the value older runs used, when the block
         omits it. A block that states a value keeps it. So a block written
         before the setting existed, one written by ``saved_settings`` and one stating

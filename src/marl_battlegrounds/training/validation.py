@@ -3659,8 +3659,9 @@ def validate_random(
         Positive worker count. GPU calls require 32 or 64; fewer than 32
         unfinished games on resume use the existing CPU recovery route.
     chunk_size : int, default=128
-        Positive number of ticks per evaluator block. Saved Random evidence
-        verification requires the declared 128-tick block setting.
+        Positive number of ticks per evaluator block. Episode outcomes are
+        invariant to block size, and saved Random evidence verification
+        accepts any positive integer block size.
     event_callback : callable or None, default=None
         Receives task and execution records, or None for no callback.
     red_zone_depth : float, default=DEFAULT_TDM_RED_ZONE_DEPTH (5.0)
@@ -4260,7 +4261,8 @@ def _verified_random_result(
         or details["seed"] != root_seed
         or details["num_episodes"] != games
         or details["metrics"] != "priority"
-        or details["chunk_size"] != 128
+        or type(details["chunk_size"]) is not int
+        or details["chunk_size"] < 1
     ):
         raise ValueError("Random M8 actor or native evaluation settings changed")
     rows = _rows(pass_dir, pass_id=pass_id, opponent="Random", kills=depth is not None)

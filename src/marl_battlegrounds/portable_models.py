@@ -1512,8 +1512,10 @@ def export_model(source: Policy | str | Path, path: str | Path) -> Path:
         (TARMAC_REFUSAL: "TarMAC actors exchange messages, so they cannot be
         saved as a portable model file yet; share or load the actor folder
         (load_system, opponent pools, tournaments)"), it is a greedy PPO
-        actor (format 1 PPO models always sample), or the Policy runs on the
-        host (for example a language-model team).
+        actor (format 1 PPO models always sample), it was trained with
+        ``PPOConfig.agent_model`` or ``PPOConfig.hypermarl`` (format 1 exports
+        do not carry agent-model encoders or hypernetwork heads), or the Policy
+        runs on the host (for example a language-model team).
     TypeError
         source is neither a Policy nor a folder path.
     OSError

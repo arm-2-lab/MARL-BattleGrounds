@@ -21,8 +21,9 @@ This module adapts JaxMARL's recurrent PQN-VDN (``pqn_vdn_rnn.py``) at
 revision ``976aeb152cb184a5095021968bba94da96eb6394`` and adds its independent
 Q-learning counterpart, recurrent PQN-IQL. It re-exports
 settings and budget guards from baselines.config and owns the local
-Q-networks with input BatchNorm and hidden BatchNorm or LayerNorm (the
-donor's ``NORM_TYPE`` switch), the epsilon-greedy actor System, the
+Q-networks with input BatchNorm or LayerNorm and hidden BatchNorm or LayerNorm
+(the donor's ``NORM_TYPE`` switch plus ``"all_layer_norm"``), the
+epsilon-greedy actor System, the
 exploration and learning-rate schedules, network initialization and one
 optimizer step on one expanded minibatch of recent game sequences. It owns
 no collection loop, recent-data storage, checkpoint, curriculum or training
@@ -978,8 +979,10 @@ def initialize_pqn(
     Allocates 4,596,512 float32 parameters (18,386,048 bytes), 12,378 float32
     statistics (49,512 bytes) and two moment trees (36,772,096 bytes) plus
     counters in shared mode with "batch_norm". "layer_norm" has the same
-    parameter count and only the input layer's 10,330 statistics. Class and
-    slot modes use five copies of these arrays. Works under ``jax.eval_shape``.
+    parameter count and only the input layer's 10,330 statistics.
+    "all_layer_norm" has the same parameter count and 0 running statistics
+    (empty ``{}``). Class and slot modes use five copies of these arrays. Works
+    under ``jax.eval_shape``.
     """
     _check_typed_key(key)
     network = _network_variables(

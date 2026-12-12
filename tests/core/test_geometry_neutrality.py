@@ -1,4 +1,11 @@
-"""Check that contact handling does not depend on arbitrary actor ordering."""
+"""Check contact neutrality, closed-loop core.step symmetry, and zero overlaps.
+
+Covers isolated geometry projection neutrality across obstacle/slot permutations,
+40-step closed-loop core.step 180-degree mirror and Team A/B swap invariance
+across Team Deathmatch, Capture the Flag, and King of the Hills with active
+obstacles and zero pairwise body overlaps, and 20-step bit-exact within-team
+slot-permutation invariance across all three modes.
+"""
 
 from collections.abc import Callable, Sequence
 from typing import cast
@@ -8,7 +15,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax import Array
+from tests.helpers.capture_the_flag_fixtures import capture_the_flag_config
 
+from marl_battlegrounds.core import env as core
+from marl_battlegrounds.core.axis_mappings import (
+    global_slot_to_target_action,
+    target_action_to_global_slot,
+)
 from marl_battlegrounds.core.geometry import (
     GEOMETRY_TOLERANCE,
     project_charge_endpoints_with_geometry,
@@ -16,11 +29,43 @@ from marl_battlegrounds.core.geometry import (
 )
 from marl_battlegrounds.core.types import (
     MAX_AGENT_SLOTS,
+    MAX_AGENTS_PER_TEAM,
     MAX_OBSTACLE_SLOTS,
+    MOVE_EAST,
+    MOVE_NORTH,
+    MOVE_NORTHEAST,
+    MOVE_NORTHWEST,
+    MOVE_SOUTH,
+    MOVE_SOUTHEAST,
+    MOVE_SOUTHWEST,
+    MOVE_STAY,
+    MOVE_WEST,
+    OBSTACLE_FEATURE_ACTIVE,
+    OBSTACLE_FEATURE_X,
+    OBSTACLE_FEATURE_Y,
     OBSTACLE_FEATURES,
     OBSTACLE_TYPE_NONE,
     OBSTACLE_TYPE_PILLAR,
     OBSTACLE_TYPE_WALL,
+    TASK_MODE_CTF,
+    TASK_MODE_KOTH,
+    TASK_MODE_OUTCOME_TEAM_A_WIN,
+    TASK_MODE_OUTCOME_TEAM_B_WIN,
+    TEAM_A_ID,
+    TEAM_B_ID,
+    Action,
+    ActionMask,
+    DoneFlags,
+    EnvConfig,
+    EnvState,
+    Info,
+    Observation,
+    ResolvedAgentProfile,
+    Reward,
+)
+from marl_battlegrounds.tasks import (
+    make_standard_king_of_the_hills_config,
+    make_standard_team_deathmatch_config,
 )
 
 type GeometryInputs = tuple[
@@ -445,3 +490,367 @@ def test_saved_body_push_keeps_useful_wall_slide_and_static_clearance() -> None:
     expected = np.asarray(args[0]).copy()
     expected[[1, 3]] = [[7.040887832641602, 0.5], [8.040887832641602, 0.5]]
     _assert_positions(result, expected)
+
+
+_CORE_STEP = cast(
+    Callable[..., tuple[EnvState, Observation, Reward, DoneFlags, ActionMask, Info]],
+    jax.jit(core.step),
+)
+_TEAM_SWAP = np.array([5, 6, 7, 8, 9, 0, 1, 2, 3, 4], dtype=np.int32)
+_MOVE_REFLECT_180 = np.array(
+    [
+        MOVE_STAY,
+        MOVE_SOUTH,
+        MOVE_NORTH,
+        MOVE_WEST,
+        MOVE_EAST,
+        MOVE_SOUTHWEST,
+        MOVE_SOUTHEAST,
+        MOVE_NORTHWEST,
+        MOVE_NORTHEAST,
+    ],
+    dtype=np.int32,
+)
+_FULL_FIVE_CLASS_ROSTER = ("mage", "warrior", "hunter", "rogue", "priest")
+
+
+def _mode_config(mode: str) -> EnvConfig:
+    # Map 1 has active walls/pillars and symmetric left/right spawn ends.
+    if mode == "tdm":
+        return make_standard_team_deathmatch_config(
+            map_id=1,
+            team_a_roster=_FULL_FIVE_CLASS_ROSTER,
+            team_b_roster=_FULL_FIVE_CLASS_ROSTER,
+            max_steps=80,
+        )
+    if mode == "ctf":
+        return capture_the_flag_config(
+            make_standard_team_deathmatch_config(
+                map_id=1,
+                team_a_roster=_FULL_FIVE_CLASS_ROSTER,
+                team_b_roster=_FULL_FIVE_CLASS_ROSTER,
+                max_steps=80,
+            )
+        )
+    if mode == "koth":
+        return make_standard_king_of_the_hills_config(
+            map_id=1,
+            team_a_roster=_FULL_FIVE_CLASS_ROSTER,
+            team_b_roster=_FULL_FIVE_CLASS_ROSTER,
+            max_steps=80,
+        )
+    raise ValueError(f"Unsupported mode: {mode}")
+
+
+def _gather_profile(
+    profile: ResolvedAgentProfile, indices: Array
+) -> ResolvedAgentProfile:
+    return ResolvedAgentProfile(*(leaf[indices] for leaf in profile))
+
+
+def _mirror_config_180(config: EnvConfig) -> EnvConfig:
+    width = np.float32(config.map_width)
+    height = np.float32(config.map_height)
+    swap = jnp.asarray(_TEAM_SWAP)
+    swapped_profile = _gather_profile(config.agent_profile, swap)
+    swapped_team_ids = jnp.where(
+        swapped_profile.team_ids == TEAM_A_ID,
+        TEAM_B_ID,
+        jnp.where(swapped_profile.team_ids == TEAM_B_ID, TEAM_A_ID, 0),
+    )
+    swapped_profile = swapped_profile._replace(team_ids=swapped_team_ids)
+
+    obs = np.asarray(config.obstacles, dtype=np.float32).copy()
+    active_rows = obs[:, OBSTACLE_FEATURE_ACTIVE] > 0.5
+    obs[active_rows, OBSTACLE_FEATURE_X] = width - obs[active_rows, OBSTACLE_FEATURE_X]
+    obs[active_rows, OBSTACLE_FEATURE_Y] = height - obs[active_rows, OBSTACLE_FEATURE_Y]
+
+    pads = np.asarray(config.team_spawn_pad_positions, dtype=np.float32)[::-1].copy()
+    pads[..., 0] = width - pads[..., 0]
+    pads[..., 1] = height - pads[..., 1]
+
+    ctf_homes = np.asarray(
+        config.capture_the_flag_flag_home_positions, dtype=np.float32
+    ).copy()
+    if config.task_mode == TASK_MODE_CTF:
+        ctf_homes = ctf_homes[::-1].copy()
+        ctf_homes[:, 0] = width - ctf_homes[:, 0]
+        ctf_homes[:, 1] = height - ctf_homes[:, 1]
+
+    hill_pos = np.asarray(
+        config.king_of_the_hills_hill_positions, dtype=np.float32
+    ).copy()
+    hill_rad = np.asarray(config.king_of_the_hills_hill_radii, dtype=np.float32).copy()
+    if config.task_mode == TASK_MODE_KOTH:
+        hill_pos = hill_pos[::-1].copy()
+        hill_rad = hill_rad[::-1].copy()
+        used = hill_rad > 0.0
+        hill_pos[used, 0] = width - hill_pos[used, 0]
+        hill_pos[used, 1] = height - hill_pos[used, 1]
+
+    return config._replace(
+        agent_profile=swapped_profile,
+        obstacles=jnp.asarray(obs, dtype=jnp.float32),
+        team_spawn_pad_positions=jnp.asarray(pads, dtype=jnp.float32),
+        team_respawn_wave_period_step_count=config.team_respawn_wave_period_step_count[
+            ::-1
+        ],
+        capture_the_flag_flag_home_positions=jnp.asarray(ctf_homes, dtype=jnp.float32),
+        king_of_the_hills_hill_positions=jnp.asarray(hill_pos, dtype=jnp.float32),
+        king_of_the_hills_hill_radii=jnp.asarray(hill_rad, dtype=jnp.float32),
+    )
+
+
+def _permute_config_slots(
+    config: EnvConfig,
+    sigma_a: Sequence[int],
+    sigma_b: Sequence[int],
+) -> tuple[EnvConfig, np.ndarray, np.ndarray]:
+    perm_a = np.asarray(sigma_a, dtype=np.int32)
+    perm_b = np.asarray(sigma_b, dtype=np.int32)
+    perm = np.concatenate([perm_a, MAX_AGENTS_PER_TEAM + perm_b])
+    inv_perm = np.empty_like(perm)
+    inv_perm[perm] = np.arange(MAX_AGENT_SLOTS, dtype=np.int32)
+
+    perm_profile = _gather_profile(config.agent_profile, jnp.asarray(perm))
+    pads = np.asarray(config.team_spawn_pad_positions, dtype=np.float32).copy()
+    pads[0] = pads[0, perm_a]
+    pads[1] = pads[1, perm_b]
+    return (
+        config._replace(
+            agent_profile=perm_profile,
+            team_spawn_pad_positions=jnp.asarray(pads, dtype=jnp.float32),
+        ),
+        perm,
+        inv_perm,
+    )
+
+
+def _sample_legal_action(mask: ActionMask, rng: np.random.Generator) -> Action:
+    moves = np.zeros(MAX_AGENT_SLOTS, dtype=np.int32)
+    targets = np.zeros(MAX_AGENT_SLOTS, dtype=np.int32)
+    ultimates = np.zeros(MAX_AGENT_SLOTS, dtype=np.int32)
+    move_mask = np.asarray(mask.move_mask, dtype=bool)
+    joint_mask = np.asarray(mask.select_target_use_ultimate_joint_mask, dtype=bool)
+    for slot in range(MAX_AGENT_SLOTS):
+        valid_moves = np.flatnonzero(move_mask[slot])
+        # Bias toward non-stay movement so agents actively collide and engage.
+        non_stay = valid_moves[valid_moves != MOVE_STAY]
+        pool_m = non_stay if len(non_stay) > 0 and rng.random() < 0.85 else valid_moves
+        moves[slot] = int(rng.choice(pool_m))
+
+        valid_pairs = np.argwhere(joint_mask[slot])
+        ult_pairs = valid_pairs[valid_pairs[:, 1] == 1]
+        active_pairs = valid_pairs[valid_pairs[:, 0] > 0]
+        if len(ult_pairs) > 0 and rng.random() < 0.7:
+            pick = ult_pairs[int(rng.integers(len(ult_pairs)))]
+        elif len(active_pairs) > 0 and rng.random() < 0.85:
+            pick = active_pairs[int(rng.integers(len(active_pairs)))]
+        else:
+            pick = valid_pairs[int(rng.integers(len(valid_pairs)))]
+        targets[slot] = int(pick[0])
+        ultimates[slot] = int(pick[1])
+    return Action(
+        move=jnp.asarray(moves, dtype=jnp.int32),
+        select_target=jnp.asarray(targets, dtype=jnp.int32),
+        use_ultimate=jnp.asarray(ultimates, dtype=jnp.int32),
+    )
+
+
+def _assert_no_body_overlaps(state: EnvState, config: EnvConfig) -> None:
+    active_alive = np.asarray(
+        config.agent_profile.active_mask, dtype=bool
+    ) & np.asarray(state.alive_mask, dtype=bool)
+    pos = np.asarray(state.agent_positions, dtype=np.float32)
+    rad = np.asarray(config.agent_profile.agent_radii, dtype=np.float32)
+    # 28-pass Jacobi projection guarantees tight separation even in wall corners.
+    max_jacobi_residual = 1e-2
+    for i in range(MAX_AGENT_SLOTS):
+        if not active_alive[i]:
+            continue
+        for j in range(i + 1, MAX_AGENT_SLOTS):
+            if not active_alive[j]:
+                continue
+            dist = float(np.hypot(pos[i, 0] - pos[j, 0], pos[i, 1] - pos[j, 1]))
+            assert dist >= float(rad[i] + rad[j]) - max_jacobi_residual, (
+                f"Body overlap between slots {i} and {j}: dist={dist}, "
+                f"sum_radii={float(rad[i] + rad[j])}"
+            )
+
+
+def _swap_outcome(code: int) -> int:
+    if code == TASK_MODE_OUTCOME_TEAM_A_WIN:
+        return TASK_MODE_OUTCOME_TEAM_B_WIN
+    if code == TASK_MODE_OUTCOME_TEAM_B_WIN:
+        return TASK_MODE_OUTCOME_TEAM_A_WIN
+    return code
+
+
+@pytest.mark.parametrize("mode", ["tdm", "ctf", "koth"])
+def test_core_step_40_step_mirror_and_zero_overlap_invariance(mode: str) -> None:
+    cfg = _mode_config(mode)
+    mir_cfg = _mirror_config_180(cfg)
+    width = np.float32(cfg.map_width)
+    height = np.float32(cfg.map_height)
+
+    state, _, mask, _ = core.reset(cfg, jax.random.key(0))
+    mir_state, _, mir_mask, _ = core.reset(mir_cfg, jax.random.key(0))
+    rng = np.random.default_rng(20261212)
+
+    for tick in range(40):
+        action = _sample_legal_action(mask, rng)
+        mir_action = Action(
+            move=jnp.asarray(
+                _MOVE_REFLECT_180[np.asarray(action.move)[_TEAM_SWAP]], dtype=jnp.int32
+            ),
+            select_target=jnp.asarray(
+                np.asarray(action.select_target)[_TEAM_SWAP], dtype=jnp.int32
+            ),
+            use_ultimate=jnp.asarray(
+                np.asarray(action.use_ultimate)[_TEAM_SWAP], dtype=jnp.int32
+            ),
+        )
+        state, _, reward, done, mask, info = _CORE_STEP(
+            cfg, state, mask, action, jax.random.key(tick + 1)
+        )
+        mir_state, _, mir_reward, mir_done, mir_mask, mir_info = _CORE_STEP(
+            mir_cfg, mir_state, mir_mask, mir_action, jax.random.key(tick + 1)
+        )
+
+        _assert_no_body_overlaps(state, cfg)
+        _assert_no_body_overlaps(mir_state, mir_cfg)
+
+        expected_pos = np.asarray(state.agent_positions, dtype=np.float32)[_TEAM_SWAP]
+        expected_pos[:, 0] = width - expected_pos[:, 0]
+        expected_pos[:, 1] = height - expected_pos[:, 1]
+        np.testing.assert_allclose(
+            np.asarray(mir_state.agent_positions, dtype=np.float32),
+            expected_pos,
+            rtol=0.0,
+            atol=1e-4,
+        )
+        np.testing.assert_array_equal(
+            np.asarray(mir_state.alive_mask), np.asarray(state.alive_mask)[_TEAM_SWAP]
+        )
+        np.testing.assert_allclose(
+            np.asarray(mir_state.current_health),
+            np.asarray(state.current_health)[_TEAM_SWAP],
+            rtol=0.0,
+            atol=1e-5,
+        )
+        np.testing.assert_array_equal(
+            np.asarray(mir_state.ultimate_cooldowns),
+            np.asarray(state.ultimate_cooldowns)[_TEAM_SWAP],
+        )
+        np.testing.assert_array_equal(
+            np.asarray(mir_mask.select_target_mask),
+            np.asarray(mask.select_target_mask)[_TEAM_SWAP],
+        )
+        np.testing.assert_array_equal(
+            np.asarray(mir_mask.use_ultimate_mask),
+            np.asarray(mask.use_ultimate_mask)[_TEAM_SWAP],
+        )
+        np.testing.assert_allclose(
+            np.asarray(mir_reward.rewards),
+            np.asarray(reward.rewards)[_TEAM_SWAP],
+            rtol=0.0,
+            atol=1e-5,
+        )
+        assert bool(mir_done.terminated) == bool(done.terminated)
+        assert bool(mir_done.truncated) == bool(done.truncated)
+        np.testing.assert_array_equal(
+            np.asarray(mir_state.team_deathmatch_scores),
+            np.asarray(state.team_deathmatch_scores)[::-1],
+        )
+        np.testing.assert_array_equal(
+            np.asarray(mir_state.capture_the_flag_scores),
+            np.asarray(state.capture_the_flag_scores)[::-1],
+        )
+        np.testing.assert_array_equal(
+            np.asarray(mir_state.king_of_the_hills_scores),
+            np.asarray(state.king_of_the_hills_scores)[::-1],
+        )
+        assert int(mir_info.transition_facts.team_deathmatch_facts.outcome) == (
+            _swap_outcome(int(info.transition_facts.team_deathmatch_facts.outcome))
+        )
+        assert int(mir_info.transition_facts.capture_the_flag_facts.outcome) == (
+            _swap_outcome(int(info.transition_facts.capture_the_flag_facts.outcome))
+        )
+        assert int(mir_info.transition_facts.king_of_the_hills_facts.outcome) == (
+            _swap_outcome(int(info.transition_facts.king_of_the_hills_facts.outcome))
+        )
+        if bool(done.terminated) or bool(done.truncated):
+            break
+
+
+@pytest.mark.parametrize("mode", ["tdm", "ctf", "koth"])
+def test_core_step_slot_permutation_bit_exact_invariance(mode: str) -> None:
+    cfg = _mode_config(mode)
+    perm_cfg, perm, inv_perm = _permute_config_slots(
+        cfg, sigma_a=(3, 1, 4, 0, 2), sigma_b=(2, 4, 0, 3, 1)
+    )
+    state, _, mask, _ = core.reset(cfg, jax.random.key(0))
+    p_state, _, p_mask, _ = core.reset(perm_cfg, jax.random.key(0))
+    rng = np.random.default_rng(20261213)
+
+    for tick in range(20):
+        action = _sample_legal_action(mask, rng)
+        raw_targets = np.asarray(action.select_target, dtype=np.int32)
+        remapped_targets = np.zeros(MAX_AGENT_SLOTS, dtype=np.int32)
+        for new_slot in range(MAX_AGENT_SLOTS):
+            old_slot = int(perm[new_slot])
+            old_t = int(raw_targets[old_slot])
+            if old_t == 0:
+                remapped_targets[new_slot] = 0
+            else:
+                old_global = target_action_to_global_slot(old_slot, old_t)
+                new_global = int(inv_perm[old_global])
+                remapped_targets[new_slot] = global_slot_to_target_action(
+                    new_slot, new_global
+                )
+        p_action = Action(
+            move=jnp.asarray(np.asarray(action.move)[perm], dtype=jnp.int32),
+            select_target=jnp.asarray(remapped_targets, dtype=jnp.int32),
+            use_ultimate=jnp.asarray(
+                np.asarray(action.use_ultimate)[perm], dtype=jnp.int32
+            ),
+        )
+
+        state, _, reward, done, mask, _ = _CORE_STEP(
+            cfg, state, mask, action, jax.random.key(tick + 1)
+        )
+        p_state, _, p_reward, p_done, p_mask, _ = _CORE_STEP(
+            perm_cfg, p_state, p_mask, p_action, jax.random.key(tick + 1)
+        )
+
+        _assert_no_body_overlaps(p_state, perm_cfg)
+        _assert_same_position_bits(
+            p_state.agent_positions, state.agent_positions[jnp.asarray(perm)]
+        )
+        np.testing.assert_array_equal(
+            np.asarray(p_state.current_health, dtype=np.float32).view(np.uint32),
+            np.asarray(state.current_health, dtype=np.float32)[perm].view(np.uint32),
+        )
+        np.testing.assert_array_equal(
+            np.asarray(p_state.alive_mask), np.asarray(state.alive_mask)[perm]
+        )
+        np.testing.assert_array_equal(
+            np.asarray(p_reward.rewards, dtype=np.float32).view(np.uint32),
+            np.asarray(reward.rewards, dtype=np.float32)[perm].view(np.uint32),
+        )
+        assert bool(p_done.terminated) == bool(done.terminated)
+        assert bool(p_done.truncated) == bool(done.truncated)
+        np.testing.assert_array_equal(
+            np.asarray(p_state.team_deathmatch_scores),
+            np.asarray(state.team_deathmatch_scores),
+        )
+        np.testing.assert_array_equal(
+            np.asarray(p_state.capture_the_flag_scores),
+            np.asarray(state.capture_the_flag_scores),
+        )
+        np.testing.assert_array_equal(
+            np.asarray(p_state.king_of_the_hills_scores),
+            np.asarray(state.king_of_the_hills_scores),
+        )
+        if bool(done.terminated) or bool(done.truncated):
+            break

@@ -307,7 +307,7 @@ const STORE_EASE_IN = "cubic-bezier(0.42, 0, 1, 1)";
  *   the start of the tick.
  * - `{part: "corpse-marks", scene, transform, audience?, filters?}` gives one
  *   "corpse-marks" record per corpse (`alive === false` or life_state
- *   "corpse") of the given authorized arena scene, with its END centre and
+ *   "corpse") of the given authorized arena scene, with its END center and
  *   radius in CSS px, classKey, teamKey, presentationKey, relic (true unless
  *   filters.death_effects is false) and pips (ticks until its team's wave plus
  *   one, from scene.respawn_waves countdown_steps; 0 when vigil_pips is off or
@@ -893,7 +893,7 @@ function segmentPath(from, to) {
 }
 
 /**
- * Return path data for an almond (a leaf fleck) centred on q, its long axis
+ * Return path data for an almond (a leaf fleck) centered on q, its long axis
  * along the radial angle deg, length l and half width w (CSS px). Pure.
  *
  * @param {readonly [number, number]} q
@@ -952,13 +952,13 @@ function rimHalfPath(r, right) {
 }
 
 /**
- * Append a class emblem (the shared icon) centred on the origin.
+ * Append a class emblem (the shared icon) centered on the origin.
  *
  * doc creates it; parent receives it; classKey picks the glyph
  * ("class-<key>"); size is its width and height in CSS px; className is added
- * (a plain icon takes its colour from it); opacity is its END opacity; (cx, cy)
- * is its centre; icon passes the shared icon owner's options: style ("sigil",
- * the default, or "plain" for a one-colour monoline glyph in currentColor),
+ * (a plain icon takes its color from it); opacity is its END opacity; (cx, cy)
+ * is its center; icon passes the shared icon owner's options: style ("sigil",
+ * the default, or "plain" for a one-color monoline glyph in currentColor),
  * paint ("class", "host", "ash" or "flare"; see `icons.js`) and teamId (1 or
  * 2, for "host"). Return the icon element.
  *
@@ -968,10 +968,10 @@ function rimHalfPath(r, right) {
  * @param {number} size
  * @param {string} className
  * @param {number} opacity
- * @param {number} [cx] centre x, default 0.
- * @param {number} [cy] centre y, default 0.
+ * @param {number} [cx] center x, default 0.
+ * @param {number} [cy] center y, default 0.
  * @param {{style?: "sigil" | "plain", paint?: "class" | "host" | "ash" | "flare", teamId?: 1 | 2}} [icon]
- *   default {} (the class-coloured sigil).
+ *   default {} (the class-colored sigil).
  */
 function appendEmblem(
   doc,
@@ -1161,18 +1161,18 @@ function buildFall(doc, mount, record) {
 /**
  * Draw the class requiem pieces (END opacity 0) and their beat animations.
  *
- * doc creates nodes under root (centred on the fall); record gives classKey
+ * doc creates nodes under root (centered on the fall); record gives classKey
  * and radius R (CSS px); beatAt is the Fall beat in real ms. Times follow the
  * store's 880 ms Fall clock (a store time x plays at beatAt + x - 880), and
  * each piece follows the V5 Class Requiems spec (specs/death-respawn-and-kills
  * .json, "Class Requiems"); where the store code differs, the spec wins:
  * - Mage, The Star Goes Out: a Starcore flare of the emblem (0 to 100% over
  *   880-940, out over 940-1060); eight 0.75 px cracks from 0.1R to 0.62R
- *   between the star's rays that grow from the centre (scale 0 to 1, ease-out)
+ *   between the star's rays that grow from the center (scale 0 to 1, ease-out)
  *   over 940-1000, hold at 80% and fade over 1180-1480; six Aether Violet motes
- *   (r max(0.8, 0.05R) at 0.5R) that scale about the centre from 1 to 2.2 and
+ *   (r max(0.8, 0.05R) at 0.5R) that scale about the center from 1 to 2.2 and
  *   fade from 70% over 940-1440.
- * - Warrior, The Shield Splits: a 1 px crack from 0.62R above the centre to
+ * - Warrior, The Shield Splits: a 1 px crack from 0.62R above the center to
  *   0.62R below that grows top to bottom over 880-1000 and fades over
  *   1160-1400; the bronze rim's two halves at 0.56R part by 0.75 px each over
  *   1000-1160 (ease-in) and fade to half by 1500, where the ash relic takes
@@ -1180,10 +1180,10 @@ function buildFall(doc, mount, record) {
  *   ring widens from 1.0R to 1.2R and fades from 40% over 1040-1480.
  * - Hunter, Leaves on Frost: an Umber copy of the emblem (in over 880-1030,
  *   out over 1130-1380); five leaves (0.11R by 0.05R, at 0.55R) and five
- *   Rime dots (r 0.8 px) that scale about the centre from 1 to 2.1 and fade
+ *   Rime dots (r 0.8 px) that scale about the center from 1 to 2.1 and fade
  *   (leaves from 80%, rime from 70%) over 940-1440.
  * - Rogue, Into Smoke: the smoke ring (880-1000) and disc (1000-1120) creep
- *   in at 70%; three puffs (r 0.22R at 0.9R) each swell about its own centre
+ *   in at 70%; three puffs (r 0.22R at 0.9R) each swell about its own center
  *   from 0.6 to 1.3 and fade from 60% over 900-1300; the jade blades hold
  *   until 1180 and go last, with the smoke, by 1380.
  * - Priest, The Last Candle: eight rays go out one by one, 60 ms apart and
@@ -1275,7 +1275,7 @@ function buildRequiem(doc, mount, root, record, beatAt) {
     );
   };
   /**
-   * Sample a drift (scale about the centre with the store's ease-out) and a
+   * Sample a drift (scale about the center with the store's ease-out) and a
    * fade (the store's ease-in) over store times from..to: six keyframes at
    * p = 0, 0.2, 0.4, 0.6, 0.8 and 1, with opacity peak x (1 - easeIn(p)) x
    * ramp and scale 1 + (scaleTo - 1) x easeOut(p) (each piece's own scale
@@ -1522,7 +1522,7 @@ function buildRequiem(doc, mount, root, record, beatAt) {
       "requiem-smoke",
     );
     if (particles) {
-      // Each puff swells about its own centre (fill-box origin, requiems.css).
+      // Each puff swells about its own center (fill-box origin, requiems.css).
       [0, 120, 240].forEach((deg, index) => {
         const [x, y] = polar(0.9 * radius, deg);
         const puff = piece(
@@ -1993,8 +1993,8 @@ function oldCorpseParts(doc, corpse) {
 /**
  * Return a team crest: one ring for Team A, two rings for Team B.
  *
- * doc creates it; (cx, cy) is its centre and r its outer radius in CSS px;
- * team picks the ring colour class; className is added. Return the group.
+ * doc creates it; (cx, cy) is its center and r its outer radius in CSS px;
+ * team picks the ring color class; className is added. Return the group.
  *
  * @param {Document} doc
  * @param {number} cx
@@ -2347,11 +2347,11 @@ function feedRecord(row, tick, displayIdOf) {
  * row ages out) or one focusable `li.fallen-feed__row` per record. A row's
  * line is one small inline SVG drawn as in the store's shell part (11 px
  * emblems in store units, shown FEED_ROW_SCALE times as big):
- * each named killer's class emblem in its team colour with its shown ID,
- * joined by "+"; the ability mark (a grey dot for Basics, a diamond for an
- * Ultimate) when known; an arrow; the fallen champion's grey emblem on a
- * grave-stone disc ringed in its team colour (Team B double-ringed) with its
- * shown ID; and the points in the scoring team's colour. "Tick N" follows as
+ * each named killer's class emblem in its team color with its shown ID,
+ * joined by "+"; the ability mark (a gray dot for Basics, a diamond for an
+ * Ultimate) when known; an arrow; the fallen champion's gray emblem on a
+ * grave-stone disc ringed in its team color (Team B double-ringed) with its
+ * shown ID; and the points in the scoring team's color. "Tick N" follows as
  * text. A row of this tick carries the Fall beat hold (data-beat-hold "fall",
  * data-beat-key the victim's presentation key, data-beat-side "after",
  * data-beat-fade 160), so a choreographer that lists this panel among its
@@ -2422,7 +2422,7 @@ export function buildFallenFeed(doc, records) {
  * ID (9 px bold) starts 1.5 px after its emblem (2.5 px after the victim's
  * ringed disc) and takes FEED_ID_ADVANCE_PX per character, so a two-digit ID
  * gets its full width; then a 2 px gap and a 9 px slot for the "+" (12 px,
- * centred), so no ID ever runs into a "+"; the ability mark 8 px wide after
+ * centered), so no ID ever runs into a "+"; the ability mark 8 px wide after
  * a 3 px gap; the arrow 15 px wide; the victim disc 12 px across; then the
  * points ("+1", 12 px) FEED_POINTS_GAP (7) after the victim's ID, so the ID
  * never runs into the "+1". These are store units: the svg's width and
@@ -2540,7 +2540,7 @@ function feedLineNode(doc, record) {
 }
 
 /**
- * Return one SVG text node of a Fallen row: class, left x and centre y (CSS
+ * Return one SVG text node of a Fallen row: class, left x and center y (CSS
  * px) and its words. Pure apart from creating the node.
  *
  * @param {Document} doc
@@ -2671,7 +2671,7 @@ function buildCorpseMarks(doc, record) {
 }
 
 /**
- * Return the ash relic path of one class at radius (CSS px), centred on 0, 0.
+ * Return the ash relic path of one class at radius (CSS px), centered on 0, 0.
  *
  * @param {Document} doc
  * @param {ClassKey} classKey
@@ -2730,9 +2730,9 @@ function relicNode(doc, classKey, radius) {
 }
 
 /**
- * Return the Vigil Pips for count ticks at radius (CSS px), centred on 0, 0.
+ * Return the Vigil Pips for count ticks at radius (CSS px), centered on 0, 0.
  *
- * Up to 5 dots on an arc at 0.95 x radius centred at 6 o'clock, 24 degrees
+ * Up to 5 dots on an arc at 0.95 x radius centered at 6 o'clock, 24 degrees
  * apart, dot radius max(1.25, 0.065 x radius), at 90%. More than 5: the count
  * as a number at 6 o'clock (radius >= 14), else an empty group.
  *

@@ -492,6 +492,10 @@ class PPOTrainState(NamedTuple):
     value_norm : ValueNormState or None
         Shared critic statistics when enabled. None is the disabled historical
         layout and contributes no serialized array leaves.
+    aux_params : PyTree or None, default=None
+        Optional auxiliary-head parameters for ``aux-PPO``; None when disabled.
+    aux_opt_state : PyTree or None, default=None
+        Optional Optax optimizer state for ``aux_params``; None when disabled.
 
     Notes
     -----
@@ -610,6 +614,14 @@ class PPOBatch(NamedTuple):
         each actor the same block again, in its own frame, so the first epoch
         recomputes exactly the stored probabilities. None for ordinary runs;
         an actor holding a "handed" weight needs it, and one without refuses it.
+    model_output : Array or None, default=None
+        Optional float32 (T,B,5,D) detached agent-model encoder output joined
+        after the actor GRU when ``PPOConfig.agent_model`` is configured.
+    critic_output : Array or None, default=None
+        Optional float32 (T,B,5,D) gated or critic-specific agent-model
+        representation (used by MIX).
+    aux_batch : PyTree or None, default=None
+        Optional auxiliary-prediction batch (``ModelRows``) for ``aux-PPO``.
 
     Notes
     -----
@@ -2133,6 +2145,10 @@ default="mappo"
         exactly zero, so an oracle actor first acts as its control does; its
         optimizer state covers the weight. Such an actor must always be handed
         a block. False leaves every tree exactly as before.
+    joined_sizes : JoinedSizes or None, default=None
+        Keyword-only. Extra actor and critic post-GRU input widths appended
+        when ``config.agent_model`` is active (for example POAM or MIX). None
+        uses ordinary baseline widths.
 
     Returns
     -------
@@ -3698,6 +3714,11 @@ default="mappo"
         ignores the action keys; it uses its own cached hook
         (_greedy_actor_apply), so its registration ID differs from the sampled
         System's. Every method supports it; schema 1 does not.
+    hypermarl : HyperMARLConfig or None, default=None
+        Optional HyperMARL hypernetwork configuration. When provided with
+        ``enabled=True``, binds the HyperMARL actor hook using per-slot class
+        embeddings; requires current actor input schema, recurrent ``"mappo"``
+        or ``"ippo"``, and ``parameter_sharing="all"``.
 
     Returns
     -------
@@ -3710,9 +3731,11 @@ default="mappo"
     ------
     ValueError
         Method, scale, frame, actor_input_schema, sharing, messages or display
-        name is invalid, or the settings do not suit the method
+        name is invalid, the settings do not suit the method
         (``check_ppo_method_settings``; TarMAC and greedy actors also refuse
-        schema 1).
+        schema 1), or an enabled ``hypermarl`` config is paired with legacy
+        actor input schema 1, a method other than recurrent ``"mappo"`` or
+        ``"ippo"``, or ``parameter_sharing != "all"``.
 
     Notes
     -----

@@ -3,9 +3,9 @@
 GAMMA plays exactly like BETA except for three rules:
 
 1. Search. With no enemy in view, Warriors, Mages, Hunters and Rogues walk to
-   the middle of the enemy's five spawn pads instead of the map centre, and
+   the middle of the enemy's five spawn pads instead of the map center, and
    stay once they are within Core's geometry tolerance of it. Priests keep
-   BETA's behaviour.
+   BETA's behavior.
 2. Trap hold. GAMMA never damages an enemy that has 2 or more Hunter Trap ticks
    left: no Basic, Warrior Charge, Rogue Ultimate or Mage Burst reason on it.
    At 1 tick the Trap is ending anyway, so GAMMA hits it again.
@@ -22,7 +22,7 @@ reactive_tdm_gamma_controller_descriptor returns the versioned rule data used to
 identify the controller in recordings. The policy is registered as
 policy("tdm-gamma") in evaluation.policy_execution, and the DevClient runs it
 for either team's ``tdm_gamma`` choice. These are diagnostic controller rules,
-not trained behaviour or a path-planning guarantee.
+not trained behavior or a path-planning guarantee.
 """
 
 from typing import Protocol
@@ -106,7 +106,7 @@ def reactive_tdm_gamma_controller_descriptor() -> dict[str, object]:
     -----
     Recording code uses this data as controller identity, and training exposure
     records compare ``inherited_controller`` with protected scenario
-    controllers. Any behaviour change needs a new version. It is descriptive
+    controllers. Any behavior change needs a new version. It is descriptive
     data, not a configurable controller or a performance claim.
     """
     return {
@@ -232,7 +232,7 @@ def _search_intent(observation: Observation, origin: Array) -> Array:
         One actor's observation; spawn_lifecycle bank 1 holds the opponent's
         five ordered pads in world coordinates, unused slots included.
     origin : Array
-        Float32 (2,) own centre.
+        Float32 (2,) own center.
 
     Returns
     -------

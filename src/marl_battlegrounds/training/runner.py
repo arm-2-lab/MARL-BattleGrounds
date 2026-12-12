@@ -33,11 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from marl_battlegrounds._task_settings import DEFAULT_SCORE_THRESHOLDS
-from marl_battlegrounds.baselines.agent_models.config import (
-    saved_agent_model,
-    saved_hypermarl,
-    team_name,
-)
+from marl_battlegrounds.baselines.agent_models.config import team_name
 from marl_battlegrounds.baselines.config import (
     QMIXConfig,
     pqn_planned_learning_blocks,
@@ -1965,7 +1961,6 @@ def _train(
             config, collection, validation_partners, saved
         )
         if config.random_initialization_result is not None:
-            from marl_battlegrounds.baselines.qmix import QMIX_TIE_RULE
             from marl_battlegrounds.evaluation.recording_identity import tree_digest
 
             current = state.carry.history.current_variables
@@ -1977,26 +1972,22 @@ def _train(
                 if config.pqn is not None
                 else current
             )
-            initial: dict[str, Any] = {
-                "kind": "actor",
-                "actor_digest": tree_digest(payload),
-                "input_scale": settings.input_scale,
-                "spawn_frame": settings.spawn_frame,
-                "schemas": checkpoints.checkpoint_schemas(config.method, config.task),
-                "parameter_sharing": settings.parameter_sharing,
-            }
-            if is_ppo_method(config.method) and config.ppo.agent_model is not None:
-                initial["agent_model"] = saved_agent_model(config.ppo.agent_model)
-            if (
-                is_ppo_method(config.method)
-                and config.ppo.hypermarl is not None
-                and config.ppo.hypermarl.enabled
-            ):
-                initial["hypermarl"] = saved_hypermarl(config.ppo.hypermarl)
-            if config.pqn is not None and config.pqn.normalization != "batch_norm":
-                initial["normalization"] = config.pqn.normalization
-            if not is_ppo_method(config.method):
-                initial.update(epsilon=0.0, tie_rule=QMIX_TIE_RULE)
+            initial = checkpoints.actor_inference_fields(
+                config.method,
+                config.task,
+                tree_digest(payload),
+                input_scale=settings.input_scale,
+                spawn_frame=settings.spawn_frame,
+                parameter_sharing=settings.parameter_sharing,
+                normalization=config.pqn.normalization
+                if config.pqn is not None
+                else "batch_norm",
+                messages=config.ppo.messages,
+                message_rounds=config.ppo.message_rounds,
+                greedy=config.ppo.greedy_eval,
+                agent_model=config.ppo.agent_model,
+                hypermarl=config.ppo.hypermarl,
+            )
             initial_digest = checkpoints._inference_digest(initial)  # pyright: ignore[reportPrivateUsage]
             validation.read_random_initialization(
                 config.random_initialization_result,
@@ -2883,6 +2874,15 @@ def _prepare_extension(
     )
     collection = replace(collection, carry_spec=jax.eval_shape(_identity, carry))
     state = state._replace(carry=carry)
+    from marl_battlegrounds.baselines.agent_models.hosts import ModelTrainState
+
+    model_state = getattr(state, "model_state", None)
+    if isinstance(model_state, ModelTrainState):
+        state = state._replace(
+            model_state=model_state._replace(
+                budget=jnp.int32(schedule.arrays.total_rounds)
+            )
+        )
     if "exploration" in changes:
         state = continuation_state(
             state,
@@ -4904,8 +4904,6 @@ class _Run:
         Games use the run's task and red_zone_depth; a reused initialization
         must have been recorded in that same mode at that same depth.
         """
-        import jax
-
         from marl_battlegrounds.training import checkpoints, validation
 
         pairs = self.config.random_diagnostic_seed_pairs
@@ -4934,14 +4932,13 @@ class _Run:
                 ],
                 actor=actor,
             )
+            val_num_envs, val_chunk_size = self._validation_batch()
             summary = validation.validate_random(
                 actor,
                 output_dir=directory,
                 seed_pairs=pairs,
-                num_envs=32
-                if jax.default_backend() == "gpu"
-                else min(32, self.config.num_envs),
-                chunk_size=128,
+                num_envs=val_num_envs,
+                chunk_size=val_chunk_size,
                 event_callback=lambda record: self.event(
                     "random_validation_segment", **record
                 ),
@@ -6251,12 +6248,15 @@ class _Run:
             else _local_actor(self.config.slot_diagnostic_actor)
         ) or self.panel.members[-1].path
         assert opponent is not None
+        val_num_envs, val_chunk_size = self._validation_batch()
         result = run_slot_diagnostic(
             Path(self.host["final_actor"]),
             opponent,
             output_dir=self.root
             / "slot_diagnostic"
             / Path(self.host["final_actor"]).name,
+            num_envs=val_num_envs,
+            chunk_size=val_chunk_size,
             event_callback=lambda record: self.event("slot_segment", **record),
             red_zone_depth=cast(float, self.config.red_zone_depth),
             task=self.config.task,

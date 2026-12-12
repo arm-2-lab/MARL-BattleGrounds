@@ -449,7 +449,18 @@ identity of every ``System`` that runs it.
 
 
 def model_name(config: AgentModelConfig) -> str:
-    """Return a method's display name (``"POAM"`` or ``"MIX"``)."""
+    """Return a method's display name (``"POAM"`` or ``"MIX"``).
+
+    Parameters
+    ----------
+    config : AgentModelConfig
+        Active partner-model configuration dataclass.
+
+    Returns
+    -------
+    str
+        Short uppercase display name without the trailing ``"Config"`` suffix.
+    """
     return type(config).__name__.removesuffix("Config")
 
 
@@ -460,7 +471,25 @@ def team_name(
     *,
     tarmac_label: str | None = None,
 ) -> str:
-    """Return a team's display name combining its PPO host and optional agent model."""
+    """Return a team's display name combining its PPO host and optional agent model.
+
+    Parameters
+    ----------
+    method : str
+        Canonical PPO host method name (for example ``"ippo"`` or ``"tarmac"``).
+    messages : str
+        TarMAC message-mixing mode used when ``method == "tarmac"`` and
+        ``tarmac_label`` is omitted.
+    config : AgentModelConfig or None
+        Optional partner-modeling configuration appended as ``" with <Model>"``.
+    tarmac_label : str or None, default=None
+        Explicit preformatted TarMAC label overriding ``f"TarMAC ({messages})"``.
+
+    Returns
+    -------
+    str
+        Human-readable display name for logs, reports and evaluation systems.
+    """
     if method == "tarmac":
         label = tarmac_label if tarmac_label is not None else f"TarMAC ({messages})"
     else:
@@ -473,7 +502,28 @@ def saved_agent_model(
     *,
     serialize_settings: Callable[[object], dict[str, object]] | None = None,
 ) -> dict[str, object]:
-    """Serialize one ``AgentModelConfig`` into a JSON-compatible dictionary."""
+    """Serialize one ``AgentModelConfig`` into a JSON-compatible dictionary.
+
+    Parameters
+    ----------
+    config : AgentModelConfig
+        Partner-model configuration registered in ``AGENT_MODELS``.
+    serialize_settings : callable or None, default=None
+        Optional serializer converting ``config`` to a plain JSON-safe dict;
+        defaults to ``dataclasses.asdict`` round-tripped through ``json``.
+
+    Returns
+    -------
+    dict of (str, object)
+        Dictionary ``{"method": <key>, "settings": <dict>}`` suitable for
+        checkpoint and run metadata.
+
+    Raises
+    ------
+    TypeError
+        ``config`` is not an exact instance of a registered ``AGENT_MODELS``
+        class.
+    """
     if serialize_settings is None:
         import json
         from dataclasses import asdict
@@ -494,7 +544,25 @@ def saved_agent_model(
 
 
 def acting_settings(config: AgentModelConfig) -> dict[str, Any]:
-    """Return a saved team's acting identity: method key and acting-only settings."""
+    """Return a saved team's acting identity: method key and acting-only settings.
+
+    Parameters
+    ----------
+    config : AgentModelConfig
+        Partner-model configuration registered in ``AGENT_MODELS``.
+
+    Returns
+    -------
+    dict of (str, Any)
+        Dictionary mapping ``"method"`` and each field named in ``config.acting``
+        to its configured value, excluding training-only hyperparameters.
+
+    Raises
+    ------
+    TypeError
+        ``config`` is not an exact instance of a registered ``AGENT_MODELS``
+        class.
+    """
     for name, kind in AGENT_MODELS.items():
         if type(config) is kind:
             return {
@@ -505,7 +573,19 @@ def acting_settings(config: AgentModelConfig) -> dict[str, Any]:
 
 
 def saved_hypermarl(config: HyperMARLConfig) -> dict[str, object]:
-    """Serialize an enabled ``HyperMARLConfig`` into a JSON-compatible dictionary."""
+    """Serialize an enabled ``HyperMARLConfig`` into a JSON-compatible dictionary.
+
+    Parameters
+    ----------
+    config : HyperMARLConfig
+        HyperMARL configuration to convert to plain JSON types.
+
+    Returns
+    -------
+    dict of (str, object)
+        JSON-serializable mapping of every ``HyperMARLConfig`` field with
+        tuple fields converted to lists.
+    """
     return {
         "enabled": config.enabled,
         "hypernet_hidden_dims": list(config.hypernet_hidden_dims),
@@ -518,7 +598,25 @@ def saved_hypermarl(config: HyperMARLConfig) -> dict[str, object]:
 
 
 def read_agent_model(data: object) -> AgentModelConfig | None:
-    """Deserialize an ``AgentModelConfig`` from its saved JSON representation."""
+    """Deserialize an ``AgentModelConfig`` from its saved JSON representation.
+
+    Parameters
+    ----------
+    data : object
+        ``None``, an existing ``POAMConfig`` / ``MIXConfig`` instance, or a
+        mapping ``{"method": <name>, "settings": <mapping>}``.
+
+    Returns
+    -------
+    AgentModelConfig or None
+        Validated configuration instance, or ``None`` when ``data`` is ``None``.
+
+    Raises
+    ------
+    ValueError
+        ``data`` is malformed, names an unknown method, supplies invalid field
+        types/keys, or fails configuration validation.
+    """
     if data is None:
         return None
     if isinstance(data, (POAMConfig, MIXConfig)):
@@ -546,7 +644,24 @@ def read_agent_model(data: object) -> AgentModelConfig | None:
 
 
 def read_bm_poam_config(data: object) -> BMPOAMConfig | None:
-    """Deserialize a ``BMPOAMConfig`` from JSON or pass through an existing instance."""
+    """Deserialize a ``BMPOAMConfig`` from JSON or pass through an existing instance.
+
+    Parameters
+    ----------
+    data : object
+        ``None``, an existing ``BMPOAMConfig``, or a mapping of its fields.
+
+    Returns
+    -------
+    BMPOAMConfig or None
+        Validated ``BMPOAMConfig`` instance, or ``None`` when ``data`` is ``None``.
+
+    Raises
+    ------
+    ValueError
+        ``data`` is not a mapping, contains unexpected keys, or fails
+        ``validate_bm_poam_config``.
+    """
     if data is None or isinstance(data, BMPOAMConfig):
         return data
     if not isinstance(data, Mapping):
@@ -560,7 +675,27 @@ def read_bm_poam_config(data: object) -> BMPOAMConfig | None:
 
 
 def read_hypermarl_config(data: object) -> HyperMARLConfig | None:
-    """Deserialize a ``HyperMARLConfig`` from JSON or pass through an instance."""
+    """Deserialize a ``HyperMARLConfig`` from JSON or pass through an instance.
+
+    Parameters
+    ----------
+    data : object
+        ``None``, an existing ``HyperMARLConfig``, or a JSON mapping of fields
+        (list values for ``hypernet_hidden_dims`` and ``strip_slices`` are
+        converted back to tuples).
+
+    Returns
+    -------
+    HyperMARLConfig or None
+        Validated ``HyperMARLConfig`` instance, or ``None`` when ``data`` is
+        ``None``.
+
+    Raises
+    ------
+    ValueError
+        ``data`` is not a mapping, contains invalid keys, or fails
+        ``validate_hypermarl_config``.
+    """
     if data is None or isinstance(data, HyperMARLConfig):
         return data
     if not isinstance(data, Mapping):
@@ -581,7 +716,24 @@ def read_hypermarl_config(data: object) -> HyperMARLConfig | None:
 
 
 def read_aux_ppo_config(data: object) -> AuxPPOConfig | None:
-    """Deserialize an ``AuxPPOConfig`` from JSON or pass through an instance."""
+    """Deserialize an ``AuxPPOConfig`` from JSON or pass through an instance.
+
+    Parameters
+    ----------
+    data : object
+        ``None``, an existing ``AuxPPOConfig``, or a mapping of its fields.
+
+    Returns
+    -------
+    AuxPPOConfig or None
+        Constructed ``AuxPPOConfig`` instance, or ``None`` when ``data`` is
+        ``None``.
+
+    Raises
+    ------
+    ValueError
+        ``data`` is not a mapping or contains invalid keyword arguments.
+    """
     if data is None or isinstance(data, AuxPPOConfig):
         return data
     if not isinstance(data, Mapping):

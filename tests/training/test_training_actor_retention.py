@@ -20,6 +20,7 @@ import pytest
 from tests.helpers.training_continuation_helpers import fixed_source
 
 from marl_battlegrounds.baselines.config import PPOConfig, PQNConfig, QMIXConfig
+from marl_battlegrounds.baselines.methods import TRAINING_METHODS
 from marl_battlegrounds.training import _run_io, checkpoints, runner
 
 
@@ -169,9 +170,7 @@ def test_all_saved_actors_survive_pruning_and_export_failure_resume(
     (tmp_path / "retention-cost.json").write_text(json.dumps(record, indent=2))
 
 
-@pytest.mark.parametrize(
-    "method", ("mappo", "ff_mappo", "ippo", "ff_ippo", "qmix", "pqn_vdn")
-)
+@pytest.mark.parametrize("method", TRAINING_METHODS)
 def test_retention_config_round_trip_and_continuation_contract(method: str) -> None:
     from marl_battlegrounds.training._checkpoint_metadata import saved_training_config
     from marl_battlegrounds.training._continuation_schedules import (

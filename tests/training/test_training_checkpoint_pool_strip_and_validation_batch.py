@@ -19,6 +19,17 @@ Contracts checked:
   any saved or inherited lineage pass (for example a ``64/64`` pass resumed
   under a ``None`` config); GPU validation checks ``num_envs`` in ``(32, 64)``
   through one shared helper ``validation.check_validation_num_envs``.
+- ``_Run.validate_random`` and ``_Run.run_slot_check`` forward the resolved
+  ``_validation_batch`` ``(num_envs, chunk_size)`` pair to
+  ``validation.validate_random`` and ``validation.run_slot_diagnostic`` rather
+  than hardcoding ``(32, 128)``; ``checkpoints.actor_inference_fields`` matches
+  ``export_system``'s ``_inference_digest`` across ``pqn_iql``
+  (``all_layer_norm``), ``tarmac`` (non-default messages/rounds), greedy PPO,
+  and ``POAM`` + ``HyperMARL``; ``validation.validate_random`` produces
+  identical per-episode outcomes at ``chunk_size=64`` and ``chunk_size=128``
+  and ``read_random_initialization`` accepts ``chunk_size=64``; and
+  ``extend_training`` updates ``ModelTrainState.budget`` to the extended
+  ``schedule.arrays.total_rounds``.
 """
 
 # pyright: reportPrivateUsage=false
@@ -435,3 +446,343 @@ def test_validation_batch_config_defaults_round_trip_and_gpu_bounds(
             fresh_root,
             inherited_records=[{"pass_paths": [str(legacy_32_pass)]}],
         )._validation_batch()
+
+
+def test_validate_random_and_slot_check_reuse_validation_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fast_cfg = TrainConfig(
+        num_envs=64,
+        total_env_steps=64 * 1024,
+        random_diagnostic_seed_pairs=2,
+        validation_num_envs=64,
+        validation_chunk_size=64,
+    )
+    owner = object.__new__(runner._Run)
+    owner.config = fast_cfg
+    owner.root = tmp_path / "run"
+    owner.root.mkdir()
+    owner.host = {
+        "env_steps": 64,
+        "training_seconds": 0.0,
+        "validation_seconds": 0.0,
+        "validation_games": 0,
+        "random_results": [],
+        "routine_results": [],
+        "confirmation_results": [],
+        "final_actor": str(tmp_path / "final_actor"),
+        "slot_complete": False,
+    }
+    owner.inherited = {"records": []}
+    owner.prior_elapsed = 0.0
+    owner.start = 0.0
+    owner.created_at = 0.0
+    owner.validation_options = {}
+    owner.panel = cast(
+        Any,
+        type(
+            "_Panel", (), {"members": [type("_M", (), {"path": tmp_path / "opp"})()]}
+        )(),
+    )
+
+    def _noop(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    def _fake_desc(_path: object) -> dict[str, dict[str, str]]:
+        return {"metadata": {"checkpoint_id": "a" * 64}}
+
+    monkeypatch.setattr(owner, "event", _noop)
+    monkeypatch.setattr(owner, "set_status", _noop)
+    monkeypatch.setattr(checkpoints, "read_checkpoint_description", _fake_desc)
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+
+    seen: list[tuple[str, int, int]] = []
+
+    def _fake_validate_random(*_args: object, **kwargs: object) -> dict[str, Any]:
+        seen.append(
+            ("random", cast(int, kwargs["num_envs"]), cast(int, kwargs["chunk_size"]))
+        )
+        return {
+            "task_id": "t1",
+            "env_steps": 64,
+            "games": 20,
+            "wins": 10,
+            "draws": 0,
+            "losses": 10,
+            "score": 0.5,
+            "cells": [{"wins": 10, "draws": 0, "losses": 10}],
+            "combat": {},
+        }
+
+    def _fake_run_slot(*_args: object, **kwargs: object) -> dict[str, Any]:
+        seen.append(
+            ("slot", cast(int, kwargs["num_envs"]), cast(int, kwargs["chunk_size"]))
+        )
+        return {"ok": True}
+
+    monkeypatch.setattr(validation, "validate_random", _fake_validate_random)
+    monkeypatch.setattr(validation, "run_slot_diagnostic", _fake_run_slot)
+
+    owner.validate_random(tmp_path / "actor")
+    owner.run_slot_check()
+    assert seen == [("random", 64, 64), ("slot", 64, 64)]
+
+
+def test_actor_inference_fields_matches_export_system_digests(tmp_path: Path) -> None:
+    from marl_battlegrounds.baselines.agent_models.config import (
+        HyperMARLConfig,
+        POAMConfig,
+    )
+    from marl_battlegrounds.baselines.pqn import PQNConfig, initialize_pqn
+    from marl_battlegrounds.evaluation.recording_identity import tree_digest
+
+    # 1. PQN-IQL with normalization="all_layer_norm"
+    pqn_cfg = PQNConfig(normalization="all_layer_norm")
+    pqn_state = initialize_pqn(
+        jax.random.key(0), pqn=pqn_cfg, planned_learning_blocks=1
+    )
+    pqn_vars = checkpoints._pqn_actor_item(pqn_state.network)
+    pqn_dir = checkpoints.export_system(
+        pqn_state.network,
+        tmp_path / "pqn_iql",
+        method="pqn_iql",
+        metadata={
+            "run_id": "r1",
+            "seed": 0,
+            "env_steps": 0,
+            "optimizer_steps": 0,
+            "checkpoint_id": "a" * 64,
+        },
+        input_scale=pqn_cfg.input_scale,
+        spawn_frame=pqn_cfg.spawn_frame,
+        parameter_sharing=pqn_cfg.parameter_sharing,
+        normalization=pqn_cfg.normalization,
+    )
+    pqn_saved = checkpoints.read_checkpoint_details(pqn_dir)
+    pqn_synth = checkpoints.actor_inference_fields(
+        "pqn_iql",
+        "tdm",
+        tree_digest(pqn_vars),
+        input_scale=pqn_cfg.input_scale,
+        spawn_frame=pqn_cfg.spawn_frame,
+        parameter_sharing=pqn_cfg.parameter_sharing,
+        normalization=pqn_cfg.normalization,
+    )
+    assert checkpoints._inference_digest(pqn_synth) == checkpoints._inference_digest(
+        pqn_saved
+    )
+
+    # 2. TarMAC with non-default messages and message_rounds
+    tar_cfg = PPOConfig(messages="mean", message_rounds=2)
+    tar_state = initialize_ppo(jax.random.key(1), tar_cfg, method="tarmac")
+    tar_dir = checkpoints.export_system(
+        tar_state.actor_params,
+        tmp_path / "tarmac",
+        method="tarmac",
+        metadata={
+            "run_id": "r2",
+            "seed": 1,
+            "env_steps": 0,
+            "checkpoint_id": "b" * 64,
+        },
+        input_scale=tar_cfg.input_scale,
+        spawn_frame=tar_cfg.spawn_frame,
+        parameter_sharing=tar_cfg.parameter_sharing,
+        messages=tar_cfg.messages,
+        message_rounds=tar_cfg.message_rounds,
+    )
+    tar_saved = checkpoints.read_checkpoint_details(tar_dir)
+    tar_synth = checkpoints.actor_inference_fields(
+        "tarmac",
+        "tdm",
+        tree_digest(tar_state.actor_params),
+        input_scale=tar_cfg.input_scale,
+        spawn_frame=tar_cfg.spawn_frame,
+        parameter_sharing=tar_cfg.parameter_sharing,
+        messages=tar_cfg.messages,
+        message_rounds=tar_cfg.message_rounds,
+    )
+    assert checkpoints._inference_digest(tar_synth) == checkpoints._inference_digest(
+        tar_saved
+    )
+
+    # 3. Greedy PPO + POAM + HyperMARL
+    import jax.numpy as jnp
+
+    poam_cfg = POAMConfig()
+    hyper_cfg = HyperMARLConfig(enabled=True)
+    ppo_cfg = PPOConfig(greedy_eval=True, agent_model=poam_cfg, hypermarl=hyper_cfg)
+    ppo_template = checkpoints._actor_template(
+        "ippo", agent_model=poam_cfg, hypermarl=hyper_cfg
+    )
+
+    def _zero_leaf(spec: jax.ShapeDtypeStruct) -> Array:
+        return jnp.zeros(spec.shape, spec.dtype)
+
+    ppo_vars = jax.tree.map(_zero_leaf, ppo_template)
+    ppo_dir = checkpoints.export_system(
+        ppo_vars,
+        tmp_path / "ppo_combo",
+        method="ippo",
+        metadata={
+            "run_id": "r3",
+            "seed": 2,
+            "env_steps": 0,
+            "checkpoint_id": "c" * 64,
+        },
+        input_scale=ppo_cfg.input_scale,
+        spawn_frame=ppo_cfg.spawn_frame,
+        parameter_sharing=ppo_cfg.parameter_sharing,
+        greedy=ppo_cfg.greedy_eval,
+        agent_model=ppo_cfg.agent_model,
+        hypermarl=ppo_cfg.hypermarl,
+    )
+    ppo_saved = checkpoints.read_checkpoint_details(ppo_dir)
+    ppo_synth = checkpoints.actor_inference_fields(
+        "ippo",
+        "tdm",
+        tree_digest(ppo_vars),
+        input_scale=ppo_cfg.input_scale,
+        spawn_frame=ppo_cfg.spawn_frame,
+        parameter_sharing=ppo_cfg.parameter_sharing,
+        greedy=ppo_cfg.greedy_eval,
+        agent_model=ppo_cfg.agent_model,
+        hypermarl=ppo_cfg.hypermarl,
+    )
+    assert checkpoints._inference_digest(ppo_synth) == checkpoints._inference_digest(
+        ppo_saved
+    )
+
+
+def test_extend_training_refreshes_agent_model_budget(tmp_path: Path) -> None:
+    from marl_battlegrounds.baselines.agent_models.config import POAMConfig
+    from marl_battlegrounds.training import extend_training, train
+
+    first = train(
+        TrainConfig(
+            method="ippo",
+            num_envs=4,
+            total_env_steps=8,
+            keep_past=0,
+            seed=905,
+            ppo=PPOConfig(rollout_length=2, epochs=1, agent_model=POAMConfig()),
+            checkpoint_interval_updates=1,
+            validation_opponents=("tdm-alpha",),
+            validation_maps=(42,),
+            validation_fractions=(1.0,),
+            routine_seed_pairs=1,
+            confirmation_seed_pairs=1,
+            random_diagnostic_seed_pairs=None,
+            metrics="none",
+            verbose=False,
+        ),
+        output_dir=tmp_path / "parent",
+    )
+    parent_ptr = json.loads((first.run_dir / "latest_checkpoint.json").read_text())
+    child = extend_training(
+        first.run_dir / parent_ptr["relative_path"],
+        additional_env_steps=8,
+        output_dir=tmp_path / "child",
+    )
+    child_ptr = json.loads((child.run_dir / "latest_checkpoint.json").read_text())
+    child_ckpt = child.run_dir / child_ptr["relative_path"]
+    import orbax.checkpoint as ocp  # pyright: ignore[reportMissingTypeStubs]
+
+    details = checkpoints.read_checkpoint_details(child_ckpt)
+    budget_indices = [
+        i
+        for i, row in enumerate(details["layout"])
+        if row["path"] == [{"field": "model_state"}, {"field": "budget"}]
+    ]
+    assert len(budget_indices) == 1
+    with cast(Any, ocp.Checkpointer(ocp.StandardCheckpointHandler())) as checkpointer:
+        saved_state = checkpointer.restore(child_ckpt / "state")
+    assert int(saved_state[f"leaf_{budget_indices[0]:05d}"]) == 4
+    assert details["counters"]["env_steps"] == 16
+
+
+def test_validate_random_rows_are_invariant_to_chunk_size(tmp_path: Path) -> None:
+    cfg = PPOConfig()
+    state = initialize_ppo(jax.random.key(77), cfg, method="ff_ippo")
+    actor_dir = checkpoints.export_system(
+        state.actor_params,
+        tmp_path / "ff_ippo_actor",
+        method="ff_ippo",
+        metadata={
+            "run_id": "chunk-test",
+            "seed": 77,
+            "env_steps": 0,
+            "checkpoint_id": "d" * 64,
+        },
+        input_scale=cfg.input_scale,
+        spawn_frame=cfg.spawn_frame,
+        parameter_sharing=cfg.parameter_sharing,
+    )
+    saved_actor = checkpoints.read_checkpoint_details(actor_dir)
+    actor_digest = checkpoints._inference_digest(saved_actor)
+
+    out_64 = tmp_path / "random_64"
+    out_128 = tmp_path / "random_128"
+    res_64 = validation.validate_random(
+        actor_dir, output_dir=out_64, seed_pairs=1, num_envs=2, chunk_size=64
+    )
+    res_128 = validation.validate_random(
+        actor_dir, output_dir=out_128, seed_pairs=1, num_envs=2, chunk_size=128
+    )
+
+    ref_64 = tmp_path / "ref_64.json"
+    ref_128 = tmp_path / "ref_128.json"
+    ref_64.write_text(
+        json.dumps(
+            {
+                **res_64,
+                "actor_path": str(actor_dir),
+                "summary_path": str(out_64 / "validation_summary.json"),
+                "reused_initialization": False,
+                "reference_path": None,
+                "elapsed_seconds": 0.0,
+                "training_seconds": 0.0,
+                "wall_seconds": 0.0,
+            }
+        )
+    )
+    ref_128.write_text(
+        json.dumps(
+            {
+                **res_128,
+                "actor_path": str(actor_dir),
+                "summary_path": str(out_128 / "validation_summary.json"),
+                "reused_initialization": False,
+                "reference_path": None,
+                "elapsed_seconds": 0.0,
+                "training_seconds": 0.0,
+                "wall_seconds": 0.0,
+            }
+        )
+    )
+    read_64 = validation.read_random_initialization(
+        ref_64, actor_digest=actor_digest, seed_pairs=1
+    )
+    read_128 = validation.read_random_initialization(
+        ref_128, actor_digest=actor_digest, seed_pairs=1
+    )
+    pass_id_64 = validation.validation_pass_id(read_64["task_id"], "Random")
+    pass_id_128 = validation.validation_pass_id(read_128["task_id"], "Random")
+    rows_64 = validation._rows(
+        Path(read_64["pass_paths"][0]),
+        pass_id=pass_id_64,
+        opponent="Random",
+        kills=True,
+    )
+    rows_128 = validation._rows(
+        Path(read_128["pass_paths"][0]),
+        pass_id=pass_id_128,
+        opponent="Random",
+        kills=True,
+    )
+    assert len(rows_64) == 10
+    assert [{k: v for k, v in row.items() if k != "run_id"} for row in rows_64] == [
+        {k: v for k, v in row.items() if k != "run_id"} for row in rows_128
+    ]
+    assert read_64["score"] == read_128["score"]
+    assert read_64["cells"] == read_128["cells"]

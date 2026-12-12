@@ -179,16 +179,16 @@ class TrainConfig:
         require divisibility by groups, and rollout_length*num_envs by groups
         times minibatches. QMIX has no divisibility rule, but
         num_envs*qmix.rollout_length*5 must fit a signed 32-bit integer.
-        PQN-VDN needs num_envs divisible by pqn.num_minibatches and the
-        int32 guards of ``validate_pqn_batch_size``.
+        PQN-VDN and PQN-IQL need num_envs divisible by pqn.num_minibatches
+        and the int32 guards of ``validate_pqn_batch_size``.
     total_env_steps : int, default=10000000
         Exact real environment transitions, divisible by num_envs. Resets and
         padding do not count. Per-lane rounds must fit a signed 32-bit integer.
         Whole-run totals may exceed it. QMIX needs at least min_buffer_size
         rounds per game, and rounds times qmix.epochs must fit int32.
-        PQN-VDN needs at least memory_window + rollout_length + 1 rounds per
-        game (W initial random rounds, counted in the budget, then at least
-        one learning round) and planned optimizer steps within int32.
+        PQN-VDN and PQN-IQL need at least memory_window + rollout_length + 1
+        rounds per game (W initial random rounds, counted in the budget, then
+        at least one learning round) and planned optimizer steps within int32.
     curriculum, shaping : bool, default=False
         Enable the existing 17-stage schedule and chosen team reward adjustment.
         A custom list has 1..17 stages with positive share, maps, and either
@@ -339,16 +339,17 @@ class TrainConfig:
     ppo : PPOConfig, default=PPOConfig()
         Immutable donor network update settings, including rollout length,
         input scale and spawn frame. A shared random initialization result can
-        be reused only by a run with the same scale and frame. QMIX and
-        PQN-VDN runs must leave it at the default; it is not saved for them.
+        be reused only by a run with the same scale and frame. QMIX, PQN-VDN
+        and PQN-IQL runs must leave it at the default; it is not saved for them.
     qmix : QMIXConfig or None, default=None
         QMIX settings (replay sizes, sampling, target rule, exploration, input
         scale and spawn frame). None means DEFAULT_QMIX_CONFIG for a QMIX run
         and is required for other runs. It is saved only for QMIX.
     pqn : PQNConfig or None, default=None
-        PQN-VDN settings (T, H, epochs, minibatches, rates, schedules, input
-        scale and spawn frame). None means DEFAULT_PQN_CONFIG for a PQN-VDN
-        run and is required for other runs. It is saved only for PQN-VDN.
+        PQN-VDN and PQN-IQL settings (T, H, epochs, minibatches, rates,
+        schedules, input scale, normalization and spawn frame). None means
+        DEFAULT_PQN_CONFIG for a PQN-VDN or PQN-IQL run and is required for
+        other runs. It is saved only for PQN-VDN and PQN-IQL.
     metrics : {"priority", "none"}, default="priority"
         Existing episode metric level. No replay recording is implied.
     retain_all_actors : bool, default=False
@@ -378,10 +379,10 @@ class TrainConfig:
     validation_fractions : tuple[float, ...], default=(0.1, ..., 1.0)
         Increasing experience fractions, rounded up to the next completed
         collection block. For PPO and QMIX blocks end at multiples of
-        rollout_length rounds; for PQN-VDN they end at multiples of T rounds
-        up to its W = memory_window + rollout_length initial rounds, then at
-        W + j * T, and at the final round (for example 4,096, 4,224, 8,320
-        transitions at 32 games with the defaults).
+        rollout_length rounds; for PQN-VDN and PQN-IQL they end at multiples
+        of T rounds up to their W = memory_window + rollout_length initial
+        rounds, then at W + j * T, and at the final round (for example 4,096,
+        4,224, 8,320 transitions at 32 games with the defaults).
         Initialization is diagnostic only. The final fraction must be one.
     routine_seed_pairs, confirmation_seed_pairs : int, default=10, 50
         Independent seed pairs per validation map and opponent.
@@ -416,12 +417,13 @@ class TrainConfig:
         continuations keep the saved setting.
     checkpoint_interval_updates : int or None, default=None
         Recovery-save interval in completed updates: PPO updates for PPO,
-        optimizer steps for QMIX and PQN-VDN. A save happens whenever
+        optimizer steps for QMIX, PQN-VDN and PQN-IQL. A save happens whenever
         completed_updates crosses a multiple of it (a QMIX block adds epochs
-        steps, so 24 to 28 crosses 25; a PQN-VDN block adds epochs *
+        steps, so 24 to 28 crosses 25; a PQN-VDN or PQN-IQL block adds epochs *
         num_minibatches steps, and initial chunks add none). None means 400
-        for PPO and 16000 for QMIX and PQN-VDN (at the defaults: 1,024,000
-        transitions at 32 games for QMIX, 250 learning blocks for PQN-VDN).
+        for PPO and 16000 for QMIX, PQN-VDN and PQN-IQL (at the defaults:
+        1,024,000 transitions at 32 games for QMIX, 250 learning blocks for
+        PQN-VDN and PQN-IQL).
         A crash or a stop loses the work done since the last save, and each
         save costs host time (QMIX checkpoints carry the replay, about 1 GB
         at 32 games), so a smaller number loses less work but makes a run
@@ -438,7 +440,8 @@ class TrainConfig:
     checkpoint_env_steps : tuple[int, ...], default=()
         Additional exact actor capture points, each exactly at a collection
         boundary in transitions (the same boundaries as validation_fractions:
-        for PQN-VDN these are offset by its W initial rounds, so 8,320 is a
+        for PQN-VDN and PQN-IQL these are offset by their W initial rounds, so
+        8,320 is a
         boundary at 32 games with the defaults and 8,192 is refused).
     random_diagnostic_seed_pairs : int or None, default=None
         Enable fixed Random diagnostics at initialization, checkpoint_env_steps
@@ -941,12 +944,13 @@ def config_to_dict(config: TrainConfig) -> dict[str, Any]:
         and settings objects become dictionaries. Only the run's own settings
         block is kept (``methods.method_settings_field``): a PPO config omits
         qmix and pqn, so historical PPO bytes are unchanged; a QMIX config
-        keeps only its resolved qmix settings and a PQN-VDN config only its
-        resolved pqn settings, in the form ``baselines.config.saved_settings``
-        gives (PPO messages "attention", PPO agent_specific_state,
-        critic_use_uncontrolled and greedy_eval False, QMIX/PQN reward_scale
-        1.0 and PQN normalization "batch_norm" are left
-        out, so runs that do not use them
+        keeps only its resolved qmix settings and a PQN-VDN or PQN-IQL config
+        only its resolved pqn settings, in the form
+        ``baselines.config.saved_settings`` gives (PPO messages "attention",
+        PPO message_rounds 1, PPO agent_specific_state,
+        critic_use_uncontrolled and greedy_eval False, PPO agent_model,
+        bm_poam, hypermarl and aux_ppo None, QMIX/PQN reward_scale 1.0 and PQN
+        normalization "batch_norm" are left out, so runs that do not use them
         keep their historical bytes). red_zone_depth is always written as a JSON
         number such as 5.0 (map units; 0.0 means the Red Zone rule is off), so
         every new saved config states its scoring rule. The schema version
@@ -1001,7 +1005,8 @@ def config_from_dict(value: dict[str, Any]) -> TrainConfig:
         A JSON object with optional schema_version=1. Omitted settings use
         TrainConfig defaults; ppo, qmix and pqn are settings objects. A config
         may contain only its own method's block: a QMIX config no ppo or pqn,
-        a PQN-VDN config no ppo or qmix, a PPO config no qmix or pqn (method
+        a PQN-VDN or PQN-IQL config no ppo or qmix, a PPO config no qmix or pqn
+        (method
         defaults to "mappo"). red_zone_depth is the Red Zone depth in map
         units; 0.0 turns the rule off. An omitted validation_maps,
         validation_num_envs or validation_chunk_size means None (the default
