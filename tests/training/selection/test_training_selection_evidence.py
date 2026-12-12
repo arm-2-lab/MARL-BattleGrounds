@@ -943,10 +943,15 @@ def test_repeated_lineage_reuses_only_completed_call_local_verification(
         _active: frozenset[str] = frozenset(),
         _verified: dict[str, tuple[dict[str, Any], frozenset[str]]] | None = None,
         point_cells: dict[str, dict[str, Any]] | None = None,
+        run_dir: Path | None = None,
     ) -> dict[str, Any]:
         fresh: dict[str, tuple[dict[str, Any], frozenset[str]]] = {}
         result = implementation(
-            refs, declaration=declaration, _active=_active, _verified=fresh
+            refs,
+            declaration=declaration,
+            _active=_active,
+            _verified=fresh,
+            run_dir=run_dir,
         )
         if _verified is not None:
             _verified.update(fresh)

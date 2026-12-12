@@ -721,7 +721,9 @@ def _panel_path(root: Path, run: Mapping[str, Any]) -> Path:
     path rule. A missing explicit path keeps the original local panel layout.
     A run that built its own panel and was then moved or downloaded to another
     folder reads it from root/validation_panel when the saved path ends there;
-    callers check the panel's digest either way.
+    a moved child inside a relocated enclosing folder resolves its parent's
+    panel through ``relocated_lineage_path``. Callers check the panel's digest
+    either way.
     """
     declaration = run.get("validation_declaration")
     supplied = (
@@ -733,7 +735,13 @@ def _panel_path(root: Path, run: Mapping[str, Any]) -> Path:
     path = own if supplied is None else Path(supplied)
     if not path.is_absolute():
         path = root / path if isinstance(declaration, Mapping) else path.absolute()
-    return own if own.is_file() and same_place_inside(str(path), own, root) else path
+    if own.is_file() and same_place_inside(str(path), own, root):
+        return own
+    from marl_battlegrounds.training._checkpoint_metadata import (
+        relocated_lineage_path,
+    )
+
+    return relocated_lineage_path(path, anchor=root)
 
 
 def _reference_context(
@@ -814,7 +822,7 @@ def freeze_inherited_candidates(
     prior: Record = {"actors": {}, "source_files": []}
     if references:
         prior = read_inherited_candidates(
-            references, declaration=run["validation_declaration"]
+            references, declaration=run["validation_declaration"], run_dir=root
         )
         for item in prior["source_files"]:
             snapshot.track(Path(item["path"]), item["sha256"])
@@ -880,7 +888,7 @@ def freeze_inherited_candidates(
                 "source_files": snapshot.finish(),
             }
         )
-    read_inherited_candidates(references, declaration=declaration)
+    read_inherited_candidates(references, declaration=declaration, run_dir=root)
     return references
 
 
@@ -891,6 +899,7 @@ def read_inherited_candidates(
     _active: frozenset[str] = frozenset(),
     _verified: dict[str, tuple[Record, frozenset[str]]] | None = None,
     point_cells: dict[str, Record] | None = None,
+    run_dir: Path | None = None,
 ) -> Record:
     """Verify frozen parent sources and return compatible original candidates.
 
@@ -906,15 +915,24 @@ def read_inherited_candidates(
     _verified holds completed recursive results within this one top-level read.
     point_cells optionally collects native point means from this same verification
     pass, keyed by original task ID; it does not change returned old records.
+    run_dir optionally gives the child run's current root so relocated enclosing
+    parent/child trees resolve through ``relocated_lineage_path`` and
+    ``rebase_lineage_path`` while still verifying every pinned SHA-256 hash.
     Each cache hit retains the original source hashes, and the enclosing final
     snapshot still hashes every consumed file. No result is cached across calls.
     Missing or changed pinned files, ambiguous IDs and an unpermitted comparison
     of different routine roots raise ValueError or the original I/O error.
     """
     from marl_battlegrounds.training import checkpoints
+    from marl_battlegrounds.training._checkpoint_metadata import (
+        rebase_lineage_path,
+        relocated_lineage_path,
+    )
 
     verified = {} if _verified is None else _verified
-    cache_key = validation._digest([references, declaration])
+    cache_key = validation._digest(
+        [references, declaration, None if run_dir is None else str(run_dir)]
+    )
     cached = verified.get(cache_key)
     if cached is not None:
         if _active & cached[1]:
@@ -942,11 +960,23 @@ def read_inherited_candidates(
             or reference["schema_version"] != 1
         ):
             raise ValueError("Invalid inherited candidate reference")
+        saved_ckpt = Path(reference["parent_checkpoint"])
+        actual_ckpt = (
+            relocated_lineage_path(saved_ckpt, anchor=run_dir)
+            if run_dir is not None
+            else saved_ckpt
+        )
+        old_parent_root = Path(reference["run_dir"])
+        actual_parent_root = actual_ckpt.parent.parent
+        relocated = actual_ckpt != saved_ckpt
         pinned = _list(reference["source_files"], "Inherited source files")
         expected_files: dict[Path, str] = {}
         for source in pinned:
             source = _object(source, "Inherited source")
             path = Path(source["path"])
+            if relocated:
+                path = rebase_lineage_path(path, old_parent_root, actual_parent_root)
+                path = relocated_lineage_path(path, anchor=actual_parent_root)
             digest = _hash(path)
             if digest != source["sha256"] or path in expected_files:
                 raise ValueError("Inherited source changed or repeats a path")
@@ -955,11 +985,12 @@ def read_inherited_candidates(
             raise ValueError("Inherited candidate ancestry is cyclic")
         parent_paths.add(reference["parent_checkpoint"])
         local = _Snapshot()
-        root, run, boundary, ancestry, panel = _reference_context(
-            Path(reference["parent_checkpoint"]), local
+        root, run, boundary, ancestry, panel = _reference_context(actual_ckpt, local)
+        root_matches = reference["run_dir"] == str(root) or (
+            relocated and saved_ckpt.parent.parent == old_parent_root
         )
         if (
-            reference["run_dir"] != str(root)
+            not root_matches
             or reference["run_id"] != run["run_id"]
             or reference["parent_checkpoint_id"] != boundary["checkpoint_id"]
             or panel is None
@@ -974,8 +1005,11 @@ def read_inherited_candidates(
                 _active=_active | {reference["parent_checkpoint"]},
                 _verified=verified,
                 point_cells=point_cells,
+                run_dir=root,
             )
-            previous_key = validation._digest([previous, run["validation_declaration"]])
+            previous_key = validation._digest(
+                [previous, run["validation_declaration"], str(root)]
+            )
             parent_paths.update(verified[previous_key][1])
             for item in prior["source_files"]:
                 local.track(Path(item["path"]), item["sha256"])
@@ -1000,7 +1034,13 @@ def read_inherited_candidates(
                 raise ValueError(
                     "Inherited confirmation follows the chosen training boundary"
                 )
-            path = Path(task["summary_path"])
+            path = (
+                rebase_lineage_path(
+                    task["summary_path"], old_parent_root, actual_parent_root
+                )
+                if relocated
+                else Path(task["summary_path"])
+            )
             expected = (
                 checkpoints.validation_directory(
                     root, str(task.get("purpose")), identifier
@@ -1215,6 +1255,7 @@ def read_run_evidence(
             run.get("continuation", {}).get("inherited_candidates", []),
             declaration=declaration,
             point_cells=point_cells,
+            run_dir=root,
         )
         result["records"].extend(inherited["records"])
         result["actors"].update(inherited["actors"])

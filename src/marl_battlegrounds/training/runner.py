@@ -1334,14 +1334,18 @@ def _child_config(
     return checked
 
 
-def _saved_config(details: dict[str, Any]) -> TrainConfig:
+def _saved_config(
+    details: dict[str, Any], *, run_dir: Path | None = None
+) -> TrainConfig:
     """Read ordinary settings or verify a child's parent before its config.
 
     Learner descriptions are content identified. A child keeps the parent's
     original budget and actual saved boundary; arbitrary changed settings do
-    not gain the child-only warmup allowance. Parent descriptions must remain
-    at their recorded paths, even when old payloads are pruned. An unreadable
-    parent raises ValueError naming that path. No payload or run file is changed.
+    not gain the child-only warmup allowance. When ``run_dir`` is provided,
+    relocated parent checkpoints inside a moved enclosing folder tree resolve
+    through ``relocated_lineage_path`` while still checking ``checkpoint_id``
+    and ``run_id``. An unreadable parent raises ValueError naming that path. No
+    payload or run file is changed.
     """
     from marl_battlegrounds.training import _checkpoint_metadata as checkpoints
 
@@ -1352,13 +1356,18 @@ def _saved_config(details: dict[str, Any]) -> TrainConfig:
     if not isinstance(context, dict) or context.get("schema_version") != 1:
         raise ValueError("Unsupported continuation declaration")
     context = cast(dict[str, Any], context)
-    parent_path = Path(context["parent_checkpoint"])
+    parent_path = (
+        checkpoints.relocated_lineage_path(context["parent_checkpoint"], anchor=run_dir)
+        if run_dir is not None
+        else Path(context["parent_checkpoint"])
+    )
     try:
         parent = checkpoints.read_checkpoint_description(parent_path)
     except ValueError as error:
         raise ValueError(
             f"Cannot read the continuation parent at {parent_path}: {error}. "
-            "Keep its saved checkpoint folder and description at that path."
+            "Keep its saved checkpoint folder and description at that path or "
+            "inside the same moved enclosing folder."
         ) from error
     previous = parent["metadata"].get("continuation")
     root = context["segment"]["root_schedule"]
@@ -1589,7 +1598,7 @@ def _train(
                 "Resume callback factories or kwargs differ from the saved run; "
                 "supply the same runtime callbacks or use an explicit continuation"
             )
-        inherited = _saved_config(saved)
+        inherited = _saved_config(saved, run_dir=checkpoint.parent.parent)
         if config is not None and config.red_zone_depth != inherited.red_zone_depth:
             raise ValueError(
                 f"Resume config declares red_zone_depth {config.red_zone_depth}, "
@@ -1770,6 +1779,12 @@ def _train(
         if config.validation_panel
         else parent_root / "validation_panel" / "panel.json"
     )
+    if config.validation_panel and saved is not None:
+        from marl_battlegrounds.training._checkpoint_metadata import (
+            relocated_lineage_path,
+        )
+
+        panel_path = relocated_lineage_path(panel_path, anchor=parent_root)
     if config.validation_panel or (saved is not None and panel_path.exists()):
         panel = validation.load_panel(
             panel_path, bindings=declared, red_zone_depth=config.red_zone_depth
@@ -3688,6 +3703,7 @@ class _Run:
             else read_inherited_candidates(
                 metadata["continuation"]["inherited_candidates"],
                 declaration=self.validation_declaration,
+                run_dir=root,
             )
         )
         self.ppo_reporting = (

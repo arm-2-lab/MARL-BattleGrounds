@@ -1,20 +1,38 @@
-"""Check a run moved to another folder reads and continues from that folder.
+"""Check moved runs and relocated parent/child trees read, resume, and analyze.
 
-A short CPU FF-IPPO run builds its own panel and is moved to a new folder, so
-its old folder no longer exists, as when a researcher downloads a saved run.
-Its selection evidence then reads the same as before the move, up to the folder
-name, and continuing it checks its saved actors and validation passes inside
-the moved folder. The child records the parent's declaration at the moved panel
-with the same panel digest. A saved path still counts only when it names the
-same place inside the moved folder, as an absolute path.
+Contracts checked:
+- A moved single run reads identical selection evidence (up to folder name) and
+  continues cleanly into a child whose declaration tracks the moved panel.
+- A parent run with ``keep_past=2``, ``retain_all_actors=True`` and routine
+  validation extended into a sibling child and paused mid-child can have its
+  entire enclosing folder moved to a new path (deleting the original), after
+  which ``train(resume_from=...)``, confirmation selection across inherited and
+  child checkpoints, ``load_run``, ``read_run_evidence``, and ``analyze`` all
+  succeed with full SHA-256 verification of relocated parent files and retained
+  past copies.
+- Symlinked relocation targets are refused, and tampering with or deleting the
+  relocated parent still fails closed with ValueError or OSError.
 """
 
 import json
+import shutil
 from pathlib import Path
 
+import pytest
+
 from marl_battlegrounds.baselines.ppo import PPOConfig
-from marl_battlegrounds.training import extend_training, train
-from marl_battlegrounds.training._checkpoint_metadata import same_place_inside
+from marl_battlegrounds.training import (
+    analyze,
+    extend_training,
+    load_run,
+    runner,
+    train,
+)
+from marl_battlegrounds.training._checkpoint_metadata import (
+    rebase_lineage_path,
+    relocated_lineage_path,
+    same_place_inside,
+)
 from marl_battlegrounds.training._selection_evidence import read_run_evidence
 from marl_battlegrounds.training.runner import TrainConfig
 
@@ -75,3 +93,116 @@ def test_a_moved_run_reads_and_continues_from_its_new_folder(tmp_path: Path) -> 
     assert parent["panel_path"] == str(panel.absolute())
     assert parent["panel_digest"] == saved["panel_digest"]
     assert details["validation_declaration"]["panel_path"] == str(panel.absolute())
+
+
+def test_relocated_enclosing_parent_child_tree_resumes_loads_and_analyzes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    study = tmp_path / "study"
+    study.mkdir()
+    parent_cfg = TrainConfig(
+        method="ff_ippo",
+        num_envs=4,
+        total_env_steps=16,
+        keep_past=2,
+        retain_all_actors=True,
+        history_capture_env_steps=(8,),
+        seed=819,
+        ppo=PPOConfig(rollout_length=2, epochs=1),
+        checkpoint_interval_updates=1,
+        validation_opponents=("tdm-alpha",),
+        validation_maps=(42,),
+        validation_fractions=(0.5, 1.0),
+        routine_seed_pairs=1,
+        confirmation_seed_pairs=1,
+        random_diagnostic_seed_pairs=None,
+        metrics="none",
+        verbose=False,
+    )
+    parent = train(parent_cfg, output_dir=study / "parent")
+    parent_ptr = json.loads((parent.run_dir / "latest_checkpoint.json").read_text())
+    parent_ckpt = parent.run_dir / parent_ptr["relative_path"]
+
+    # Pause child cleanly right after its first post-update checkpoint save.
+    original_save = runner._Run.save  # pyright: ignore[reportPrivateUsage]
+    paused = False
+
+    class _PauseAfterFirstSaveError(RuntimeError):
+        pass
+
+    def _interrupting_save(
+        self: runner._Run,  # pyright: ignore[reportPrivateUsage]
+        *args: object,
+        **kwargs: object,
+    ) -> Path:
+        nonlocal paused
+        result = original_save(self, *args, **kwargs)
+        if not paused and self.host["env_steps"] > parent.completed_env_steps:
+            paused = True
+            raise _PauseAfterFirstSaveError("simulated pause")
+        return result
+
+    monkeypatch.setattr(runner._Run, "save", _interrupting_save)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(_PauseAfterFirstSaveError):
+        extend_training(
+            parent_ckpt,
+            additional_env_steps=16,
+            output_dir=study / "child",
+        )
+    monkeypatch.setattr(runner._Run, "save", original_save)  # pyright: ignore[reportPrivateUsage]
+
+    # Move the entire enclosing folder and delete the original path.
+    relocated = tmp_path / "relocated"
+    shutil.move(str(study), str(relocated))
+    assert not study.exists()
+
+    moved_child = relocated / "child"
+    moved_parent = relocated / "parent"
+    assert any((moved_parent / "past_copies").iterdir())
+    child_ptr = json.loads((moved_child / "latest_checkpoint.json").read_text())
+    resumed = train(resume_from=moved_child / child_ptr["relative_path"])
+    assert resumed.completed_env_steps == 32
+
+    loaded = load_run(moved_child)
+    assert loaded.completed_env_steps == 32
+    assert loaded.final_actor.exists()
+    assert loaded.selected_actor is not None and loaded.selected_actor.exists()
+
+    evidence = read_run_evidence(moved_child)
+    assert evidence["status"] == "complete"
+    assert len(evidence["records"]) >= 2
+
+    analyzed = analyze([moved_child], output_dir=tmp_path / "analysis_out")
+    assert analyzed["complete"] is True
+    assert (tmp_path / "analysis_out" / "run_summary.md").is_file()
+
+    # Helper invariants: unresolved paths stay unchanged and symlinks are refused.
+    assert relocated_lineage_path("/nonexistent/a/b", anchor=moved_child) == Path(
+        "/nonexistent/a/b"
+    )
+    assert rebase_lineage_path(
+        "/nonexistent/outside/x", study / "parent", moved_parent
+    ) == Path("/nonexistent/outside/x")
+    link_box = tmp_path / "symlink_box"
+    link_box.mkdir()
+    (link_box / "parent").symlink_to(moved_parent)
+    link_anchor = link_box / "child"
+    link_anchor.mkdir()
+    saved_parent_file = study / "parent" / "run_details.json"
+    assert (
+        relocated_lineage_path(saved_parent_file, anchor=link_anchor)
+        == saved_parent_file
+    )
+
+    # Tampering with a pinned relocated parent file must fail SHA-256 verification.
+    details_file = moved_parent / "run_details.json"
+    original_details = details_file.read_text()
+    details_file.write_text(original_details + "\n")
+    with pytest.raises(ValueError):
+        read_run_evidence(moved_child)
+    details_file.write_text(original_details)
+
+    # Deleting the relocated parent must still fail closed with ValueError or OSError.
+    shutil.rmtree(moved_parent)
+    with pytest.raises((ValueError, OSError)):
+        read_run_evidence(moved_child)

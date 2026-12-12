@@ -5126,11 +5126,20 @@ def export_study_data(
                     )
                 parent_continuation = parent["metadata"].get("continuation")
                 if parent_continuation is not None:
+                    from marl_battlegrounds.training._checkpoint_metadata import (
+                        relocated_lineage_path,
+                    )
+
                     remember(
-                        Path(parent_continuation["parent_checkpoint"])
+                        relocated_lineage_path(
+                            parent_continuation["parent_checkpoint"],
+                            anchor=parent_path.parent.parent,
+                        )
                         / "checkpoint_details.json"
                     )
-                base_config = config_to_dict(_saved_config(parent))
+                base_config = config_to_dict(
+                    _saved_config(parent, run_dir=parent_path.parent.parent)
+                )
                 parent_metadata = parent["metadata"]
                 start_steps = parent["counters"]["env_steps"]
             additional_steps = job.get(

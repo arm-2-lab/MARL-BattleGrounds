@@ -609,6 +609,93 @@ def same_place_inside(saved: object, expected: Path, folder: Path) -> bool:
     )
 
 
+def _is_real_path(candidate: Path) -> bool:
+    """Return True when ``candidate`` exists on disk without traversing symlinks."""
+    return (
+        candidate.exists()
+        and not candidate.is_symlink()
+        and candidate.resolve() == candidate
+    )
+
+
+def relocated_lineage_path(saved: str | Path, *, anchor: Path) -> Path:
+    """Resolve a saved absolute lineage path after an enclosing tree moved.
+
+    When ``saved`` still exists (or is a symlink or relative path), return it
+    unchanged. Otherwise search enclosing directories of ``anchor`` (excluding
+    the filesystem root) for an existing non-symlink directory or file matching
+    a trailing suffix of ``saved`` with at least two path components (for
+    example ``parent/checkpoints/<ckpt>`` or ``parent/validation_panel/panel.json``).
+    Callers still verify cryptographic checkpoint, panel, or file digests.
+
+    Parameters
+    ----------
+    saved : str or Path
+        Absolute path originally recorded in a child run or checkpoint.
+    anchor : Path
+        Current location of the child run folder (or resolved ancestor folder)
+        inside the relocated enclosing tree.
+
+    Returns
+    -------
+    Path
+        Original ``Path(saved)`` when present or unresolved, or the matching
+        non-symlink path inside the relocated tree.
+    """
+    original = Path(saved)
+    if original.exists() or original.is_symlink() or not original.is_absolute():
+        return original
+    parts = original.parts
+    if len(parts) < 3:
+        return original
+    anchor_resolved = anchor.expanduser().resolve()
+    bases = [
+        base
+        for base in (anchor_resolved, *anchor_resolved.parents)
+        if len(base.parts) > 1
+    ]
+    for start in range(1, len(parts) - 1):
+        suffix = parts[start:]
+        for base in bases:
+            candidate = base.joinpath(*suffix)
+            if _is_real_path(candidate):
+                return candidate
+    return original
+
+
+def rebase_lineage_path(saved: str | Path, old_root: Path, new_root: Path) -> Path:
+    """Map a saved path below ``old_root`` to its relocated twin under ``new_root``.
+
+    Parameters
+    ----------
+    saved : str or Path
+        Recorded absolute path (for example a parent summary or source file).
+    old_root : Path
+        Original parent run directory stored in the metadata.
+    new_root : Path
+        Verified relocated parent run directory on disk now.
+
+    Returns
+    -------
+    Path
+        Original ``Path(saved)`` if it exists or does not lie under ``old_root``;
+        otherwise ``new_root / saved.relative_to(old_root)`` when that path
+        exists without symlinks.
+    """
+    original = Path(saved)
+    if original.exists() or original.is_symlink() or not original.is_absolute():
+        return original
+    try:
+        relative = original.relative_to(old_root)
+    except ValueError:
+        return original
+    new_root_resolved = new_root.expanduser().resolve()
+    candidate = new_root_resolved / relative
+    if _is_real_path(candidate):
+        return candidate
+    return original
+
+
 def _check_context(
     metadata: object, *, require_execution: bool = False
 ) -> dict[str, Any]:

@@ -894,7 +894,9 @@ def selected_checkpoint_description(
     for reference in references:
         if identifier not in {task["checkpoint_id"] for task in reference["tasks"]}:
             continue
-        path = Path(reference["parent_checkpoint"])
+        path = checkpoints.relocated_lineage_path(
+            reference["parent_checkpoint"], anchor=root
+        )
         if record_source is not None:
             record_source(path / "checkpoint_details.json")
         parent = checkpoints.read_checkpoint_description(path)
@@ -932,10 +934,11 @@ def saved_result_actors(
     Return the saved selection, final actor and selected actor. Incomplete or
     recovering runs return no final/selected paths. Complete runs must have a
     final actor and matching selection record/path presence. Resolve moved local
-    actors by basename under actors/, then use the recorded external path.
-    Check origin and inference facts against active or admitted inherited
-    checkpoints. Raise ValueError/OSError for inconsistent or missing records.
-    Read descriptions only; payload verification belongs to loading/exporting.
+    actors by basename under actors/, then resolve the recorded external or
+    relocated ancestor path. Check origin and inference facts against active or
+    admitted inherited checkpoints. Raise ValueError/OSError for inconsistent or
+    missing records. Read descriptions only; payload verification belongs to
+    loading/exporting.
     allow_missing is only for relaxed collection: an absent export may keep its
     checked conventional or saved host binding so its admitted learner can supply
     the actor. Present but corrupt artifacts never use that fallback.
@@ -978,7 +981,11 @@ def saved_result_actors(
                 f"Complete training run has no valid saved actor binding: {root}"
             )
         local = root / "actors" / Path(value).name
-        path = local if local.exists() else Path(value)
+        path = (
+            local
+            if local.exists()
+            else checkpoints.relocated_lineage_path(value, anchor=root)
+        )
         boundary = (
             latest
             if identifier == latest["checkpoint_id"]
@@ -1077,15 +1084,24 @@ def _check_past_copies(
     ):
         raise ValueError("Saved history catalog is missing or adds capture IDs")
     from marl_battlegrounds.baselines.methods import Q_METHODS
+    from marl_battlegrounds.training._checkpoint_metadata import (
+        rebase_lineage_path,
+        relocated_lineage_path,
+        same_place_inside,
+    )
 
     method = config.get("method", "mappo")
     q_method = method in Q_METHODS
     owners = {metadata["run_id"]: details}
+    ancestor_roots: list[tuple[Path, Path]] = []
+    cur_root = root
     parent = details
     while continuation := parent["metadata"].get("continuation"):
-        parent = checkpoints.read_checkpoint_description(
-            continuation["parent_checkpoint"]
+        saved_parent_path = Path(continuation["parent_checkpoint"])
+        resolved_parent_path = relocated_lineage_path(
+            saved_parent_path, anchor=cur_root
         )
+        parent = checkpoints.read_checkpoint_description(resolved_parent_path)
         run_id = parent["metadata"]["run_id"]
         if (
             parent["checkpoint_id"] != continuation["parent_checkpoint_id"]
@@ -1093,6 +1109,10 @@ def _check_past_copies(
         ):
             raise ValueError("Saved history continuation ancestry differs or repeats")
         owners[run_id] = parent
+        old_anc = saved_parent_path.parent.parent
+        actual_anc = resolved_parent_path.parent.parent
+        ancestor_roots.append((old_anc, actual_anc))
+        cur_root = actual_anc
     capacity = details["collection"].get(
         "history_capture_capacity", len(host.get("member_completed", [])) - 2
     )
@@ -1180,6 +1200,20 @@ def _check_past_copies(
         local = root / "past_copies" / path.name
         if local.exists() or local.is_symlink():
             path = local
+        elif not path.exists() and not path.is_symlink():
+            for old_anc, actual_anc in ancestor_roots:
+                rebased = rebase_lineage_path(path, old_anc, actual_anc)
+                if rebased.exists() and not rebased.is_symlink():
+                    path = rebased
+                    break
+                anc_local = actual_anc / "past_copies" / path.name
+                if (
+                    anc_local.exists()
+                    and not anc_local.is_symlink()
+                    and same_place_inside(str(path), anc_local, actual_anc)
+                ):
+                    path = anc_local
+                    break
         if not path.exists() and not path.is_symlink():
             promised = any(
                 owner["metadata"]["config"].get("retain_all_actors", False)
@@ -1354,6 +1388,7 @@ def validate_host_state(
         inherited = read_inherited_candidates(
             continuation.get("inherited_candidates", []) if continuation else [],
             declaration=declaration,
+            run_dir=root,
         )
     from marl_battlegrounds.baselines.methods import PQN_METHODS
 
@@ -1856,14 +1891,22 @@ def validate_host_state(
             task=task,
         )
     if initial_reference is not None and continuation is not None:
+        from marl_battlegrounds.training._checkpoint_metadata import (
+            relocated_lineage_path,
+        )
+
         parent_context = continuation
         visited: set[str] = set()
+        cur_root = root
         while True:
-            parent_path = Path(parent_context["parent_checkpoint"])
+            parent_path = relocated_lineage_path(
+                parent_context["parent_checkpoint"], anchor=cur_root
+            )
             if str(parent_path) in visited or parent_path.resolve() != parent_path:
                 raise ValueError("Random initialization ancestry is cyclic or linked")
             visited.add(str(parent_path))
             parent_details = checkpoints.read_checkpoint_description(parent_path)
+            cur_root = parent_path.parent.parent
             if (
                 checkpoints.artifact_directory(
                     parent_path.parent.parent,
