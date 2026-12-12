@@ -582,15 +582,22 @@ def apply_generated_mlp(
     class_ids: jax.Array,
     *,
     uniform_roster: UniformRoster | None = None,
+    uniform_check: jax.Array | None = None,
+    uniform_slot_classes: jax.Array | None = None,
 ) -> jax.Array:
     """Apply generated per-class ReLU MLP layers to batched agent features.
 
-    By default (``uniform_roster=None``), uses a checkpointed scan over the
-    ``K`` classes so memory stays proportional to one activation tensor and
-    never materializes per-row weight matrices. When a host supplies a
-    setup-validated ``UniformRoster`` (from ``validate_uniform_roster``),
-    gathers ``(M, fan_in, fan_out)`` weights once per slot and applies a
-    slot-indexed einsum without scanning over classes.
+    When a host supplies a setup-validated ``UniformRoster`` (from
+    ``validate_uniform_roster``), gathers ``(M, fan_in, fan_out)`` weights once
+    per slot and applies a slot-indexed einsum without scanning over classes.
+    When ``uniform_roster`` is ``None`` and ``features.ndim >= 2`` with
+    ``K > 1``, checks whether every batch element shares the same in-range
+    per-slot class order and dispatches via ``jax.lax.cond`` to the einsum fast
+    path (falling back to the checkpointed ``K``-class scan when rosters vary
+    across environments or contain out-of-range indices). Callers under
+    ``jax.vmap`` may pass an unbatched ``uniform_check`` scalar and
+    ``uniform_slot_classes`` vector computed outside ``vmap`` so ``lax.cond``
+    is preserved instead of lowered into executing both branches.
 
     Parameters
     ----------
@@ -612,6 +619,12 @@ def apply_generated_mlp(
     uniform_roster : UniformRoster or None, default=None
         Optional validated per-slot roster for batch-uniform environments.
         Leave ``None`` for dynamic or per-game-varying rosters.
+    uniform_check : jax.Array or None, default=None
+        Optional unbatched boolean scalar indicating that every batch element
+        (including any outer ``vmap`` axis) matches ``uniform_slot_classes``.
+    uniform_slot_classes : jax.Array or None, default=None
+        Optional unbatched int32 ``(M,)`` per-slot class indices paired with
+        ``uniform_check``.
 
     Returns
     -------
@@ -634,6 +647,8 @@ def apply_generated_mlp(
         class_ids,
         num_final_heads=1,
         uniform_roster=uniform_roster,
+        uniform_check=uniform_check,
+        uniform_slot_classes=uniform_slot_classes,
     )[0]
 
 
@@ -646,6 +661,8 @@ def apply_generated_multihead_mlp(
     *,
     num_final_heads: int,
     uniform_roster: UniformRoster | None = None,
+    uniform_check: jax.Array | None = None,
+    uniform_slot_classes: jax.Array | None = None,
 ) -> tuple[jax.Array, ...]:
     """Apply generated hidden ReLU layers followed by parallel output heads.
 
@@ -698,18 +715,26 @@ def apply_generated_multihead_mlp(
         features, weight_heads, bias_heads, output_dims, class_ids, uniform_roster
     )
     split = len(output_dims) - num_final_heads
-    with jax.named_scope("hypermarl_core"):
+    num_classes = weight_heads[0].shape[0]
+
+    def _run_stack(
+        feats: jax.Array,
+        w_heads: tuple[jax.Array, ...],
+        b_heads: tuple[jax.Array, ...],
+        cids: jax.Array,
+        slot_roster: jax.Array | None,
+    ) -> tuple[jax.Array, ...]:
         x = _apply_hidden_stack(
-            features,
-            weight_heads[:split],
-            bias_heads[:split],
+            feats,
+            w_heads[:split],
+            b_heads[:split],
             output_dims[:split],
-            class_ids,
-            roster_idx,
+            cids,
+            slot_roster,
         )
         heads: list[jax.Array] = []
         for (fan_in, fan_out), w_flat, b in zip(
-            output_dims[split:], weight_heads[split:], bias_heads[split:], strict=True
+            output_dims[split:], w_heads[split:], b_heads[split:], strict=True
         ):
             if x.shape[-1] != fan_in:
                 raise ValueError(
@@ -718,10 +743,64 @@ def apply_generated_multihead_mlp(
                 )
             heads.append(
                 _apply_generated_linear(
-                    x, w_flat, b, fan_in, fan_out, class_ids, roster_idx
+                    x, w_flat, b, fan_in, fan_out, cids, slot_roster
                 )
             )
         return tuple(heads)
+
+    w_tuple = tuple(weight_heads)
+    b_tuple = tuple(bias_heads)
+    with jax.named_scope("hypermarl_core"):
+        if (
+            roster_idx is None
+            and num_classes > 1
+            and features.ndim >= 2
+            and class_ids.size > 0
+        ):
+            slot_count = features.shape[-2]
+            if uniform_check is not None and uniform_slot_classes is not None:
+                candidate = uniform_slot_classes
+                use_fast = uniform_check & jnp.all(
+                    (candidate >= 0) & (candidate < num_classes)
+                )
+            else:
+                candidate = class_ids.reshape(-1, slot_count)[0]
+                use_fast = jnp.all(class_ids == candidate) & jnp.all(
+                    (candidate >= 0) & (candidate < num_classes)
+                )
+
+            def _branch_fast(
+                args: tuple[
+                    jax.Array,
+                    tuple[jax.Array, ...],
+                    tuple[jax.Array, ...],
+                    jax.Array,
+                    jax.Array,
+                ],
+            ) -> tuple[jax.Array, ...]:
+                return _run_stack(args[0], args[1], args[2], args[3], args[4])
+
+            def _branch_scan(
+                args: tuple[
+                    jax.Array,
+                    tuple[jax.Array, ...],
+                    tuple[jax.Array, ...],
+                    jax.Array,
+                    jax.Array,
+                ],
+            ) -> tuple[jax.Array, ...]:
+                return _run_stack(args[0], args[1], args[2], args[3], None)
+
+            return cast(
+                tuple[jax.Array, ...],
+                jax.lax.cond(
+                    use_fast,
+                    _branch_fast,
+                    _branch_scan,
+                    (features, w_tuple, b_tuple, class_ids, candidate),
+                ),
+            )
+        return _run_stack(features, w_tuple, b_tuple, class_ids, roster_idx)
 
 
 class HyperMARLHead(nn.Module):
@@ -776,6 +855,8 @@ class HyperMARLHead(nn.Module):
         class_ids: jax.Array,
         *,
         uniform_roster: UniformRoster | None = None,
+        uniform_check: jax.Array | None = None,
+        uniform_slot_classes: jax.Array | None = None,
     ) -> jax.Array | tuple[jax.Array, ...]:
         """Generate per-class weights and run the target feedforward stack.
 
@@ -793,6 +874,12 @@ class HyperMARLHead(nn.Module):
             Integer class indices of shape ``(*batch,)`` in ``[0, K)``.
         uniform_roster : UniformRoster or None, default=None
             Optional validated per-slot roster from ``validate_uniform_roster``.
+        uniform_check : jax.Array or None, default=None
+            Optional unbatched boolean scalar computed outside ``jax.vmap``
+            indicating batch-uniform per-slot class order.
+        uniform_slot_classes : jax.Array or None, default=None
+            Optional unbatched int32 ``(M,)`` per-slot class indices paired
+            with ``uniform_check``.
 
         Returns
         -------
@@ -852,6 +939,8 @@ class HyperMARLHead(nn.Module):
                 self.output_dims,
                 class_ids,
                 uniform_roster=uniform_roster,
+                uniform_check=uniform_check,
+                uniform_slot_classes=uniform_slot_classes,
             )
         return apply_generated_multihead_mlp(
             features,
@@ -861,6 +950,8 @@ class HyperMARLHead(nn.Module):
             class_ids,
             num_final_heads=self.num_final_heads,
             uniform_roster=uniform_roster,
+            uniform_check=uniform_check,
+            uniform_slot_classes=uniform_slot_classes,
         )
 
 

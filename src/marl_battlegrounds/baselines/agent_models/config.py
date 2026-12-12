@@ -107,6 +107,10 @@ class POAMConfig:
     lookahead: ClassVar[int] = 0
     grouped: ClassVar[bool] = False
 
+    def __post_init__(self) -> None:
+        """Validate all POAM configuration fields on construction."""
+        validate_poam_config(self)
+
 
 def validate_poam_config(config: POAMConfig) -> None:
     """Validate all fields of a ``POAMConfig`` on the host.
@@ -234,6 +238,10 @@ class BMPOAMConfig:
     average_value_diff: bool = False
     huber_delta: float | None = None
 
+    def __post_init__(self) -> None:
+        """Validate all BM-POAM/SM-POAM fields on construction."""
+        validate_bm_poam_config(self)
+
     @property
     def enabled(self) -> bool:
         """Whether any BM-POAM or SM-POAM mechanism is active."""
@@ -262,6 +270,14 @@ def validate_bm_poam_config(config: BMPOAMConfig) -> None:
     ValueError
         Any field is invalid.
     """
+    for name in (
+        "truncated_td_lambda",
+        "reverse_geometric_distr",
+        "standardize_shaped_values",
+        "average_value_diff",
+    ):
+        if type(getattr(config, name)) is not bool:
+            raise ValueError(f"{name} must be a bool")
     _check_int(config.horizon_m, "horizon_m", minimum=1)
     if config.boundary_mode not in ("bootstrap_last", "zero"):
         raise ValueError(
@@ -305,6 +321,10 @@ class HyperMARLConfig:
     capability_mode: CapabilityMode = "fixed"
     embedding_dim: int = 4
 
+    def __post_init__(self) -> None:
+        """Validate all HyperMARL configuration fields on construction."""
+        validate_hypermarl_config(self)
+
 
 def validate_hypermarl_config(config: HyperMARLConfig) -> None:
     """Validate a ``HyperMARLConfig`` instance.
@@ -319,8 +339,16 @@ def validate_hypermarl_config(config: HyperMARLConfig) -> None:
     ValueError
         Any hypernetwork hidden width, scale, mode, embedding dim, or slice is invalid.
     """
-    if len(config.hypernet_hidden_dims) == 0:
-        raise ValueError("hypernet_hidden_dims must contain at least one hidden width.")
+    for name in ("enabled", "use_bias"):
+        if type(getattr(config, name)) is not bool:
+            raise ValueError(f"{name} must be a bool")
+    if (
+        not isinstance(cast(object, config.hypernet_hidden_dims), tuple)
+        or len(config.hypernet_hidden_dims) == 0
+    ):
+        raise ValueError(
+            "hypernet_hidden_dims must be a non-empty tuple of positive ints."
+        )
     for width in config.hypernet_hidden_dims:
         _check_int(width, "hypernet_hidden_dims entry", minimum=1)
     _check_real(config.init_scale, "init_scale")
@@ -330,16 +358,18 @@ def validate_hypermarl_config(config: HyperMARLConfig) -> None:
             f"got {config.capability_mode!r}."
         )
     _check_int(config.embedding_dim, "embedding_dim", minimum=1)
-    for start, end in config.strip_slices:
-        if (
-            isinstance(start, bool)
-            or isinstance(end, bool)
-            or start < 0
-            or end <= start
-        ):
+    if not isinstance(cast(object, config.strip_slices), tuple):
+        raise ValueError("strip_slices must be a tuple of (start, end) int tuples.")
+    for entry in config.strip_slices:
+        if not isinstance(cast(object, entry), tuple) or len(entry) != 2:
             raise ValueError(
-                "Each strip_slices entry must satisfy 0 <= start < end, "
-                f"got {(start, end)!r}."
+                f"Each strip_slices entry must be a (start, end) tuple, got {entry!r}."
+            )
+        start, end = entry
+        if type(start) is not int or type(end) is not int or start < 0 or end <= start:
+            raise ValueError(
+                "Each strip_slices entry must satisfy 0 <= start < end with int "
+                f"endpoints, got {(start, end)!r}."
             )
 
 

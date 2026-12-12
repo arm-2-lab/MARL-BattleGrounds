@@ -984,10 +984,16 @@ class POAMAgentModel(AgentModelBase):
         alive_j = rows.present[:steps, :, :team_m][:, :, off_diag]
         if self.config.ed_model_uncontrolled_only:
             uncontrolled_j = alive_j & ~rows.samples[:, :, off_diag]
-            pair_mask = trainable_i[:, :, :, None] & uncontrolled_j
+            obs_mask = (trainable_i[:, :, :, None] & uncontrolled_j)[..., None]
+            act_mask = obs_mask
+        elif self.config.strict_upstream_act_mask:
+            obs_mask = (trainable_i[:, :, :, None] & alive_j)[..., None]
+            act_mask = (
+                trainable_i[:, :, :, None] & alive_j & rows.samples[:, :, off_diag]
+            )[..., None]
         else:
-            pair_mask = trainable_i[:, :, :, None] & alive_j
-        mask_5d = pair_mask[..., None]
+            obs_mask = (trainable_i[:, :, :, None] & alive_j)[..., None]
+            act_mask = obs_mask
 
         total, metrics = poam_ed_loss(
             self._encoder(),
@@ -997,8 +1003,8 @@ class POAMAgentModel(AgentModelBase):
             rows.features,
             obs_targets,
             act_targets,
-            obs_mask=mask_5d,
-            act_mask=mask_5d,
+            obs_mask=obs_mask,
+            act_mask=act_mask,
             act_head_dims=self._act_head_dims,
             initial_hidden=rows.memory,
             resets=rows.resets,

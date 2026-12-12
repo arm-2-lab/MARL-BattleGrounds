@@ -64,6 +64,7 @@ from marl_battlegrounds.baselines.agent_models.config import (
     AuxPPOConfig,
     BMPOAMConfig,
     HyperMARLConfig,
+    MIXConfig,
     POAMConfig,
     read_agent_model,
     read_aux_ppo_config,
@@ -238,6 +239,14 @@ def check_ppo_method_settings(method: str, config: PPOConfig) -> None:
         )
     elif config.message_rounds != 1:
         raise ValueError(f"Only TarMAC has message rounds; {method} needs 1")
+    if (
+        config.hypermarl is not None
+        and config.hypermarl.enabled
+        and method not in ("mappo", "ippo")
+    ):
+        raise ValueError('HyperMARL requires recurrent "mappo" or "ippo"')
+    if config.aux_ppo is not None and method not in ("mappo", "ippo"):
+        raise ValueError('aux_ppo requires recurrent "mappo" or "ippo"')
 
 
 def tarmac_name(messages: str) -> str:
@@ -734,6 +743,10 @@ class PPOConfig:
                 )
             if isinstance(self.agent_model, POAMConfig):
                 validate_poam_config(self.agent_model)
+            if not self.agent_model.grouped and self.parameter_sharing != "all":
+                raise ValueError(
+                    f'{type(self.agent_model).__name__} needs parameter_sharing "all"'
+                )
         if self.bm_poam is not None:
             if not isinstance(cast(object, self.bm_poam), BMPOAMConfig):
                 raise ValueError("bm_poam must be a BMPOAMConfig or None")
@@ -749,6 +762,11 @@ class PPOConfig:
             validate_hypermarl_config(self.hypermarl)
             if self.hypermarl.enabled and self.parameter_sharing != "all":
                 raise ValueError('hypermarl needs parameter_sharing "all"')
+            if self.hypermarl.enabled and isinstance(self.agent_model, MIXConfig):
+                raise ValueError(
+                    "hypermarl cannot be combined with MIXConfig "
+                    "(HyperMARL bypasses post_torso and MixGate)"
+                )
         if self.aux_ppo is not None:
             if not isinstance(cast(object, self.aux_ppo), AuxPPOConfig):
                 raise ValueError("aux_ppo must be an AuxPPOConfig or None")

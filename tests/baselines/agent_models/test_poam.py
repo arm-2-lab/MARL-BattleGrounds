@@ -637,17 +637,17 @@ def test_poam_multihead_tdm_actions_empty_mask_and_strict_mask_toggle() -> None:
 
 def test_poam_config_validation_and_zero_core_imports() -> None:
     validate_poam_config(POAMConfig())
-    for bad in (
-        POAMConfig(ed_hidden_dim=0),
-        POAMConfig(embed_dim=-1),
-        POAMConfig(n_ed_hidden_layers=-1),
-        POAMConfig(ed_lr=0.0),
-        POAMConfig(ed_grad_norm_clip=-1.0),
-        POAMConfig(obs_loss_weight=-0.1),
-        POAMConfig(encoder_gain=0.0),
+    for kwargs in (
+        {"ed_hidden_dim": 0},
+        {"embed_dim": -1},
+        {"n_ed_hidden_layers": -1},
+        {"ed_lr": 0.0},
+        {"ed_grad_norm_clip": -1.0},
+        {"obs_loss_weight": -0.1},
+        {"encoder_gain": 0.0},
     ):
         with pytest.raises(ValueError):
-            validate_poam_config(bad)
+            POAMConfig(**kwargs)  # pyright: ignore[reportArgumentType]
 
     with pytest.raises(ValueError):
         off_diagonal_indices(1)

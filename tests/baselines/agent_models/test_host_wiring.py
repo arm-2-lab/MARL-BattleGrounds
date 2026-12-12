@@ -1200,3 +1200,413 @@ def test_hosts_update_model_custom_rows_and_sizes() -> None:
     assert all(bool(jnp.all(jnp.isfinite(v))) for v in jax.tree.leaves(next_enc))
     assert all(bool(jnp.all(jnp.isfinite(v))) for v in metrics.values())
     assert next_state.tail.valid.shape == (tail_k, games)
+
+
+def test_aux_ppo_weight_scales_linearly_not_quadratically_and_logs_metrics() -> None:
+    from marl_battlegrounds.baselines.actions import categorical_action_mask
+
+    schedule = _tiny_schedule(num_envs=4, rollout_length=8)
+    prepared = _prepared_tdm()
+    cfg_10 = _small_ppo(
+        input_scale=1.0,
+        entropy_coefficient=0.0,
+        aux_ppo=AuxPPOConfig(
+            aux_hidden_size=20,
+            aux_loss_weight=1.0,
+            reward_horizon=3,
+            state_horizon=2,
+        ),
+    )
+    cfg_01 = _small_ppo(
+        input_scale=1.0,
+        entropy_coefficient=0.0,
+        aux_ppo=AuxPPOConfig(
+            aux_hidden_size=20,
+            aux_loss_weight=0.1,
+            reward_horizon=3,
+            state_horizon=2,
+        ),
+    )
+    col, st = init_learner(
+        schedule=schedule, seed=31, prepared=prepared, ppo=cfg_10, method="ippo"
+    )
+    collected, roll = collect_training_rollout(col, st.carry, length=8)
+    ppo_batch, _ = build_ppo_batch(st, roll, ppo=cfg_10, method="ippo")
+    assert ppo_batch.aux_batch is not None
+    rows_full, _ = model_rows(ppo_batch.aux_batch, cfg_10, lookahead=2)
+    rows_lean, _ = model_rows(
+        ppo_batch.aux_batch, cfg_10, lookahead=2, include_features=False
+    )
+    assert rows_lean.features.shape[-1] == 0
+
+    t_len, games = ppo_batch.valid.shape
+    actors = jax.vmap(
+        jax.vmap(build_team_actor_input, in_axes=(0, None)), in_axes=(0, None)
+    )(ppo_batch.observations, 0)
+    feats = encode_actor_inputs(actors)
+    zero_adv = jnp.zeros((t_len, games, 5), jnp.float32)
+    mask_t = jnp.broadcast_to(ppo_batch.valid[..., None], (t_len, games, 5))
+    aux_key = jax.random.key(77)
+    mb_full = PPOMinibatch(
+        actor_features=feats,
+        critic_features=feats,
+        action_mask=categorical_action_mask(ppo_batch.action_mask),
+        actions=ppo_batch.actions,
+        old_log_prob=ppo_batch.old_log_prob,
+        old_values=ppo_batch.old_values,
+        advantages=zero_adv,
+        targets=zero_adv,
+        episode_start=jnp.broadcast_to(
+            ppo_batch.episode_start[..., None], (t_len, games, 5)
+        ),
+        valid=mask_t,
+        actor_samples=mask_t & ppo_batch.alive,
+        critic_samples=mask_t & ppo_batch.active,
+        actor_memory=ppo_batch.actor_memory,
+        critic_memory=ppo_batch.critic_memory,
+        aux_rows=rows_full,
+        aux_key=aux_key,
+    )
+    mb_lean = mb_full._replace(aux_rows=rows_lean)
+    aux_state = cast(AuxTrainState, st.model_state)
+    pair = (st.carry.history.current_variables, aux_state.params)
+
+    def obj(
+        params_pair: tuple[Any, Any], mb: PPOMinibatch, cfg: PPOConfig
+    ) -> jax.Array:
+        total, _ = _actor_aux_loss_with_metrics(params_pair, mb, cfg, method="ippo")
+        return total
+
+    l_10_full, (ag_10, auxg_10) = jax.value_and_grad(obj)(pair, mb_full, cfg_10)
+    l_10_lean, (ag_10_lean, auxg_10_lean) = jax.value_and_grad(obj)(
+        pair, mb_lean, cfg_10
+    )
+    l_01, (ag_01, auxg_01) = jax.value_and_grad(obj)(pair, mb_lean, cfg_01)
+
+    np.testing.assert_allclose(float(l_10_lean), float(l_10_full), rtol=0.0, atol=0.0)
+    for a, b in zip(
+        jax.tree.leaves((ag_10_lean, auxg_10_lean)),
+        jax.tree.leaves((ag_10, auxg_10)),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+    np.testing.assert_allclose(float(l_01), 0.1 * float(l_10_lean), rtol=1e-5)
+    for key_name in ("pre_torso", "ScannedRNN_0"):
+        for g1, g01 in zip(
+            jax.tree.leaves(ag_10["params"][key_name]),
+            jax.tree.leaves(ag_01["params"][key_name]),
+            strict=True,
+        ):
+            np.testing.assert_allclose(
+                np.asarray(g01), 0.1 * np.asarray(g1), rtol=1e-5, atol=1e-6
+            )
+    for g1, g01 in zip(jax.tree.leaves(auxg_10), jax.tree.leaves(auxg_01), strict=True):
+        np.testing.assert_allclose(
+            np.asarray(g01), 0.1 * np.asarray(g1), rtol=1e-5, atol=1e-6
+        )
+
+    _, res = update_learner(st, collected, roll, ppo=cfg_10, method="ippo")
+    expected_keys = {
+        "aux_loss",
+        "aux_raw_loss",
+        "actions_loss",
+        "observations_loss",
+        "future_state_loss",
+        "rewards_loss",
+    }
+    assert set(res.model_metrics.keys()) == expected_keys
+    assert all(bool(jnp.isfinite(v)) for v in res.model_metrics.values())
+
+
+def test_sm_poam_uses_1x_unshaped_team_targets_and_decouples_value_coefficient() -> (
+    None
+):
+    from marl_battlegrounds.baselines.actions import categorical_action_mask
+    from marl_battlegrounds.baselines.agent_models.bm_poam import (
+        compute_shapley_efficiency_targets,
+        shapley_efficiency_value_loss,
+    )
+    from marl_battlegrounds.baselines.ppo import (
+        PPOTrainState,
+        _critic_values_and_loss,  # pyright: ignore[reportPrivateUsage]
+        update_minibatch,
+    )
+
+    t_len, games, agents = 4, 2, 5
+    team_r = jnp.ones((t_len, games, 1), jnp.float32)
+    vals = jnp.full((t_len, games, agents), 0.2, jnp.float32)
+    ended = jnp.zeros((t_len, games), jnp.bool_)
+    final_v = jnp.zeros((games, agents), jnp.float32)
+    mask = jnp.ones((t_len, games, agents), jnp.bool_)
+    final_mask = jnp.ones((games, agents), jnp.bool_)
+    targets_1x = compute_shapley_efficiency_targets(
+        team_r,
+        vals,
+        ended,
+        final_v,
+        mask,
+        final_mask,
+        valid=jnp.ones((t_len, games, 1), jnp.bool_),
+        gamma=0.0,
+        gae_lambda=0.95,
+        horizon_m=4,
+    )
+    np.testing.assert_allclose(
+        np.asarray(targets_1x), np.ones((t_len, games, 1)), atol=1e-6
+    )
+
+    cfg = _small_ppo(
+        gamma=0.0,
+        value_coefficient=0.25,
+        value_normalization=False,
+        critic_use_uncontrolled=True,
+        bm_poam=BMPOAMConfig(
+            truncated_td_lambda=True,
+            horizon_m=4,
+            shapley_loss_coef=0.5,
+        ),
+    )
+    schedule = _tiny_schedule(num_envs=4, rollout_length=4)
+    prepared = _prepared_tdm()
+    col, st = init_learner(
+        schedule=schedule, seed=41, prepared=prepared, ppo=cfg, method="ippo"
+    )
+    _, roll = collect_training_rollout(col, st.carry, length=4)
+    ppo_batch, _ = build_ppo_batch(st, roll, ppo=cfg, method="ippo")
+    actors = jax.vmap(
+        jax.vmap(build_team_actor_input, in_axes=(0, None)), in_axes=(0, None)
+    )(ppo_batch.observations, 0)
+    feats = encode_actor_inputs(actors)
+    mask_t = jnp.broadcast_to(ppo_batch.valid[..., None], (4, 4, 5))
+    one_group = PPOMinibatch(
+        actor_features=feats,
+        critic_features=feats,
+        action_mask=categorical_action_mask(ppo_batch.action_mask),
+        actions=ppo_batch.actions,
+        old_log_prob=ppo_batch.old_log_prob,
+        old_values=jnp.zeros((4, 4, 5), jnp.float32),
+        advantages=jnp.zeros((4, 4, 5), jnp.float32),
+        targets=jnp.ones((4, 4, 5), jnp.float32),
+        episode_start=jnp.broadcast_to(ppo_batch.episode_start[..., None], (4, 4, 5)),
+        valid=mask_t,
+        actor_samples=jnp.zeros((4, 4, 5), jnp.bool_),
+        critic_samples=mask_t & ppo_batch.active,
+        actor_memory=ppo_batch.actor_memory,
+        critic_memory=ppo_batch.critic_memory,
+        shapley_targets=jnp.ones((4, 4, 1), jnp.float32),
+    )
+
+    def _add_group(x: jax.Array) -> jax.Array:
+        return x[None]
+
+    batched = jax.tree.map(_add_group, one_group)
+    ppo_state = PPOTrainState(
+        st.carry.history.current_variables,
+        st.critic_params,
+        st.actor_opt_state,
+        st.critic_opt_state,
+        st.value_norm,
+    )
+    with pytest.raises(ValueError, match="shapley_targets"):
+        update_minibatch(
+            ppo_state,
+            batched._replace(shapley_targets=None),
+            cfg,
+            method="ippo",
+        )
+
+    def ref_obj(c_params: object) -> jax.Array:
+        assert one_group.shapley_targets is not None
+        v_pred, base_l, _ = _critic_values_and_loss(
+            c_params, one_group, cfg, method="ippo"
+        )
+        eff_l = shapley_efficiency_value_loss(
+            jnp.where(one_group.critic_samples, v_pred, 0.0),
+            jnp.where(one_group.critic_samples, one_group.old_values, 0.0),
+            one_group.shapley_targets,
+            one_group.critic_samples,
+            clip_epsilon=cfg.clip_epsilon,
+            clip_value_loss=True,
+            huber_delta=None,
+        )
+        return cfg.value_coefficient * base_l + 0.5 * eff_l
+
+    ref_grad = cast(Any, jax.grad(ref_obj)(st.critic_params))
+    _, metrics = update_minibatch(ppo_state, batched, cfg, method="ippo")
+    np.testing.assert_allclose(
+        float(metrics.critic_grad_norm),
+        float(jnp.sqrt(sum(jnp.sum(jnp.square(g)) for g in jax.tree.leaves(ref_grad)))),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+
+def test_continuation_schedule_accepts_ppo_overrides_for_all_naht_rivals() -> None:
+    from marl_battlegrounds.baselines.config import saved_settings
+    from marl_battlegrounds.training._continuation_schedules import (
+        resolve_learner_continuation,
+    )
+
+    rivals = [
+        _small_ppo(agent_model=POAMConfig(ed_hidden_dim=16, embed_dim=8)),
+        _small_ppo(
+            agent_model=MIXConfig(
+                model_hidden_size=16,
+                embedding_size=8,
+                reward_horizon=3,
+                state_horizon=2,
+            )
+        ),
+        _small_ppo(
+            agent_model=POAMConfig(ed_hidden_dim=16, embed_dim=8),
+            bm_poam=BMPOAMConfig(truncated_td_lambda=True, horizon_m=4),
+        ),
+        _small_ppo(
+            agent_model=POAMConfig(ed_hidden_dim=16, embed_dim=8),
+            hypermarl=HyperMARLConfig(enabled=True, hypernet_hidden_dims=(16,)),
+        ),
+        _small_ppo(
+            aux_ppo=AuxPPOConfig(aux_hidden_size=16, reward_horizon=3, state_horizon=2)
+        ),
+    ]
+    for cfg in rivals:
+        rec = resolve_learner_continuation(
+            method="ippo",
+            settings=saved_settings(cfg),
+            counters={"env_steps": 64, "updates": 2},
+            num_envs=4,
+            total_env_steps=128,
+            changes={"ppo": {"entropy_coefficient": 0.005}},
+        )
+        assert ("entropy_coefficient", 0.005) in cast(Any, rec["loss_settings"])
+
+
+def test_hypermarl_uniform_roster_fast_path_parity_and_vmap_cond() -> None:
+    from marl_battlegrounds.baselines.agent_models.hypermarl import (
+        HyperMARLHead,
+        validate_uniform_roster,
+    )
+
+    head = HyperMARLHead(
+        output_dims=((8, 12), (12, 6)),
+        hypernet_type="actor",
+        hypernet_hidden_dims=(16,),
+    )
+    caps = jax.random.normal(jax.random.key(1), (5, 4), jnp.float32)
+    feats = jax.random.normal(jax.random.key(2), (3, 4, 5, 8), jnp.float32)
+    uniform_cids = jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), (3, 4, 5))
+    params = head.init(jax.random.key(3), feats, caps, uniform_cids)
+    roster = validate_uniform_roster((0, 1, 2, 3, 4), num_classes=5)
+    out_explicit = cast(
+        jax.Array,
+        head.apply(params, feats, caps, uniform_cids, uniform_roster=roster),
+    )
+    out_auto = cast(jax.Array, head.apply(params, feats, caps, uniform_cids))
+    np.testing.assert_allclose(
+        np.asarray(out_auto), np.asarray(out_explicit), atol=1e-5
+    )
+
+    mixed_cids = uniform_cids.at[0, 1, 0].set(4)
+    out_mixed = cast(jax.Array, head.apply(params, feats, caps, mixed_cids))
+    assert np.all(np.isfinite(np.asarray(out_mixed)))
+    assert not np.allclose(
+        np.asarray(out_mixed[0, 1, 0]), np.asarray(out_explicit[0, 1, 0])
+    )
+
+    oob_cids = uniform_cids.at[:, :, 2].set(-1)
+    out_oob = cast(jax.Array, head.apply(params, feats, caps, oob_cids))
+    np.testing.assert_array_equal(
+        np.asarray(out_oob[:, :, 2]), np.zeros((3, 4, 6), np.float32)
+    )
+
+    def vmapped_uniform(
+        p: object, f: jax.Array, c: jax.Array, u_flag: jax.Array, u_slot: jax.Array
+    ) -> jax.Array:
+        def _one(fb: jax.Array, cb: jax.Array) -> jax.Array:
+            return cast(
+                jax.Array,
+                head.apply(
+                    cast(Any, p),
+                    fb,
+                    caps,
+                    cb,
+                    uniform_check=u_flag,
+                    uniform_slot_classes=u_slot,
+                ),
+            )
+
+        return jax.vmap(_one)(f, c)
+
+    jaxpr_txt = str(
+        jax.make_jaxpr(vmapped_uniform)(
+            params,
+            feats[None],
+            uniform_cids[None],
+            jnp.bool_(True),
+            jnp.arange(5, dtype=jnp.int32),
+        )
+    )
+    assert "cond[" in jaxpr_txt
+
+
+def test_poam_strict_upstream_act_mask_and_config_guards() -> None:
+    from marl_battlegrounds.baselines.agent_models.interface import (
+        GameSizes,
+        ModelRows,
+    )
+    from marl_battlegrounds.baselines.agent_models.poam import POAMAgentModel
+    from marl_battlegrounds.baselines.config import check_ppo_method_settings
+
+    sizes = GameSizes(team_agents=4, slots=4, observation=6, actions=5)
+    m_clean = POAMAgentModel(
+        POAMConfig(ed_hidden_dim=8, embed_dim=4, strict_upstream_act_mask=False),
+        sizes,
+    )
+    m_strict = POAMAgentModel(
+        POAMConfig(ed_hidden_dim=8, embed_dim=4, strict_upstream_act_mask=True),
+        sizes,
+    )
+    p = m_clean.init(jax.random.key(0), 6)
+    samples = jnp.asarray([[[True, False, False, False]]], jnp.bool_)
+    present = jnp.ones((1, 1, 4), jnp.bool_)
+    rows = ModelRows(
+        m_clean.initial_memory((1, 4)),
+        jax.random.normal(jax.random.key(1), (1, 1, 4, 6), jnp.float32),
+        jnp.zeros((1, 1, 4), jnp.bool_),
+        jnp.ones((1, 1, 4), jnp.bool_),
+        samples,
+        jax.random.normal(jax.random.key(2), (1, 1, 4, 6), jnp.float32),
+        jnp.zeros((1, 1, 4), jnp.int32),
+        jnp.ones((1, 1, 4, 4), jnp.bool_),
+        present,
+        jnp.zeros((1, 1, 4), jnp.float32),
+        jnp.zeros((1, 1), jnp.bool_),
+        jnp.ones((1, 1), jnp.bool_),
+        jnp.float32(0.0),
+    )
+    l_clean, m1 = m_clean.loss(p, rows, jax.random.key(3))
+    l_strict, m2 = m_strict.loss(p, rows, jax.random.key(3))
+    assert float(m1["ed_act_loss"]) > 0.0
+    assert float(m2["ed_act_loss"]) == 0.0
+    assert float(l_clean) > float(l_strict)
+
+    with pytest.raises(ValueError, match="tuple"):
+        HyperMARLConfig(hypernet_hidden_dims=[32])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="bool"):
+        BMPOAMConfig(truncated_td_lambda=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="MIXConfig"):
+        PPOConfig(
+            agent_model=MIXConfig(),
+            hypermarl=HyperMARLConfig(enabled=True),
+        )
+    with pytest.raises(ValueError, match="parameter_sharing"):
+        PPOConfig(aux_ppo=AuxPPOConfig(), parameter_sharing="class")
+    with pytest.raises(ValueError, match="parameter_sharing"):
+        PPOConfig(agent_model=POAMConfig(), parameter_sharing="class")
+    with pytest.raises(ValueError, match="aux_ppo"):
+        check_ppo_method_settings("ff_ippo", PPOConfig(aux_ppo=AuxPPOConfig()))
+    with pytest.raises(ValueError, match="HyperMARL"):
+        check_ppo_method_settings(
+            "ff_mappo", PPOConfig(hypermarl=HyperMARLConfig(enabled=True))
+        )

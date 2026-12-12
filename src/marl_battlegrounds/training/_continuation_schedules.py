@@ -570,11 +570,18 @@ def resolve_learner_continuation(
     inherited = dict(values["loss_settings"])
     inherited.update(overrides)
     if inherited:
-        from marl_battlegrounds.baselines.config import PPOConfig, PQNConfig, QMIXConfig
+        from marl_battlegrounds.baselines.config import (
+            PQNConfig,
+            QMIXConfig,
+            read_ppo_settings,
+        )
 
         # Reuse each method's existing scalar validation, not another range table.
-        factory = {"ppo": PPOConfig, "qmix": QMIXConfig, "pqn": PQNConfig}[family]
-        factory(**{**settings, **inherited})
+        if family == "ppo":
+            read_ppo_settings({**settings, **inherited})
+        else:
+            factory = {"qmix": QMIXConfig, "pqn": PQNConfig}[family]
+            factory(**{**settings, **inherited})
     values["loss_settings"] = sorted(inherited.items())
     length = int(settings["rollout_length"])
     initial = int(settings["memory_window"]) + length if method in _PQN_METHODS else 0

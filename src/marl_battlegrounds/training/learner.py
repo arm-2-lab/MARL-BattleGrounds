@@ -1179,6 +1179,11 @@ def _absent_result(state: LearnerState, ppo: PPOConfig) -> UpdateResult:
             floats,
             floats,
             floats,
+            aux_metrics=(
+                dict.fromkeys(_AUX_METRIC_KEYS, floats)
+                if ppo.aux_ppo is not None
+                else None
+            ),
         ),
         state.failed,
         state.failure_reason,
@@ -1213,13 +1218,25 @@ def _absent_result(state: LearnerState, ppo: PPOConfig) -> UpdateResult:
     )
 
 
+_AUX_METRIC_KEYS = (
+    "aux_loss",
+    "aux_raw_loss",
+    "actions_loss",
+    "observations_loss",
+    "future_state_loss",
+    "rewards_loss",
+)
+
+
 def _absent_model_metrics(ppo: PPOConfig) -> dict[str, Array]:
-    """Return zero-filled agent-model metrics matching ``update_model`` shapes."""
-    if ppo.agent_model is None:
-        return {}
-    model = make_agent_model(ppo.agent_model)
-    steps = (model.epochs(ppo.epochs), model.minibatches(ppo.minibatches))
-    return dict.fromkeys(model_metric_names(model), jnp.zeros(steps, jnp.float32))
+    """Return zero-filled agent-model or aux-PPO metrics matching update shapes."""
+    if ppo.agent_model is not None:
+        model = make_agent_model(ppo.agent_model)
+        steps = (model.epochs(ppo.epochs), model.minibatches(ppo.minibatches))
+        return dict.fromkeys(model_metric_names(model), jnp.zeros(steps, jnp.float32))
+    if ppo.aux_ppo is not None:
+        return dict.fromkeys(_AUX_METRIC_KEYS, jnp.float32(0))
+    return {}
 
 
 def _reject(
@@ -1555,6 +1572,11 @@ default="mappo"
             elif ppo.aux_ppo is not None:
                 model_state = AuxTrainState(updated.aux_params, updated.aux_opt_state)
                 model_values = model_state
+                if metrics.aux_metrics is not None:
+                    model_metrics = {
+                        name: jnp.mean(values)
+                        for name, values in metrics.aux_metrics.items()
+                    }
 
             def publish(_: None) -> tuple[LearnerState, UpdateResult]:
                 """Publish actor variables without changing either team's memory."""
