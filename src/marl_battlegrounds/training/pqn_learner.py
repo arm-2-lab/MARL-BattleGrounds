@@ -1748,9 +1748,6 @@ def _pqn_spec(pqn: PQNConfig, planned_learning_blocks: int) -> PQNTrainState:
     return cast(PQNTrainState, jax.eval_shape(build, jax.random.key(0)))
 
 
-_saved_boundary_valid = _all_inexact_finite
-
-
 def _epsilon_matches(
     value: float, learning_blocks: int, planned: int, pqn: PQNConfig
 ) -> bool:
@@ -1963,7 +1960,7 @@ def validate_pqn_learner(
         )
     ):
         raise ValueError("PQN kept-row layout is incompatible")
-    if not bool(_saved_boundary_valid(state)):
+    if not _all_inexact_finite(state):
         raise ValueError("PQN learner contains nonfinite values")
     if not (
         _nonnegative_variances(history.current_variables.network.batch_stats)

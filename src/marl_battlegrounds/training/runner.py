@@ -4770,9 +4770,9 @@ class _Run:
                 (rec_envs, rec_chunk)
                 for rec_envs, rec_chunk, rec_episodes in _recorded_validation_batches(
                     self.root,
-                    self.host["routine_results"]
-                    + self.host["confirmation_results"]
-                    + self.inherited["records"],
+                    self.host.get("routine_results", [])
+                    + self.host.get("confirmation_results", [])
+                    + getattr(self, "inherited", {}).get("records", []),
                 )
                 if rec_chunk != choice[1]
                 or rec_envs

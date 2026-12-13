@@ -439,17 +439,22 @@ def _model_output_shapes(
             _array(value, (length, games, 5, size), jnp.float32, name)
 
 
+def _inexact_finite_checks(tree: Tree) -> list[Array]:
+    """Return one scalar on-device finite flag per inexact numerical leaf."""
+    return [
+        jnp.all(jnp.isfinite(value))
+        for value in jax.tree.leaves(tree)
+        if jnp.issubdtype(value.dtype, jnp.inexact)
+    ]
+
+
 def _finite(tree: Tree) -> Array:
     """Reduce inexact numerical leaves to one on-device finite flag.
 
     Integer, Boolean and key leaves need no finite check. No arrays are copied
     to the host; callers separately check their shapes and count/key contracts.
     """
-    checks = [
-        jnp.all(jnp.isfinite(value))
-        for value in jax.tree.leaves(tree)
-        if jnp.issubdtype(value.dtype, jnp.inexact)
-    ]
+    checks = _inexact_finite_checks(tree)
     return jnp.all(jnp.stack(checks)) if checks else jnp.bool_(True)
 
 
@@ -473,12 +478,7 @@ def _all_inexact_finite(tree: Tree) -> bool:
     so save/restore boundary admission never compiles a monolithic
     multi-thousand-node CUDA graph over frozen opponent and partner pools.
     """
-    checks = [
-        jnp.all(jnp.isfinite(value))
-        for value in jax.tree.leaves(tree)
-        if jnp.issubdtype(value.dtype, jnp.inexact)
-    ]
-    return all(bool(ok) for ok in jax.device_get(checks))
+    return all(bool(ok) for ok in jax.device_get(_inexact_finite_checks(tree)))
 
 
 def _saved_boundary_valid(state: LearnerState) -> bool:

@@ -1451,9 +1451,6 @@ def _qmix_spec(qmix: QMIXConfig, training_state_schema: int) -> QMIXTrainState:
     return cast(QMIXTrainState, jax.eval_shape(build, jax.random.key(0)))
 
 
-_saved_boundary_valid = _all_inexact_finite
-
-
 def _epsilon_matches(value: float, rounds: int, games: int, qmix: QMIXConfig) -> bool:
     """Compare a stored float32 rate with the float64 clock value.
 
@@ -1607,7 +1604,7 @@ def validate_qmix_learner(
             )
             if not valid_count:
                 raise ValueError("QMIX optimizer count differs from completed updates")
-    if not bool(_saved_boundary_valid(state)):
+    if not _all_inexact_finite(state):
         raise ValueError("QMIX learner contains nonfinite values")
 
     def epsilon_matches(value: float, at_round: int) -> bool:

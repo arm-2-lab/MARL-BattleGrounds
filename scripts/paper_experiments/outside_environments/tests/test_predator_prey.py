@@ -296,3 +296,17 @@ def test_fixed_teams_play_their_policies_and_redraw_each_episode() -> None:
             tuple[TeamStep, TwoTeamState], step(key_step, state, actions_a, actions_b)
         )
     assert len(drawn) == 3 and all(0 <= team < 10 for team in drawn)
+
+
+def test_wall_force_on_exact_centerline_is_finite_zero() -> None:
+    from scripts.paper_experiments.outside_environments.predator_prey import (
+        PredatorPreyMPE,
+    )
+
+    game = PredatorPreyMPE()
+    on_wall = jnp.array(
+        [[1.3, 0.0], [-1.3, 0.0], [0.0, 1.3], [0.0, -1.3]], dtype=jnp.float32
+    )
+    forces = game._wall_force(on_wall)  # pyright: ignore[reportPrivateUsage]
+    assert bool(jnp.all(jnp.isfinite(forces)))
+    np.testing.assert_allclose(np.asarray(forces), 0.0, atol=0.0)

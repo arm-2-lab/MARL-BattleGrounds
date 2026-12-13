@@ -109,7 +109,9 @@ _SAVED_BEFORE_RED_ZONE = (
 # the Flag games bit for bit (the resimulation check). Both sets end with the
 # Core with King of the Hills' rules but before the GPU collision kernel, the
 # faster sight test and ``env.observe``, whose games both modes play bit for
-# bit (the goldens and the resimulation check).
+# bit on CPU goldens and on the proven A40 and RTX 5090 cards (the resimulation
+# check; ``scripts/dev/check_gpu.sh`` proves any new compute-capability >= 8
+# card).
 _EQUIVALENT_SIMULATOR_RULES: Mapping[TaskName, frozenset[str]] = {
     "tdm": frozenset(
         {

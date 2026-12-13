@@ -691,6 +691,14 @@ def apply_generated_multihead_mlp(
         from the final hidden activation.
     uniform_roster : UniformRoster or None, default=None
         Optional validated per-slot roster from ``validate_uniform_roster``.
+    uniform_check : jax.Array or None, default=None
+        Optional unbatched boolean scalar computed outside ``jax.vmap``
+        indicating whether ``class_ids`` matches ``uniform_slot_classes`` at
+        every outer batch position. Must be paired with
+        ``uniform_slot_classes``.
+    uniform_slot_classes : jax.Array or None, default=None
+        Optional unbatched int32 ``(slot_count,)`` per-slot class indices
+        paired with ``uniform_check``.
 
     Returns
     -------
@@ -703,13 +711,19 @@ def apply_generated_multihead_mlp(
     TypeError
         If ``uniform_roster`` is neither ``None`` nor a ``UniformRoster``.
     ValueError
-        If ``num_final_heads`` is outside ``[1, len(output_dims)]`` or any
+        If ``num_final_heads`` is outside ``[1, len(output_dims)]``, only one
+        of ``uniform_check`` and ``uniform_slot_classes`` is provided,
+        ``uniform_slot_classes`` does not have shape ``(slot_count,)``, or any
         head's ``fan_in`` does not match the hidden representation width.
     """
     if num_final_heads < 1 or num_final_heads > len(output_dims):
         raise ValueError(
             f"num_final_heads must be in [1, {len(output_dims)}], "
             f"got {num_final_heads!r}."
+        )
+    if (uniform_check is None) != (uniform_slot_classes is None):
+        raise ValueError(
+            "uniform_check and uniform_slot_classes must both be provided or both None."
         )
     roster_idx = _prepare_roster_index(
         features, weight_heads, bias_heads, output_dims, class_ids, uniform_roster
@@ -724,6 +738,7 @@ def apply_generated_multihead_mlp(
         cids: jax.Array,
         slot_roster: jax.Array | None,
     ) -> tuple[jax.Array, ...]:
+        """Run generated hidden layers followed by all parallel output heads."""
         x = _apply_hidden_stack(
             feats,
             w_heads[:split],
@@ -759,6 +774,11 @@ def apply_generated_multihead_mlp(
         ):
             slot_count = features.shape[-2]
             if uniform_check is not None and uniform_slot_classes is not None:
+                if uniform_slot_classes.shape != (slot_count,):
+                    raise ValueError(
+                        f"uniform_slot_classes must have shape ({slot_count},), "
+                        f"got {uniform_slot_classes.shape}."
+                    )
                 candidate = uniform_slot_classes
                 use_fast = uniform_check & jnp.all(
                     (candidate >= 0) & (candidate < num_classes)
@@ -778,6 +798,7 @@ def apply_generated_multihead_mlp(
                     jax.Array,
                 ],
             ) -> tuple[jax.Array, ...]:
+                """Evaluate the stack using the slot-indexed uniform-roster path."""
                 return _run_stack(args[0], args[1], args[2], args[3], args[4])
 
             def _branch_scan(
@@ -789,6 +810,7 @@ def apply_generated_multihead_mlp(
                     jax.Array,
                 ],
             ) -> tuple[jax.Array, ...]:
+                """Evaluate the stack using the general per-class scanning path."""
                 return _run_stack(args[0], args[1], args[2], args[3], None)
 
             return cast(

@@ -2572,7 +2572,7 @@ def test_undrained_component_window_restores_with_saved_shape(
         assert _files(tmp_path) == before
 
 
-def test_saved_boundary_valid_checks_finiteness_and_value_norm_without_jit() -> None:
+def test_saved_boundary_valid_checks_finiteness_and_value_norm() -> None:
     from typing import NamedTuple
 
     from marl_battlegrounds.baselines.ppo import ValueNormState
@@ -2580,6 +2580,9 @@ def test_saved_boundary_valid_checks_finiteness_and_value_norm_without_jit() -> 
         _all_inexact_finite,  # pyright: ignore[reportPrivateUsage]
         _saved_boundary_valid,  # pyright: ignore[reportPrivateUsage]
     )
+
+    assert not hasattr(_all_inexact_finite, "lower")
+    assert not hasattr(_saved_boundary_valid, "lower")
 
     class _DummyState(NamedTuple):
         data: dict[str, jax.Array]

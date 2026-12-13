@@ -210,6 +210,8 @@ def test_config_surface_and_json_roundtrip() -> None:
         PPOConfig(bm_poam=BMPOAMConfig(shapley_loss_coef=0.1))
     with pytest.raises(ValueError, match="critic_use_uncontrolled=True"):
         PPOConfig(bm_poam=BMPOAMConfig(shaped_reward_coef=0.1))
+    with pytest.raises(ValueError, match="boundary_mode='bootstrap_last'"):
+        PPOConfig(bm_poam=BMPOAMConfig(truncated_td_lambda=True, boundary_mode="zero"))
     sm_cfg = PPOConfig(
         critic_use_uncontrolled=True,
         bm_poam=BMPOAMConfig(truncated_td_lambda=True, shapley_loss_coef=0.1),

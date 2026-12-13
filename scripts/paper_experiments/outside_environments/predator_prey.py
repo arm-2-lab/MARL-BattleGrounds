@@ -310,7 +310,7 @@ class PredatorPreyMPE(SimpleMPE):
             delta = p_pos[:, blocked] - position
             gap = jnp.abs(delta) - dist_min
             penetration = jnp.logaddexp(0.0, -gap / CONTACT_MARGIN) * CONTACT_MARGIN
-            magnitude = CONTACT_FORCE * delta / jnp.abs(delta) * penetration
+            magnitude = CONTACT_FORCE * jnp.sign(delta) * penetration
             wall = jnp.zeros_like(p_pos)
             wall = wall.at[:, blocked].set(jnp.cos(theta) * magnitude)
             wall = wall.at[:, side].set(jnp.sin(theta) * jnp.abs(magnitude))

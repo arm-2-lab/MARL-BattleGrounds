@@ -940,3 +940,53 @@ def test_config_validation_and_zero_core_imports() -> None:
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             assert not mod.startswith("marl_battlegrounds.core")
+
+
+def test_apply_generated_multihead_mlp_validates_uniform_hints() -> None:
+    from marl_battlegrounds.baselines.agent_models.hypermarl import (
+        apply_generated_multihead_mlp,
+    )
+
+    output_dims = ((6, 8), (8, 4))
+    ws = (
+        jnp.zeros((5, 6 * 8), dtype=jnp.float32),
+        jnp.zeros((5, 8 * 4), dtype=jnp.float32),
+    )
+    bs = (
+        jnp.zeros((5, 8), dtype=jnp.float32),
+        jnp.zeros((5, 4), dtype=jnp.float32),
+    )
+    feats = jnp.ones((2, 3, 5, 6), dtype=jnp.float32)
+    cids = jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), (2, 3, 5))
+
+    with pytest.raises(ValueError, match="uniform_check and uniform_slot_classes"):
+        apply_generated_multihead_mlp(
+            feats,
+            ws,
+            bs,
+            output_dims,
+            cids,
+            num_final_heads=1,
+            uniform_check=jnp.bool_(True),
+        )
+    with pytest.raises(ValueError, match="uniform_check and uniform_slot_classes"):
+        apply_generated_multihead_mlp(
+            feats,
+            ws,
+            bs,
+            output_dims,
+            cids,
+            num_final_heads=1,
+            uniform_slot_classes=jnp.arange(5, dtype=jnp.int32),
+        )
+    with pytest.raises(ValueError, match="uniform_slot_classes must have shape"):
+        apply_generated_multihead_mlp(
+            feats,
+            ws,
+            bs,
+            output_dims,
+            cids,
+            num_final_heads=1,
+            uniform_check=jnp.bool_(True),
+            uniform_slot_classes=jnp.arange(3, dtype=jnp.int32),
+        )

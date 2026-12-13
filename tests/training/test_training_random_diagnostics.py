@@ -817,3 +817,24 @@ def test_saved_random_host_state_is_strict(
         host["random_results"][0]["elapsed_seconds"] = host["elapsed_seconds"] + 100
     with pytest.raises(ValueError, match="Random"):
         validate_host_state(root, description, panel=None)
+
+
+def test_moved_shared_random_initialization_verifies(
+    random_runs: dict[str, Any], tmp_path: Path
+) -> None:
+    import shutil
+
+    src_dir: Path = random_runs["directory"]
+    moved_dir = tmp_path / "relocated_study"
+    shutil.copytree(src_dir, moved_dir)
+    hidden = src_dir.with_name(f"{src_dir.name}_hidden_for_relocation_check")
+    src_dir.rename(hidden)
+    try:
+        moved_reused = moved_dir / "reused"
+        pointer = json.loads((moved_reused / "latest_checkpoint.json").read_text())
+        description = checkpoints.read_checkpoint_details(
+            moved_reused / pointer["relative_path"]
+        )
+        validate_host_state(moved_reused, description, panel=None)
+    finally:
+        hidden.rename(src_dir)

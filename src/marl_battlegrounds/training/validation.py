@@ -3766,6 +3766,44 @@ _RANDOM_CAPTURE_FIELDS = frozenset(
 )
 
 
+def _relocated_random_reference(saved: str | Path, *, anchor: Path) -> Path:
+    """Resolve a shared Random initialization path after an enclosing tree moved."""
+    from marl_battlegrounds.training._checkpoint_metadata import (
+        _is_real_path,  # pyright: ignore[reportPrivateUsage]
+        relocated_lineage_path,
+    )
+
+    original = Path(saved)
+    relocated = relocated_lineage_path(original, anchor=anchor)
+    if (
+        relocated == original
+        and original.is_absolute()
+        and not original.exists()
+        and not original.is_symlink()
+    ):
+        for base in (anchor, anchor.parent):
+            candidate = base / original.name
+            if _is_real_path(candidate) and candidate.is_file():
+                return candidate
+    return relocated
+
+
+def _relocated_random_run_dir(
+    record: Mapping[str, Any], *, anchor: Path
+) -> Path | None:
+    """Return the relocated owning run folder for a moved Random record, or None."""
+    from marl_battlegrounds.training._checkpoint_metadata import relocated_lineage_path
+
+    actor_value = record.get("actor_path")
+    if not isinstance(actor_value, str):
+        return None
+    original = Path(actor_value)
+    relocated = relocated_lineage_path(original, anchor=anchor)
+    if relocated != original and relocated.parent.name == "actors":
+        return relocated.parent.parent
+    return None
+
+
 def read_random_initialization(
     reference: str | Path,
     *,
@@ -3843,6 +3881,7 @@ def read_random_initialization(
         red_zone_depth=red_zone_depth,
         deployment=deployment,
         task=task,
+        run_dir=_relocated_random_run_dir(record, anchor=path.parent),
     )
     return record
 
@@ -4065,6 +4104,8 @@ def _verified_random_result(
             if not same_place_inside(value, moved, run_dir):
                 raise ValueError(f"Random {name} is outside its run")
             target = moved
+        elif run_dir is not None and name == "reference_path":
+            target = _relocated_random_reference(target, anchor=run_dir)
         if (
             not target.is_absolute()
             or target.resolve() != target
@@ -4093,7 +4134,8 @@ def _verified_random_result(
         key: value for key, value in result.items() if key not in _RANDOM_CAPTURE_FIELDS
     }
     if reused:
-        reference = _json(path(result["reference_path"], "reference_path"))
+        ref_path = path(result["reference_path"], "reference_path")
+        reference = _json(ref_path)
         if (
             reference.get("reused_initialization") is not False
             or reference.get("reference_path") is not None
@@ -4126,6 +4168,7 @@ def _verified_random_result(
             red_zone_depth=depth,
             deployment=deployment,
             task=task,
+            run_dir=_relocated_random_run_dir(reference, anchor=ref_path.parent),
         )
     actor = _artifact(path(result["actor_path"], "actor_path"))
     if (

@@ -6658,8 +6658,17 @@ def _screen_reference(result: Record, package: Path) -> None:
     value = result.get("reference_path")
     if not isinstance(value, str) or not value:
         raise ValueError("Reused initialization needs its original reference_path")
+    from marl_battlegrounds.training.validation import (
+        _relocated_random_reference,  # pyright: ignore[reportPrivateUsage]
+    )
+
     path = Path(value)
-    original = _screen_object(path if path.is_absolute() else package / path)
+    resolved = (
+        _relocated_random_reference(path, anchor=package)
+        if path.is_absolute()
+        else package / path
+    )
+    original = _screen_object(resolved)
     if (
         result.get("env_steps") != 0
         or original.get("env_steps") != 0
@@ -7133,7 +7142,7 @@ def analyze_screen(
                         run_id=None if reused else details["run_id"],
                         seed=None if reused else config["seed"],
                         deployment=details.get("validation_deployment"),
-                        run_dir=None if reused else directory,
+                        run_dir=directory,
                     )
                     statistics = _screen_statistics(rows, result, summary=verified)
                     tasks[task_id] = {

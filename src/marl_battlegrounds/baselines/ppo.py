@@ -1407,12 +1407,6 @@ class RecurrentActor(nn.Module):
         return_trunk : bool, default=False
             When True, also return the post-GRU hidden sequence ``(T,E,5,128)``
             before ``post_torso`` (used by ``aux-PPO`` during training).
-        uniform_check : Array or None, default=None
-            Optional unbatched boolean scalar computed outside ``jax.vmap``
-            indicating batch-uniform per-slot class order for HyperMARL.
-        uniform_slot_classes : Array or None, default=None
-            Optional unbatched int32 ``(5,)`` per-slot class indices paired
-            with ``uniform_check``.
 
         Returns
         -------
@@ -5315,10 +5309,10 @@ default="mappo"
                 gae_lambda=config.gae_lambda,
             )
         if config.bm_poam.shapley_loss_coef > 0.0:
-            active_f = batch.active.astype(batch.rewards.dtype)
+            scored_f = scored.astype(batch.rewards.dtype)
             team_rewards = jnp.sum(
-                batch.rewards * active_f, axis=-1, keepdims=True
-            ) / jnp.maximum(jnp.sum(active_f, axis=-1, keepdims=True), 1.0)
+                batch.rewards * scored_f, axis=-1, keepdims=True
+            ) / jnp.maximum(jnp.sum(scored_f, axis=-1, keepdims=True), 1.0)
             if config.bm_poam.truncated_td_lambda:
                 shapley_targets = compute_shapley_efficiency_targets(
                     team_rewards,

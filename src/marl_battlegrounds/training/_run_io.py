@@ -1877,7 +1877,7 @@ def validate_host_state(
                 "Shared Random initialization has no initial learner boundary"
             )
         validation.read_random_initialization(
-            initial_reference,
+            validation._relocated_random_reference(initial_reference, anchor=root),  # pyright: ignore[reportPrivateUsage]
             actor_digest=checkpoints._inference_digest(initial),  # pyright: ignore[reportPrivateUsage]
             seed_pairs=random_pairs,
             red_zone_depth=depth,
@@ -1927,7 +1927,9 @@ def validate_host_state(
                         "Shared Random initialization has no declared count"
                     )
                 validation.read_random_initialization(
-                    initial_reference,
+                    validation._relocated_random_reference(  # pyright: ignore[reportPrivateUsage]
+                        initial_reference, anchor=cur_root
+                    ),
                     actor_digest=checkpoints._inference_digest(initial),  # pyright: ignore[reportPrivateUsage]
                     seed_pairs=random_pairs,
                     red_zone_depth=depth,
@@ -2191,7 +2193,7 @@ def validate_host_state(
             red_zone_depth=depth,
             deployment=metadata.get("validation_deployment"),
             task=task,
-            run_dir=None if reused else root,
+            run_dir=root,
         )
         if result["task_id"] in seen:
             raise ValueError("Saved Random task is duplicated")

@@ -756,6 +756,15 @@ class PPOConfig:
                     "SM-POAM requires critic_use_uncontrolled=True so the team-sum "
                     "Efficiency critic evaluates all active teammates"
                 )
+            if (
+                self.bm_poam.truncated_td_lambda
+                and self.bm_poam.boundary_mode == "zero"
+            ):
+                raise ValueError(
+                    "PPO updates pass per-step validity masks and require "
+                    "bm_poam.boundary_mode='bootstrap_last' when "
+                    "truncated_td_lambda=True"
+                )
         if self.hypermarl is not None:
             if not isinstance(cast(object, self.hypermarl), HyperMARLConfig):
                 raise ValueError("hypermarl must be a HyperMARLConfig or None")

@@ -457,6 +457,15 @@ def test_mix_infonce_matches_hand_formula(set_rows: int) -> None:
     expected = sum(total for total, _ in sums) / sum(count for _, count in sums)
     np.testing.assert_allclose(float(loss), expected, rtol=1e-5)
 
+    empty_loss = infonce_contrast(
+        jnp.zeros((0, 1, 5, 5), jnp.float32),
+        jnp.zeros((0, 1, 5, 5), jnp.float32),
+        jnp.zeros((0, 1, 5), jnp.bool_),
+        0.2,
+        keys[3],
+    )
+    assert float(empty_loss) == 0.0
+
 
 def test_mix_four_heads_match_hand_numpy() -> None:
     model = MIX(SMALL_MIX, SIZES_SMALL)

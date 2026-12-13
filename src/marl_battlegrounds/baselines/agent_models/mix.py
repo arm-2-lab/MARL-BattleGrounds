@@ -164,7 +164,10 @@ def infonce_contrast(
     Returns
     -------
     Array
-        Scalar InfoNCE loss averaged over active sample rows (``0.0`` when none).
+        Scalar InfoNCE loss averaged over active rows in the equal-sized random
+        contrast sets (``samples.size // min(cap, samples.size)`` sets drawn
+        without replacement; ``0.0`` when no active rows exist or ``samples``
+        is empty).
     """
 
     def unit(vectors: Array) -> Array:
@@ -173,6 +176,8 @@ def infonce_contrast(
         some = squares > 0.0
         return jnp.where(some, vectors / jnp.sqrt(jnp.where(some, squares, 1.0)), 0.0)
 
+    if samples.size == 0:
+        return jnp.asarray(0.0, dtype=queries.dtype)
     cap = _CONTRAST_ROWS if contrast_rows is None else contrast_rows
     flat = (samples.size, queries.shape[-1])
     z, r = unit(queries).reshape(flat), unit(keys).reshape(flat)
