@@ -478,11 +478,14 @@ def test_random_capture_publishes_combat_from_existing_host_results(
     run.validation_options = {}
     run.host = {
         "env_steps": 4096,
+        "routine_results": [],
+        "confirmation_results": [],
         "random_results": [_progress_record(0, 1, 4)],
         "training_seconds": 20.0,
         "validation_games": 40,
         "validation_seconds": 1.0,
     }
+    run.inherited = {"records": []}
     run.start = time.monotonic()
     run.prior_elapsed = 40.0
     run.created_at = time.time() - 40

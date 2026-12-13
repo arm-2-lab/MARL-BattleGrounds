@@ -3767,7 +3767,30 @@ _RANDOM_CAPTURE_FIELDS = frozenset(
 
 
 def _relocated_random_reference(saved: str | Path, *, anchor: Path) -> Path:
-    """Resolve a shared Random initialization path after an enclosing tree moved."""
+    """Resolve a shared Random initialization path after an enclosing tree moved.
+
+    First tries ``relocated_lineage_path`` (requiring at least two trailing
+    components). When that leaves an absent non-symlink absolute path unchanged
+    — for example after moving and renaming a study folder whose shared file
+    lives directly under it — checks for a non-symlink regular file with the
+    same basename in ``anchor`` and then ``anchor.parent``. Any wrong file with
+    the same name is rejected by the caller's actor-digest and record-equality
+    checks.
+
+    Parameters
+    ----------
+    saved : str or Path
+        Recorded absolute path to the shared initialization record.
+    anchor : Path
+        Current directory of the reusing run or study package inside the
+        relocated tree.
+
+    Returns
+    -------
+    Path
+        Original ``Path(saved)`` when present, relative, symlinked, or
+        unresolved, or the matching non-symlink file inside the relocated tree.
+    """
     from marl_battlegrounds.training._checkpoint_metadata import (
         _is_real_path,  # pyright: ignore[reportPrivateUsage]
         relocated_lineage_path,
@@ -3791,7 +3814,24 @@ def _relocated_random_reference(saved: str | Path, *, anchor: Path) -> Path:
 def _relocated_random_run_dir(
     record: Mapping[str, Any], *, anchor: Path
 ) -> Path | None:
-    """Return the relocated owning run folder for a moved Random record, or None."""
+    """Return the relocated owning run folder for a moved Random record, or None.
+
+    Parameters
+    ----------
+    record : mapping of str to Any
+        Loaded original Random diagnostic record carrying ``"actor_path"``.
+    anchor : Path
+        Directory holding the relocated shared initialization record, used to
+        anchor ``relocated_lineage_path``.
+
+    Returns
+    -------
+    Path or None
+        The relocated actor's grandparent directory when ``"actor_path"`` was
+        absent at its saved path and resolved to an existing non-symlink file
+        inside an ``"actors"`` folder; ``None`` otherwise (telling callers to
+        verify the record at its saved paths as before).
+    """
     from marl_battlegrounds.training._checkpoint_metadata import relocated_lineage_path
 
     actor_value = record.get("actor_path")
