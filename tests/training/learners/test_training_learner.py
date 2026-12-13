@@ -394,7 +394,9 @@ def test_full_t128_public_collection_updates_and_finishes_partial_budget(
     unchanged, absent = updater(ppo)(finished, empty_after, empty)
     equal(unchanged, finished)
     assert not bool(absent.performed) and not bool(absent.failed)
-    assert all(np.all(np.asarray(value) == 0) for value in absent.metrics)
+    assert all(
+        np.all(np.asarray(value) == 0) for value in jax.tree.leaves(absent.metrics)
+    )
     finite((finished, result, second))
 
 

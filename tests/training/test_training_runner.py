@@ -1075,7 +1075,14 @@ def test_slot_task_keeps_separate_continuation_evidence(
     execution.panel = validation.FrozenPanel(
         tmp_path / "panel.json", "panel", (member,), True
     )
-    execution.host = {"env_steps": 8, "final_actor": "", "training_seconds": 0.0}
+    execution.host = {
+        "env_steps": 8,
+        "final_actor": "",
+        "training_seconds": 0.0,
+        "routine_results": [],
+        "confirmation_results": [],
+    }
+    execution.inherited = {"records": []}
     execution.metadata = {"run_id": "run", "attempt_id": "test"}
     destinations: list[Path] = []
 

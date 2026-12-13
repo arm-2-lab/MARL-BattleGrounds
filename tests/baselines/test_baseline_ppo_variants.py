@@ -419,7 +419,7 @@ def test_feedforward_empty_sides_preserve_warmed_optimizers_and_statistics() -> 
         update(warmed, batch._replace(actor_samples=empty, critic_samples=empty)),
     )
     equal(unchanged, warmed)
-    assert all(np.all(np.asarray(value) == 0) for value in metrics)
+    assert all(np.all(np.asarray(value) == 0) for value in jax.tree.leaves(metrics))
     actor_only, _ = cast(
         tuple[PPOTrainState, PPOMetrics],
         update(warmed, batch._replace(critic_samples=empty)),

@@ -117,7 +117,7 @@ def test_normalized_update_matches_independently_scaled_donor_loss(
         state, batch._replace(critic_samples=empty, actor_samples=empty), config
     )
     equal(unchanged, state)
-    assert all(np.all(np.asarray(value) == 0) for value in metrics)
+    assert all(np.all(np.asarray(value) == 0) for value in jax.tree.leaves(metrics))
 
 
 def test_statistics_refresh_does_not_move_unchanged_network_clipping_anchor(

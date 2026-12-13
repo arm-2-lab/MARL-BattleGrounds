@@ -536,7 +536,7 @@ def test_empty_samples_preserve_nonzero_adam_memory_and_skip_networks_independen
         warmed, batch._replace(actor_samples=empty, critic_samples=empty), config
     )
     _assert_tree_equal(unchanged, warmed)
-    assert all(np.all(np.asarray(value) == 0) for value in metrics)
+    assert all(np.all(np.asarray(value) == 0) for value in jax.tree.leaves(metrics))
     critic_only, _ = _update(warmed, batch._replace(actor_samples=empty), config)
     _assert_tree_equal(
         (critic_only.actor_params, critic_only.actor_opt_state),
