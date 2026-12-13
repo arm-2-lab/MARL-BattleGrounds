@@ -1156,6 +1156,12 @@ def test_draw_zero_display_and_grouping_default(
         [np.array([1.0, 5.0, 0.0], dtype=np.float64)], draws=2000, seed=19_044_001
     )
     assert _point_margin_interval(routine_with_rows, run) == expected_bounds
+    # A moved run whose pass_paths record its old root resolves via lineage helper.
+    moved_row = {
+        **routine,
+        "pass_paths": ["/old/location/run/validation/routine_ckpt_1/opp_0/pass_0"],
+    }
+    assert _point_margin_interval(moved_row, run) == expected_bounds
     # Legacy (no selection_schema_version=2) pools two passes by shared seed;
     # schema-2 without partners keeps per-opponent blocks independent.
     pooled_row = {**routine_with_rows, "pass_paths": [str(pass_dir), str(pass_dir)]}

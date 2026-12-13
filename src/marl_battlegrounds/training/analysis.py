@@ -388,18 +388,15 @@ def _wdl_rates(
 
 
 def _resolve_validation_pass_dir(raw_path: object, run_dir: Path) -> Path | None:
-    """Resolve one saved validation pass directory, including moved runs."""
+    """Resolve one saved validation pass directory via ``relocated_lineage_path``."""
     if not isinstance(raw_path, str) or not raw_path:
         return None
-    candidate = Path(raw_path)
-    if candidate.is_dir():
-        return candidate
-    parts = candidate.parts
-    if "validation" in parts:
-        local = run_dir.joinpath(*parts[parts.index("validation") :])
-        if local.is_dir():
-            return local
-    return None
+    from marl_battlegrounds.training._checkpoint_metadata import (
+        relocated_lineage_path,
+    )
+
+    candidate = relocated_lineage_path(raw_path, anchor=run_dir)
+    return candidate if candidate.is_dir() else None
 
 
 def _point_margin_interval(
