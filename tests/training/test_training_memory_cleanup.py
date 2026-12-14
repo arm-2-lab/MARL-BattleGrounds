@@ -126,7 +126,6 @@ def _writer_owner(tmp_path: Path) -> Any:  # noqa: ANN401
         agent_model=None,
         bm_poam=None,
         hypermarl=None,
-        aux_ppo=None,
     )
     owner.config = SimpleNamespace(
         method="mappo",
@@ -266,7 +265,6 @@ def test_update_branches_drop_old_owners_before_cleanup(
             agent_model=None,
             bm_poam=None,
             hypermarl=None,
-            aux_ppo=None,
         ),
     )
     owner.qmix = object() if method == "qmix" else None

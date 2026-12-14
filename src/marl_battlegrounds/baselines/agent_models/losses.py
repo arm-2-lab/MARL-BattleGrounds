@@ -1,4 +1,4 @@
-"""Shared observation and action modeling losses for MIX and aux-PPO.
+"""Shared observation and action modeling losses for MIX.
 
 Both losses sum errors across modeled agents and feature dimensions, then
 average over active sample rows. Dimensions (slots, actions, observation width)
@@ -54,7 +54,7 @@ def observation_loss(
     weights : Tree
         Flax parameter tree for ``decoder``.
     embeddings : Array
-        Float32 ``(T, E, A, Z)`` encoder or trunk features.
+        Float32 ``(T, E, A, Z)`` encoder features.
     observations : Array
         Float32 ``(T, E, S, O)`` target observations shared by a game's agents.
     modeled : Array

@@ -828,7 +828,7 @@ def model_metric_names(model: AgentModel) -> tuple[str, ...]:
 
 
 class ModelBatch(NamedTuple):
-    """One rollout's compact rows for an agent-model or aux-PPO update, ``(T, B)``.
+    """One rollout's compact rows for an agent-model update, ``(T, B)``.
 
     Attributes
     ----------
@@ -847,7 +847,7 @@ class ModelBatch(NamedTuple):
     ended : Array
         Bool ``(T, B)`` games that ended after the step.
     memory : Tree
-        Team A's encoder memory before the first step (or ``()`` for aux-PPO).
+        Team A's encoder memory before the first step.
     """
 
     observations: Observations
@@ -893,8 +893,6 @@ def model_rows(
     config: PPOConfig,
     lookahead: int = 0,
     progress: Array | float = 0.0,
-    *,
-    include_features: bool = True,
 ) -> tuple[ModelRows, Array | None]:
     """Expand compact rollout rows into ``ModelRows`` in Team A's spawn frame.
 
@@ -909,11 +907,6 @@ def model_rows(
         construction.
     progress : Array or float, default=0.0
         Scalar training progress in ``[0, 1]``.
-    include_features : bool, default=True
-        When True, expand and scale ``rows.features`` ``(T, B, 5, F)``. Set to
-        False for decoders such as ``AuxPPODecoders`` that read only target
-        observations, actions, rewards, and masks, avoiding unused feature
-        materialization.
 
     Returns
     -------
@@ -923,14 +916,7 @@ def model_rows(
     """
     length, games = batch.valid.shape
     steps = length - lookahead
-    if (
-        include_features
-        or config.spawn_frame != "world"
-        or config.parameter_sharing != "all"
-    ):
-        actors, groups, flag = _team_view(batch.observations, config)
-    else:
-        actors, groups, flag = None, None, None
+    actors, groups, flag = _team_view(batch.observations, config)
     observation = batch.observations.observation
     actions = encode_actions(batch.actions)
     if flag is not None:
@@ -949,13 +935,7 @@ def model_rows(
         return value[:steps]
 
     own = jnp.eye(MAX_AGENTS_PER_TEAM, MAX_AGENT_SLOTS, dtype=bool)
-    if include_features:
-        assert actors is not None
-        features = (
-            encode_actor_inputs(jax.tree.map(trained, actors)) * config.input_scale
-        )
-    else:
-        features = jnp.zeros((steps, games, MAX_AGENTS_PER_TEAM, 0), jnp.float32)
+    features = encode_actor_inputs(jax.tree.map(trained, actors)) * config.input_scale
     return (
         ModelRows(
             batch.memory,
@@ -1267,16 +1247,13 @@ def training_rewards(rows: TrainingTransition) -> Array:
     )
 
 
-def model_batch(rollout: TrainingRollout, *, include_memory: bool = True) -> ModelBatch:
-    """Select a collected rollout's compact rows for an agent-model or aux-PPO update.
+def model_batch(rollout: TrainingRollout) -> ModelBatch:
+    """Select a collected rollout's compact rows for an agent-model update.
 
     Parameters
     ----------
     rollout : TrainingRollout
         Collected rollout from ``training.collection``.
-    include_memory : bool, default=True
-        When True, read ``rollout.initial_memory.model`` for agent-model
-        encoders; when False (``aux-PPO``), store ``()``.
 
     Returns
     -------
@@ -1285,7 +1262,6 @@ def model_batch(rollout: TrainingRollout, *, include_memory: bool = True) -> Mod
     """
     rows = rollout.transitions
     features = rows.observations.observation.self_features
-    memory: Tree = rollout.initial_memory.model if include_memory else ()
     return ModelBatch(
         rows.observations,
         ActorAction(*rows.actions),
@@ -1298,7 +1274,7 @@ def model_batch(rollout: TrainingRollout, *, include_memory: bool = True) -> Mod
         features[..., AGENT_FEATURE_ALIVE] > 0,
         training_rewards(rows),
         rows.ended,
-        memory,
+        rollout.initial_memory.model,
     )
 
 

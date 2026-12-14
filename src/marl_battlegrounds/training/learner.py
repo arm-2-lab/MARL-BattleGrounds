@@ -137,13 +137,6 @@ LEARNER_ERROR_HISTORY = 6
 _MAX_COUNT = int(np.iinfo(np.int32).max)
 
 
-class AuxTrainState(NamedTuple):
-    """Training-only auxiliary decoder weights and optimizer state for ``aux-PPO``."""
-
-    params: Tree
-    opt_state: Tree
-
-
 class LearnerState(NamedTuple):
     """Keep one complete numerical PPO boundary with one current actor tree.
 
@@ -173,9 +166,8 @@ class LearnerState(NamedTuple):
         Three shared critic statistics when enabled, otherwise None. They belong
         to the accepted update boundary and roll back with all other learner state.
     model_state : PyTree, default=()
-        Optional partner-modeling or auxiliary-head training state
-        (``ModelTrainState`` for POAM/MIX or ``AuxTrainState`` for aux-PPO), or
-        ``()`` when neither is configured.
+        Optional partner-modeling training state (``ModelTrainState`` for
+        POAM/MIX), or ``()`` when disabled.
 
     Notes
     -----
@@ -264,8 +256,8 @@ class UpdateResult(NamedTuple):
     the returned LearnerState. snapshot is the existing fixed SnapshotEvent;
     its created flag describes a history capture, not whether learning occurred.
     summary contains unrepeated experience sums/counts. model_metrics holds
-    optional scalar training diagnostics returned by an active agent model or
-    auxiliary head (empty dict when none is active). Absent updates use zero
+    optional scalar training diagnostics returned by an active agent model
+    (empty dict when none is active). Absent updates use zero
     metric/summary payloads and an absent snapshot. Report these measurements as
     missing when performed is False. All branches retain identical JAX structure.
     """
@@ -522,20 +514,13 @@ def _saved_boundary_valid(state: LearnerState) -> bool:
 def _ppo_state(
     state: LearnerState, ppo: PPOConfig = DEFAULT_PPO_CONFIG
 ) -> PPOTrainState:
-    """Borrow the current actor/critic/aux trees for one temporary PPO update."""
-    aux_params: Tree = None
-    aux_opt_state: Tree = None
-    if ppo.aux_ppo is not None and isinstance(state.model_state, AuxTrainState):
-        aux_params = state.model_state.params
-        aux_opt_state = state.model_state.opt_state
+    """Borrow the current actor/critic trees for one temporary PPO update."""
     return PPOTrainState(
         _host_variables(state.carry.history.current_variables, ppo.agent_model),
         state.critic_params,
         state.actor_opt_state,
         state.critic_opt_state,
         state.value_norm,
-        aux_params,
-        aux_opt_state,
     )
 
 
@@ -718,8 +703,6 @@ default="mappo"
         and initial_actor is not None
     ):
         raise ValueError("HyperMARL cannot start from an initial actor's weights")
-    if ppo.aux_ppo is not None and initial_actor is not None:
-        raise ValueError("aux_ppo cannot start from an initial actor's weights")
     if initial_actor is not None:
         from marl_battlegrounds.training.checkpoints import initial_actor_variables
 
@@ -740,10 +723,6 @@ default="mappo"
             messages=ppo.messages,
             hypermarl=ppo.hypermarl,
         )
-        if ppo.aux_ppo is not None:
-            model_state = AuxTrainState(
-                initialized.aux_params, initialized.aux_opt_state
-            )
     else:
         encoder, model_state = init_model(
             jax.random.fold_in(root, AGENT_MODEL_INITIALIZATION_TAG),
@@ -1194,9 +1173,6 @@ default="mappo"
         handed=rows.handed,
         model_output=model_outputs,
         critic_output=rows.learning_outputs.critic_output,
-        aux_batch=model_batch(rollout, include_memory=False)
-        if ppo.aux_ppo is not None
-        else None,
     )
     return _owned_ppo_batch(
         batch, critic_use_uncontrolled=ppo.critic_use_uncontrolled
@@ -1230,11 +1206,6 @@ def _absent_result(state: LearnerState, ppo: PPOConfig) -> UpdateResult:
             floats,
             floats,
             floats,
-            aux_metrics=(
-                dict.fromkeys(_AUX_METRIC_KEYS, floats)
-                if ppo.aux_ppo is not None
-                else None
-            ),
         ),
         state.failed,
         state.failure_reason,
@@ -1269,24 +1240,12 @@ def _absent_result(state: LearnerState, ppo: PPOConfig) -> UpdateResult:
     )
 
 
-_AUX_METRIC_KEYS = (
-    "aux_loss",
-    "aux_raw_loss",
-    "actions_loss",
-    "observations_loss",
-    "future_state_loss",
-    "rewards_loss",
-)
-
-
 def _absent_model_metrics(ppo: PPOConfig) -> dict[str, Array]:
-    """Return zero-filled agent-model or aux-PPO metrics matching update shapes."""
+    """Return zero-filled agent-model metrics matching update shapes."""
     if ppo.agent_model is not None:
         model = make_agent_model(ppo.agent_model)
         steps = (model.epochs(ppo.epochs), model.minibatches(ppo.minibatches))
         return dict.fromkeys(model_metric_names(model), jnp.zeros(steps, jnp.float32))
-    if ppo.aux_ppo is not None:
-        return dict.fromkeys(_AUX_METRIC_KEYS, jnp.float32(0))
     return {}
 
 
@@ -1620,14 +1579,6 @@ default="mappo"
                 )
                 actor_variables = join_variables(actor_variables, encoder)
                 model_values = (encoder, model_state)
-            elif ppo.aux_ppo is not None:
-                model_state = AuxTrainState(updated.aux_params, updated.aux_opt_state)
-                model_values = model_state
-                if metrics.aux_metrics is not None:
-                    model_metrics = {
-                        name: jnp.mean(values)
-                        for name, values in metrics.aux_metrics.items()
-                    }
 
             def publish(_: None) -> tuple[LearnerState, UpdateResult]:
                 """Publish actor variables without changing either team's memory."""
@@ -1790,9 +1741,6 @@ default="mappo"
             state.carry.observations,
         )
         spec = (spec, (encoder_spec, model_state._replace(tail=tail)))
-    elif ppo.aux_ppo is not None:
-        if not isinstance(state.model_state, AuxTrainState):
-            raise ValueError("Learner aux_ppo state is missing or malformed")
     elif state.model_state != ():
         raise ValueError("Learner holds model_state that its PPO settings lack")
     if jax.tree.structure(numerical) != jax.tree.structure(spec):

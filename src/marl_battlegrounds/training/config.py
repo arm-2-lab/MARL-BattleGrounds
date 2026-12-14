@@ -949,7 +949,7 @@ def config_to_dict(config: TrainConfig) -> dict[str, Any]:
         ``baselines.config.saved_settings`` gives (PPO messages "attention",
         PPO message_rounds 1, PPO agent_specific_state,
         critic_use_uncontrolled and greedy_eval False, PPO agent_model,
-        bm_poam, hypermarl and aux_ppo None, QMIX/PQN reward_scale 1.0 and PQN
+        bm_poam and hypermarl None, QMIX/PQN reward_scale 1.0 and PQN
         normalization "batch_norm" are left out, so runs that do not use them
         keep their historical bytes). red_zone_depth is always written as a JSON
         number such as 5.0 (map units; 0.0 means the Red Zone rule is off), so
@@ -1116,7 +1116,7 @@ def _check_ppo_rivals(config: TrainConfig) -> None:
     ----------
     config : TrainConfig
         Training configuration whose ``ppo`` optional blocks (``agent_model``,
-        ``bm_poam``, ``hypermarl``, ``aux_ppo``) are checked against the run's
+        ``bm_poam``, ``hypermarl``) are checked against the run's
         method, task, batch size, rollout length, and initial actor.
 
     Raises
@@ -1164,23 +1164,6 @@ def _check_ppo_rivals(config: TrainConfig) -> None:
             raise ValueError(
                 "ppo.hypermarl cannot start from an initial actor's weights"
             )
-    if ppo.aux_ppo is not None:
-        if not is_recurrent_method(config.method) or config.method in (
-            "happo",
-            "tarmac",
-        ):
-            raise ValueError('ppo.aux_ppo needs recurrent "mappo" or "ippo"')
-        if config.task != "tdm":
-            raise ValueError('ppo.aux_ppo needs task "tdm"')
-        if config.num_envs % ppo.minibatches:
-            raise ValueError("ppo.aux_ppo needs num_envs divisible by ppo.minibatches")
-        if ppo.aux_ppo.lookahead >= ppo.rollout_length:
-            raise ValueError(
-                f"ppo.aux_ppo looks {ppo.aux_ppo.lookahead} steps ahead, "
-                f"so ppo.rollout_length ({ppo.rollout_length}) must be larger"
-            )
-        if config.initial_actor is not None:
-            raise ValueError("ppo.aux_ppo cannot start from an initial actor's weights")
 
 
 def _check_happo_rosters(method: str, ppo: PPOConfig, curriculum: object) -> None:

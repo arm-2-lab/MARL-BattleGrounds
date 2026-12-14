@@ -1,9 +1,9 @@
-"""Host-wiring verification tests for POAM, BM-POAM, HyperMARL, MIX, and aux-PPO.
+"""Host-wiring verification tests for POAM, BM-POAM, HyperMARL, and MIX.
 
 Verifies the unified Checkpoint 2 host integration contracts across MARL-BGs
 NAHT PPO hosts:
 1. Pure-core import isolation (zero ``marl_battlegrounds.core`` imports across
-   all ten pure-JAX core modules, zero dormant LIAM/MeLIBA/OMG entries).
+   all nine pure-JAX core modules, zero dormant LIAM/MeLIBA/OMG entries).
 2. Public API config surface (zero new ``TrainConfig`` fields; all rival configs
    live on ``PPOConfig``, are omitted from ``saved_settings`` when ``None``,
    round-trip through JSON, allow ``learner_slots`` + ``partners``, and enforce
@@ -13,20 +13,18 @@ NAHT PPO hosts:
    ``encode_class_capabilities`` + ``tdm_hypermarl_strip_slices``.
 4. End-to-end ``init_learner -> collect_rollout -> update_learner ->
    validate_learner -> export_system -> load_system`` and ``sampling_evidence``
-   (sampled and greedy) for all five rivals, including dynamic ``learner_slots``
+   (sampled and greedy) for all four rivals, including dynamic ``learner_slots``
    with frozen partners, plus format-1 portable export refusals.
 5. Structural bit-for-bit identity and compiled-HLO absence for Switches #1
-   (``POAM``), #2 (``BM-POAM``), #4 (``aux-PPO``), and #7 (``MIX``).
+   (``POAM``), #2 (``BM-POAM``), and #7 (``MIX``).
 6. Numeric ``float64`` Switch #3 (``HyperMARL -> POAM`` via frozen dense
    hypernetwork parameters with ``strip_slices=()``) plus planted-mutation
    sensitivity, and strict ``0.0`` gradient/forward decoupling on TDM
    ``strip_slices = ((6, 12), (1475, 1480))``.
 7. Gradient boundaries: ``MIX`` live ``MixGate`` policy+critic gradients under
-   dynamic ``learner_slots`` masking; ``aux-PPO`` zero extra execution
-   parameters, ``0.0`` forward/head gradient isolation, nonzero shared-trunk
-   auxiliary gradient, and planted-leak mutation.
+   dynamic ``learner_slots`` masking.
 8. Mirrored-game symmetry and execution negative controls across
-   all five rivals.
+   all four rivals.
 9. Custom ``GameSizes``, ``feature_size``, and ``rows`` row-builder hooks on
    ``hosts.make_agent_model``, ``hosts.init_model``, and ``hosts.update_model``.
 """
@@ -45,7 +43,6 @@ import pytest
 
 from marl_battlegrounds.baselines.agent_models import (
     AGENT_MODELS,
-    AuxPPOConfig,
     BMPOAMConfig,
     HyperMARLConfig,
     MIXConfig,
@@ -58,7 +55,6 @@ from marl_battlegrounds.baselines.agent_models.hosts import (
     is_model_ppo_system,
     joined_sizes,
     make_model_ppo_system,
-    model_rows,
     split_variables,
 )
 from marl_battlegrounds.baselines.config import PPOConfig, saved_settings
@@ -76,7 +72,6 @@ from marl_battlegrounds.baselines.ppo import (
     PPOMinibatch,
     RecurrentActor,
     RecurrentValueNet,
-    _actor_aux_loss_with_metrics,  # pyright: ignore[reportPrivateUsage]
     _actor_groups,  # pyright: ignore[reportPrivateUsage]
     _mix_gate,  # pyright: ignore[reportPrivateUsage]
     initialize_ppo,
@@ -116,7 +111,6 @@ from marl_battlegrounds.training.curriculum import (
     make_training_schedule,
 )
 from marl_battlegrounds.training.learner import (
-    AuxTrainState,
     build_ppo_batch,
     init_learner,
     update_learner,
@@ -133,7 +127,6 @@ _PURE_CORE_MODULES = (
     "bm_poam.py",
     "hypermarl.py",
     "mix.py",
-    "aux_ppo.py",
 )
 
 
@@ -199,11 +192,11 @@ def test_pure_core_zero_core_imports_and_no_dormant_rivals() -> None:
 
 def test_config_surface_and_json_roundtrip() -> None:
     train_fields = {f.name for f in fields(TrainConfig)}
-    for name in ("agent_model", "bm_poam", "hypermarl", "aux_ppo"):
+    for name in ("agent_model", "bm_poam", "hypermarl"):
         assert name not in train_fields
 
     default_saved = saved_settings(PPOConfig())
-    for name in ("agent_model", "bm_poam", "hypermarl", "aux_ppo"):
+    for name in ("agent_model", "bm_poam", "hypermarl"):
         assert name not in default_saved
 
     with pytest.raises(ValueError, match="critic_use_uncontrolled=True"):
@@ -217,9 +210,6 @@ def test_config_surface_and_json_roundtrip() -> None:
         bm_poam=BMPOAMConfig(truncated_td_lambda=True, shapley_loss_coef=0.1),
     )
     assert sm_cfg.bm_poam is not None and sm_cfg.bm_poam.uses_sm_poam
-
-    with pytest.raises(ValueError, match="cannot be combined"):
-        PPOConfig(agent_model=POAMConfig(), aux_ppo=AuxPPOConfig())
 
     configs = [
         TrainConfig(
@@ -261,12 +251,6 @@ def test_config_surface_and_json_roundtrip() -> None:
             ppo=_small_ppo(
                 agent_model=MIXConfig(model_hidden_size=16, embedding_size=8)
             ),
-        ),
-        TrainConfig(
-            method="ippo",
-            num_envs=4,
-            total_env_steps=64,
-            ppo=_small_ppo(aux_ppo=AuxPPOConfig(aux_hidden_size=24)),
         ),
     ]
     for cfg in configs:
@@ -384,21 +368,9 @@ def test_observation_targets_capabilities_and_mirror_involution() -> None:
             ),
             True,
         ),
-        (
-            "aux_ppo",
-            _small_ppo(
-                aux_ppo=AuxPPOConfig(
-                    aux_hidden_size=20,
-                    aux_loss_weight=0.5,
-                    reward_horizon=3,
-                    state_horizon=2,
-                )
-            ),
-            True,
-        ),
     ],
 )
-def test_all_five_rivals_end_to_end_export_and_sampling_evidence(
+def test_all_four_rivals_end_to_end_export_and_sampling_evidence(
     tmp_path: Path,
     case_name: str,
     ppo_cfg: PPOConfig,
@@ -422,8 +394,6 @@ def test_all_five_rivals_end_to_end_export_and_sampling_evidence(
         **partner_kwargs,
     )
     validate_learner(collection, state, ppo=ppo_cfg, method="ippo")
-    if ppo_cfg.aux_ppo is not None:
-        assert isinstance(state.model_state, AuxTrainState)
 
     before_actor = state.carry.history.current_variables
     collected, rollout = collect_training_rollout(collection, state.carry, length=8)
@@ -489,14 +459,14 @@ def test_all_five_rivals_end_to_end_export_and_sampling_evidence(
                     export_model(dest, tmp_path / f"{case_name}.mbm")
 
 
-def test_switches_1_2_4_7_bit_identical_and_hlo_absent() -> None:
+def test_switches_1_2_7_bit_identical_and_hlo_absent() -> None:
     schedule = _tiny_schedule(num_envs=4, rollout_length=8)
     prepared = _prepared_tdm()
     base_ppo = _small_ppo()
     disabled_bm = _small_ppo(bm_poam=BMPOAMConfig(truncated_td_lambda=False))
     disabled_hyper = _small_ppo(hypermarl=HyperMARLConfig(enabled=False))
 
-    # Switches #1/#4/#7: base_ppo == disabled_bm == disabled_hyper bit-for-bit
+    # Switches #1/#7: base_ppo == disabled_bm == disabled_hyper bit-for-bit
     col0, st0 = init_learner(
         schedule=schedule, seed=5, prepared=prepared, ppo=base_ppo, method="ippo"
     )
@@ -540,25 +510,7 @@ def test_switches_1_2_4_7_bit_identical_and_hlo_absent() -> None:
     ):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 
-    # Switch #4: aux_ppo with aux_loss_weight=0.0 produces identical actor weights
-    aux_zero = _small_ppo(
-        aux_ppo=AuxPPOConfig(
-            aux_hidden_size=16, aux_loss_weight=0.0, reward_horizon=3, state_horizon=2
-        )
-    )
-    col_a0, st_a0 = init_learner(
-        schedule=schedule, seed=5, prepared=prepared, ppo=aux_zero, method="ippo"
-    )
-    ca0, ra0 = collect_training_rollout(col_a0, st_a0.carry, length=8)
-    sa0, _ = update_learner(st_a0, ca0, ra0, ppo=aux_zero, method="ippo")
-    for a, b in zip(
-        jax.tree.leaves(s0.carry.history.current_variables),
-        jax.tree.leaves(sa0.carry.history.current_variables),
-        strict=True,
-    ):
-        np.testing.assert_allclose(np.asarray(a), np.asarray(b), atol=1e-6, rtol=1e-6)
-
-    # Compiled HLO absence for base PPO (none of the 5 rival symbols appear)
+    # Compiled HLO absence for base PPO (none of the rival symbols appear)
     batch0, _ = build_ppo_batch(st0, r0, ppo=base_ppo, method="ippo")
     ppo_st0 = initialize_ppo(jax.random.key(5), base_ppo, method="ippo")
 
@@ -572,7 +524,7 @@ def test_switches_1_2_4_7_bit_identical_and_hlo_absent() -> None:
         )
 
     hlo = jax.jit(_run_base_ppo).lower(ppo_st0, batch0).as_text()
-    for forbidden in ("MixGate", "HyperMARL", "AuxPPO", "shapley", "truncated_td"):
+    for forbidden in ("MixGate", "HyperMARL", "shapley", "truncated_td"):
         assert forbidden.lower() not in hlo.lower()
 
 
@@ -793,11 +745,11 @@ def test_switch3_hypermarl_to_poam_float64_and_strip_decoupling() -> None:
         assert float(jnp.max(jnp.abs(gx[..., 1475:1480]))) == 0.0
 
 
-def test_mix_live_gate_critic_gradient_and_aux_ppo_isolation() -> None:
+def test_mix_live_gate_critic_gradient() -> None:
     schedule = _tiny_schedule(num_envs=4, rollout_length=8)
     prepared = _prepared_tdm()
 
-    # 1. MIX live MixGate gradient under dynamic learner_slots masking
+    # MIX live MixGate gradient under dynamic learner_slots masking
     mix_ppo = _small_ppo(
         agent_model=MIXConfig(
             model_hidden_size=16, embedding_size=8, reward_horizon=3, state_horizon=2
@@ -868,126 +820,6 @@ def test_mix_live_gate_critic_gradient_and_aux_ppo_isolation() -> None:
     # Verify POAM/MIX encoder was not touched by update_ppo (only update_model moves it)
     assert all(bool(jnp.all(jnp.isfinite(x))) for x in jax.tree.leaves(enc_before))
 
-    # 2. aux-PPO strict isolation: 0 extra exec params, 0.0 head grad, >0 trunk grad
-    aux_ppo = _small_ppo(
-        aux_ppo=AuxPPOConfig(
-            aux_hidden_size=20, aux_loss_weight=1.0, reward_horizon=3, state_horizon=2
-        )
-    )
-    base_ppo = _small_ppo()
-    st_base_init = initialize_ppo(jax.random.key(7), base_ppo, method="ippo")
-    st_aux_init = initialize_ppo(jax.random.key(7), aux_ppo, method="ippo")
-    base_exec_params = sum(x.size for x in jax.tree.leaves(st_base_init.actor_params))
-    aux_exec_params = sum(x.size for x in jax.tree.leaves(st_aux_init.actor_params))
-    assert aux_exec_params == base_exec_params
-    assert jax.tree.structure(st_aux_init.actor_params) == jax.tree.structure(
-        st_base_init.actor_params
-    )
-
-    col_a, st_a = init_learner(
-        schedule=schedule, seed=7, prepared=prepared, ppo=aux_ppo, method="ippo"
-    )
-    _, roll_a = collect_training_rollout(col_a, st_a.carry, length=8)
-    batch_a, _ = build_ppo_batch(st_a, roll_a, ppo=aux_ppo, method="ippo")
-    assert batch_a.aux_batch is not None
-
-    aux_rows, _ = model_rows(
-        batch_a.aux_batch,
-        aux_ppo,
-        lookahead=cast(AuxPPOConfig, aux_ppo.aux_ppo).lookahead,
-    )
-    # Build one PPOMinibatch group directly to test exact partial derivatives
-    actors_seq = jax.vmap(
-        jax.vmap(build_team_actor_input, in_axes=(0, None)), in_axes=(0, None)
-    )(batch_a.observations, 0)
-    feats = encode_actor_inputs(actors_seq) * aux_ppo.input_scale
-    from marl_battlegrounds.baselines.actions import categorical_action_mask
-
-    mb = PPOMinibatch(
-        actor_features=feats,
-        critic_features=feats,
-        action_mask=categorical_action_mask(batch_a.action_mask),
-        actions=batch_a.actions,
-        old_log_prob=batch_a.old_log_prob,
-        old_values=batch_a.old_values,
-        advantages=jnp.zeros_like(batch_a.old_values),
-        targets=batch_a.old_values,
-        episode_start=jnp.broadcast_to(batch_a.episode_start[..., None], (8, 4, 5)),
-        valid=jnp.broadcast_to(batch_a.valid[..., None], (8, 4, 5)),
-        actor_samples=jnp.zeros((8, 4, 5), dtype=jnp.bool_),
-        critic_samples=jnp.zeros((8, 4, 5), dtype=jnp.bool_),
-        actor_memory=batch_a.actor_memory,
-        critic_memory=batch_a.critic_memory,
-        actor_group=None,
-        aux_rows=aux_rows,
-        aux_key=jax.random.key(55),
-    )
-    aux_only_cfg = _small_ppo(
-        input_scale=1.0,
-        entropy_coefficient=0.0,
-        aux_ppo=AuxPPOConfig(
-            aux_hidden_size=20, aux_loss_weight=1.0, reward_horizon=3, state_horizon=2
-        ),
-    )
-    aux_state = cast(AuxTrainState, st_a.model_state)
-
-    def pure_aux_obj(params_pair: tuple[Any, Any]) -> jax.Array:
-        total, _ = _actor_aux_loss_with_metrics(
-            params_pair, mb, aux_only_cfg, method="ippo"
-        )
-        return total
-
-    actor_g, aux_g = cast(
-        tuple[Any, Any],
-        jax.grad(pure_aux_obj)(
-            (st_a.carry.history.current_variables, aux_state.params)
-        ),
-    )
-    post_norm = max(
-        float(jnp.max(jnp.abs(x)))
-        for x in jax.tree.leaves(actor_g["params"]["post_torso"])
-    )
-    head_norm = max(
-        float(jnp.max(jnp.abs(x)))
-        for x in jax.tree.leaves(actor_g["params"]["action_head"])
-    )
-    pre_norm = max(
-        float(jnp.max(jnp.abs(x)))
-        for x in jax.tree.leaves(actor_g["params"]["pre_torso"])
-    )
-    rnn_norm = max(
-        float(jnp.max(jnp.abs(x)))
-        for x in jax.tree.leaves(actor_g["params"]["ScannedRNN_0"])
-    )
-    aux_norm = max(float(jnp.max(jnp.abs(x))) for x in jax.tree.leaves(aux_g))
-    assert post_norm == 0.0
-    assert head_norm == 0.0
-    assert pre_norm > 0.0
-    assert rnn_norm > 0.0
-    assert aux_norm > 0.0
-
-    # Planted-leak mutation: leaking aux loss into post_torso breaks 0.0 head grad
-    def leaked_obj(params_pair: tuple[Any, Any]) -> jax.Array:
-        total, _ = _actor_aux_loss_with_metrics(
-            params_pair, mb, aux_only_cfg, method="ippo"
-        )
-        leak = 1e-2 * jnp.sum(
-            params_pair[0]["params"]["post_torso"]["Dense_0"]["kernel"]
-        )
-        return total + leak
-
-    leaked_g, _ = cast(
-        tuple[Any, Any],
-        jax.grad(leaked_obj)((st_a.carry.history.current_variables, aux_state.params)),
-    )
-    assert (
-        max(
-            float(jnp.max(jnp.abs(x)))
-            for x in jax.tree.leaves(leaked_g["params"]["post_torso"])
-        )
-        > 0.0
-    )
-
 
 def test_mirror_symmetry_and_execution_negative_controls() -> None:
     schedule = _tiny_schedule(num_envs=4, rollout_length=8)
@@ -1009,9 +841,6 @@ def test_mirror_symmetry_and_execution_negative_controls() -> None:
                 reward_horizon=3,
                 state_horizon=2,
             )
-        ),
-        _small_ppo(
-            aux_ppo=AuxPPOConfig(aux_hidden_size=20, reward_horizon=3, state_horizon=2)
         ),
     ]
     for cfg in configs:
@@ -1204,123 +1033,6 @@ def test_hosts_update_model_custom_rows_and_sizes() -> None:
     assert next_state.tail.valid.shape == (tail_k, games)
 
 
-def test_aux_ppo_weight_scales_linearly_not_quadratically_and_logs_metrics() -> None:
-    from marl_battlegrounds.baselines.actions import categorical_action_mask
-
-    schedule = _tiny_schedule(num_envs=4, rollout_length=8)
-    prepared = _prepared_tdm()
-    cfg_10 = _small_ppo(
-        input_scale=1.0,
-        entropy_coefficient=0.0,
-        aux_ppo=AuxPPOConfig(
-            aux_hidden_size=20,
-            aux_loss_weight=1.0,
-            reward_horizon=3,
-            state_horizon=2,
-        ),
-    )
-    cfg_01 = _small_ppo(
-        input_scale=1.0,
-        entropy_coefficient=0.0,
-        aux_ppo=AuxPPOConfig(
-            aux_hidden_size=20,
-            aux_loss_weight=0.1,
-            reward_horizon=3,
-            state_horizon=2,
-        ),
-    )
-    col, st = init_learner(
-        schedule=schedule, seed=31, prepared=prepared, ppo=cfg_10, method="ippo"
-    )
-    collected, roll = collect_training_rollout(col, st.carry, length=8)
-    ppo_batch, _ = build_ppo_batch(st, roll, ppo=cfg_10, method="ippo")
-    assert ppo_batch.aux_batch is not None
-    rows_full, _ = model_rows(ppo_batch.aux_batch, cfg_10, lookahead=2)
-    rows_lean, _ = model_rows(
-        ppo_batch.aux_batch, cfg_10, lookahead=2, include_features=False
-    )
-    assert rows_lean.features.shape[-1] == 0
-
-    t_len, games = ppo_batch.valid.shape
-    actors = jax.vmap(
-        jax.vmap(build_team_actor_input, in_axes=(0, None)), in_axes=(0, None)
-    )(ppo_batch.observations, 0)
-    feats = encode_actor_inputs(actors)
-    zero_adv = jnp.zeros((t_len, games, 5), jnp.float32)
-    mask_t = jnp.broadcast_to(ppo_batch.valid[..., None], (t_len, games, 5))
-    aux_key = jax.random.key(77)
-    mb_full = PPOMinibatch(
-        actor_features=feats,
-        critic_features=feats,
-        action_mask=categorical_action_mask(ppo_batch.action_mask),
-        actions=ppo_batch.actions,
-        old_log_prob=ppo_batch.old_log_prob,
-        old_values=ppo_batch.old_values,
-        advantages=zero_adv,
-        targets=zero_adv,
-        episode_start=jnp.broadcast_to(
-            ppo_batch.episode_start[..., None], (t_len, games, 5)
-        ),
-        valid=mask_t,
-        actor_samples=mask_t & ppo_batch.alive,
-        critic_samples=mask_t & ppo_batch.active,
-        actor_memory=ppo_batch.actor_memory,
-        critic_memory=ppo_batch.critic_memory,
-        aux_rows=rows_full,
-        aux_key=aux_key,
-    )
-    mb_lean = mb_full._replace(aux_rows=rows_lean)
-    aux_state = cast(AuxTrainState, st.model_state)
-    pair = (st.carry.history.current_variables, aux_state.params)
-
-    def obj(
-        params_pair: tuple[Any, Any], mb: PPOMinibatch, cfg: PPOConfig
-    ) -> jax.Array:
-        total, _ = _actor_aux_loss_with_metrics(params_pair, mb, cfg, method="ippo")
-        return total
-
-    l_10_full, (ag_10, auxg_10) = jax.value_and_grad(obj)(pair, mb_full, cfg_10)
-    l_10_lean, (ag_10_lean, auxg_10_lean) = jax.value_and_grad(obj)(
-        pair, mb_lean, cfg_10
-    )
-    l_01, (ag_01, auxg_01) = jax.value_and_grad(obj)(pair, mb_lean, cfg_01)
-
-    np.testing.assert_allclose(float(l_10_lean), float(l_10_full), rtol=0.0, atol=0.0)
-    for a, b in zip(
-        jax.tree.leaves((ag_10_lean, auxg_10_lean)),
-        jax.tree.leaves((ag_10, auxg_10)),
-        strict=True,
-    ):
-        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-
-    np.testing.assert_allclose(float(l_01), 0.1 * float(l_10_lean), rtol=1e-5)
-    for key_name in ("pre_torso", "ScannedRNN_0"):
-        for g1, g01 in zip(
-            jax.tree.leaves(ag_10["params"][key_name]),
-            jax.tree.leaves(ag_01["params"][key_name]),
-            strict=True,
-        ):
-            np.testing.assert_allclose(
-                np.asarray(g01), 0.1 * np.asarray(g1), rtol=1e-5, atol=1e-6
-            )
-    for g1, g01 in zip(jax.tree.leaves(auxg_10), jax.tree.leaves(auxg_01), strict=True):
-        np.testing.assert_allclose(
-            np.asarray(g01), 0.1 * np.asarray(g1), rtol=1e-5, atol=1e-6
-        )
-
-    _, res = update_learner(st, collected, roll, ppo=cfg_10, method="ippo")
-    expected_keys = {
-        "aux_loss",
-        "aux_raw_loss",
-        "actions_loss",
-        "observations_loss",
-        "future_state_loss",
-        "rewards_loss",
-    }
-    assert set(res.model_metrics.keys()) == expected_keys
-    assert all(bool(jnp.isfinite(v)) for v in res.model_metrics.values())
-
-
 def test_sm_poam_uses_1x_unshaped_team_targets_and_decouples_value_coefficient() -> (
     None
 ):
@@ -1468,9 +1180,6 @@ def test_continuation_schedule_accepts_ppo_overrides_for_all_naht_rivals() -> No
             agent_model=POAMConfig(ed_hidden_dim=16, embed_dim=8),
             hypermarl=HyperMARLConfig(enabled=True, hypernet_hidden_dims=(16,)),
         ),
-        _small_ppo(
-            aux_ppo=AuxPPOConfig(aux_hidden_size=16, reward_horizon=3, state_horizon=2)
-        ),
     ]
     for cfg in rivals:
         rec = resolve_learner_continuation(
@@ -1603,11 +1312,7 @@ def test_poam_strict_upstream_act_mask_and_config_guards() -> None:
             hypermarl=HyperMARLConfig(enabled=True),
         )
     with pytest.raises(ValueError, match="parameter_sharing"):
-        PPOConfig(aux_ppo=AuxPPOConfig(), parameter_sharing="class")
-    with pytest.raises(ValueError, match="parameter_sharing"):
         PPOConfig(agent_model=POAMConfig(), parameter_sharing="class")
-    with pytest.raises(ValueError, match="aux_ppo"):
-        check_ppo_method_settings("ff_ippo", PPOConfig(aux_ppo=AuxPPOConfig()))
     with pytest.raises(ValueError, match="HyperMARL"):
         check_ppo_method_settings(
             "ff_mappo", PPOConfig(hypermarl=HyperMARLConfig(enabled=True))

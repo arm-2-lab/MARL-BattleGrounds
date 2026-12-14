@@ -18,9 +18,6 @@ from marl_battlegrounds.baselines.agent_models.config import (
     AgentModelConfig as AgentModelConfig,
 )
 from marl_battlegrounds.baselines.agent_models.config import (
-    AuxPPOConfig as AuxPPOConfig,
-)
-from marl_battlegrounds.baselines.agent_models.config import (
     BMPOAMConfig as BMPOAMConfig,
 )
 from marl_battlegrounds.baselines.agent_models.config import (
@@ -33,9 +30,6 @@ from marl_battlegrounds.baselines.agent_models.config import (
     POAMConfig as POAMConfig,
 )
 from marl_battlegrounds.baselines.agent_models.config import (
-    validate_aux_ppo_config as validate_aux_ppo_config,
-)
-from marl_battlegrounds.baselines.agent_models.config import (
     validate_bm_poam_config as validate_bm_poam_config,
 )
 from marl_battlegrounds.baselines.agent_models.config import (
@@ -46,15 +40,6 @@ from marl_battlegrounds.baselines.agent_models.config import (
 )
 
 if TYPE_CHECKING:
-    from marl_battlegrounds.baselines.agent_models.aux_ppo import (
-        AuxPPODecoders as AuxPPODecoders,
-    )
-    from marl_battlegrounds.baselines.agent_models.aux_ppo import (
-        aux_ppo_param_counts as aux_ppo_param_counts,
-    )
-    from marl_battlegrounds.baselines.agent_models.aux_ppo import (
-        match_aux_hidden_size as match_aux_hidden_size,
-    )
     from marl_battlegrounds.baselines.agent_models.bm_poam import (
         annealed_coefficient as annealed_coefficient,
     )
@@ -210,9 +195,6 @@ if TYPE_CHECKING:
     )
 
 _LAZY_OWNERS: dict[str, str] = {
-    "AuxPPODecoders": "aux_ppo",
-    "aux_ppo_param_counts": "aux_ppo",
-    "match_aux_hidden_size": "aux_ppo",
     "annealed_coefficient": "bm_poam",
     "compute_shapley_efficiency_targets": "bm_poam",
     "compute_truncated_td_lambda_returns": "bm_poam",
@@ -277,8 +259,6 @@ __all__ = [
     "AgentModel",
     "AgentModelBase",
     "AgentModelConfig",
-    "AuxPPOConfig",
-    "AuxPPODecoders",
     "BMPOAMConfig",
     "GameSizes",
     "HyperMARLConfig",
@@ -299,7 +279,6 @@ __all__ = [
     "annealed_coefficient",
     "apply_generated_mlp",
     "apply_generated_multihead_mlp",
-    "aux_ppo_param_counts",
     "build_agent_model_optimizer",
     "build_decoder_inputs",
     "build_decoder_targets",
@@ -315,7 +294,6 @@ __all__ = [
     "infonce_contrast",
     "make_frozen_dense_hypernetwork_params",
     "make_poam_ed_optimizer",
-    "match_aux_hidden_size",
     "mix_extra_param_count",
     "mixed",
     "off_diagonal_indices",
@@ -327,7 +305,6 @@ __all__ = [
     "strip_identity_columns",
     "summed_horizon_rewards",
     "truncated_td_lambda_weights",
-    "validate_aux_ppo_config",
     "validate_bm_poam_config",
     "validate_hypermarl_config",
     "validate_poam_config",

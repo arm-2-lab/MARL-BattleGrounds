@@ -5439,10 +5439,7 @@ class _Run:
                             )
                         }
                     )
-                if (
-                    self.config.ppo.agent_model is not None
-                    or self.config.ppo.aux_ppo is not None
-                ):
+                if self.config.ppo.agent_model is not None:
                     row.update(
                         {
                             f"agent_model_{name}": float(np.asarray(values).mean())

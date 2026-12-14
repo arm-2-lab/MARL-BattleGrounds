@@ -61,17 +61,14 @@ from typing import Any, Literal, cast
 from marl_battlegrounds.baselines.agent_models.config import (
     AGENT_MODELS,
     AgentModelConfig,
-    AuxPPOConfig,
     BMPOAMConfig,
     HyperMARLConfig,
     MIXConfig,
     POAMConfig,
     read_agent_model,
-    read_aux_ppo_config,
     read_bm_poam_config,
     read_hypermarl_config,
     saved_agent_model,
-    validate_aux_ppo_config,
     validate_bm_poam_config,
     validate_hypermarl_config,
     validate_poam_config,
@@ -245,8 +242,6 @@ def check_ppo_method_settings(method: str, config: PPOConfig) -> None:
         and method not in ("mappo", "ippo")
     ):
         raise ValueError('HyperMARL requires recurrent "mappo" or "ippo"')
-    if config.aux_ppo is not None and method not in ("mappo", "ippo"):
-        raise ValueError('aux_ppo requires recurrent "mappo" or "ippo"')
 
 
 def tarmac_name(messages: str) -> str:
@@ -646,11 +641,6 @@ class PPOConfig:
         Optional HyperMARL post-GRU hypernetwork layers conditioned on static
         physical class capabilities (or learned embeddings). None disables them
         and is omitted from saved settings.
-    aux_ppo : AuxPPOConfig or None, default=None
-        Optional training-only auxiliary decoders attached to the shared
-        recurrent actor trunk (zero execution-time overhead). Cannot be
-        combined with ``agent_model``. None disables them and is omitted from
-        saved settings.
 
     Raises
     ------
@@ -661,8 +651,8 @@ class PPOConfig:
         a messages value other than the three choices, message_rounds other
         than the int 1 or 2, a value_normalization, agent_specific_state,
         critic_use_uncontrolled or greedy_eval that is not a Python bool, or
-        invalid/incompatible ``agent_model``, ``bm_poam``, ``hypermarl``, or
-        ``aux_ppo`` settings.
+        invalid/incompatible ``agent_model``, ``bm_poam``, or ``hypermarl``
+        settings.
 
     Notes
     -----
@@ -696,7 +686,6 @@ class PPOConfig:
     agent_model: AgentModelConfig | None = None
     bm_poam: BMPOAMConfig | None = None
     hypermarl: HyperMARLConfig | None = None
-    aux_ppo: AuxPPOConfig | None = None
 
     def __post_init__(self) -> None:
         """Reject invalid static update counts and numerical settings on the host."""
@@ -776,16 +765,6 @@ class PPOConfig:
                     "hypermarl cannot be combined with MIXConfig "
                     "(HyperMARL bypasses post_torso and MixGate)"
                 )
-        if self.aux_ppo is not None:
-            if not isinstance(cast(object, self.aux_ppo), AuxPPOConfig):
-                raise ValueError("aux_ppo must be an AuxPPOConfig or None")
-            validate_aux_ppo_config(self.aux_ppo)
-            if self.agent_model is not None:
-                raise ValueError("aux_ppo cannot be combined with agent_model")
-            if self.hypermarl is not None and self.hypermarl.enabled:
-                raise ValueError("aux_ppo cannot be combined with hypermarl")
-            if self.parameter_sharing != "all":
-                raise ValueError('aux_ppo needs parameter_sharing "all"')
 
 
 @dataclass(frozen=True)
@@ -1090,7 +1069,6 @@ _LATER_SETTING_DEFAULTS: dict[type, dict[str, object]] = {
         "agent_model": None,
         "bm_poam": None,
         "hypermarl": None,
-        "aux_ppo": None,
     },
     QMIXConfig: {"reward_scale": 1.0},
     PQNConfig: {"reward_scale": 1.0, "normalization": "batch_norm"},
@@ -1118,7 +1096,7 @@ def saved_settings(settings: PPOConfig | QMIXConfig | PQNConfig) -> dict[str, ob
         JSON round trip). Settings added after runs were first saved (PPO
         ``messages``, ``message_rounds``, ``agent_specific_state``,
         ``critic_use_uncontrolled``, ``greedy_eval``, ``agent_model``,
-        ``bm_poam``, ``hypermarl``, and ``aux_ppo``; QMIX and PQN
+        ``bm_poam``, and ``hypermarl``; QMIX and PQN
         ``reward_scale``; PQN ``normalization``) are left out while they hold
         the value older runs used. So a run that does not use them saves the
         same bytes as before they existed, and an older saved block compares
@@ -1151,7 +1129,7 @@ def read_ppo_settings(block: Mapping[str, object]) -> PPOConfig:
     block : Mapping[str, object]
         Saved JSON mapping representing a ``PPOConfig``, possibly omitting
         later-added default fields or holding nested dicts for ``agent_model``,
-        ``bm_poam``, ``hypermarl``, and ``aux_ppo``.
+        ``bm_poam``, and ``hypermarl``.
 
     Returns
     -------
@@ -1170,8 +1148,6 @@ def read_ppo_settings(block: Mapping[str, object]) -> PPOConfig:
         raw["bm_poam"] = read_bm_poam_config(raw["bm_poam"])
     if "hypermarl" in raw:
         raw["hypermarl"] = read_hypermarl_config(raw["hypermarl"])
-    if "aux_ppo" in raw:
-        raw["aux_ppo"] = read_aux_ppo_config(raw["aux_ppo"])
     try:
         return PPOConfig(**cast(dict[str, Any], raw))
     except TypeError as exc:
@@ -1196,8 +1172,8 @@ def with_later_settings(
         A new dictionary: the block with each setting added after runs were
         first saved (PPO ``messages``, ``message_rounds``,
         ``agent_specific_state``, ``critic_use_uncontrolled``,
-        ``greedy_eval``, ``agent_model``, ``bm_poam``, ``hypermarl``, and
-        ``aux_ppo``; QMIX and PQN ``reward_scale``; PQN
+        ``greedy_eval``, ``agent_model``, ``bm_poam``, and ``hypermarl``;
+        QMIX and PQN ``reward_scale``; PQN
         ``normalization``) set to the value older runs used, when the block
         omits it. A block that states a value keeps it. So a block written
         before the setting existed, one written by ``saved_settings`` and one stating

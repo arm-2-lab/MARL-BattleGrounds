@@ -74,7 +74,7 @@ import dataclasses
 import functools
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
-from typing import Any, Literal, NamedTuple, cast, overload
+from typing import Any, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -145,7 +145,6 @@ from marl_battlegrounds.baselines.actions import (
     mirror_action_indices,
     sample_actions,
 )
-from marl_battlegrounds.baselines.agent_models.aux_ppo import AuxPPODecoders
 from marl_battlegrounds.baselines.agent_models.bm_poam import (
     compute_shapley_efficiency_targets,
     compute_truncated_td_lambda_returns,
@@ -158,11 +157,7 @@ from marl_battlegrounds.baselines.agent_models.hypermarl import (
     HyperMARLHead,
     strip_identity_columns,
 )
-from marl_battlegrounds.baselines.agent_models.interface import (
-    MARL_BGS_SIZES,
-    JoinedSizes,
-    ModelRows,
-)
+from marl_battlegrounds.baselines.agent_models.interface import JoinedSizes
 from marl_battlegrounds.baselines.inputs import (
     _HANDED_WIDTH,  # pyright: ignore[reportPrivateUsage]
     ACTOR_FEATURE_SIZE,
@@ -492,10 +487,6 @@ class PPOTrainState(NamedTuple):
     value_norm : ValueNormState or None
         Shared critic statistics when enabled. None is the disabled historical
         layout and contributes no serialized array leaves.
-    aux_params : PyTree or None, default=None
-        Optional auxiliary-head parameters for ``aux-PPO``; None when disabled.
-    aux_opt_state : PyTree or None, default=None
-        Optional Optax optimizer state for ``aux_params``; None when disabled.
 
     Notes
     -----
@@ -511,8 +502,6 @@ class PPOTrainState(NamedTuple):
     actor_opt_state: Tree
     critic_opt_state: Tree
     value_norm: ValueNormState | None = None
-    aux_params: Tree = None
-    aux_opt_state: Tree = None
 
 
 class PPOLearningOutputs(NamedTuple):
@@ -620,8 +609,6 @@ class PPOBatch(NamedTuple):
     critic_output : Array or None, default=None
         Optional float32 (T,B,5,D) gated or critic-specific agent-model
         representation (used by MIX).
-    aux_batch : PyTree or None, default=None
-        Optional auxiliary-prediction batch (``ModelRows``) for ``aux-PPO``.
 
     Notes
     -----
@@ -652,7 +639,6 @@ class PPOBatch(NamedTuple):
     handed: PreviousTimestepActionObservation | None = None
     model_output: Array | None = None
     critic_output: Array | None = None
-    aux_batch: Tree = None
 
 
 def _owned_ppo_batch(
@@ -764,11 +750,6 @@ class PPOMinibatch(NamedTuple):
     class_ids : Array or None, default=None
         Optional int32 (G,T,E,5) per-slot class indices 0..4 when
         ``PPOConfig.hypermarl`` is enabled.
-    aux_rows : Tree or None, default=None
-        Optional ``ModelRows`` for ``aux-PPO`` training decoders.
-    aux_key : Array or None, default=None
-        Optional PRNG key ``(G,2)`` (or scalar key inside one group) for
-        ``aux-PPO`` InfoNCE sampling.
     shapley_targets : Array or None, default=None
         Optional float32 (G,T,E,1) unshaped team-return Efficiency targets for
         SM-POAM (``shapley_loss_coef > 0``) in raw reward units.
@@ -805,8 +786,6 @@ class PPOMinibatch(NamedTuple):
     model_output: Array | None = None
     critic_output: Array | None = None
     class_ids: Array | None = None
-    aux_rows: Tree | None = None
-    aux_key: Array | None = None
     shapley_targets: Array | None = None
 
 
@@ -846,12 +825,6 @@ class PPOMetrics(NamedTuple):
         over every group's training rows in this update, the same value at
         every epoch and minibatch. The first group's rows count with factor 1.
         Zero for other methods and for an update with no actor sample.
-    aux_metrics : dict[str, Array] or None, default=None
-        ``aux-PPO`` only: scalar float32 losses returned by ``AuxPPODecoders``
-        (``aux_loss``, ``aux_raw_loss``, ``actions_loss``,
-        ``observations_loss``, ``future_state_loss``, ``rewards_loss``),
-        averaged across nonempty gradient groups. None when ``aux_ppo`` is
-        disabled.
 
     Notes
     -----
@@ -881,7 +854,6 @@ class PPOMetrics(NamedTuple):
     factor_std: Array
     factor_min: Array
     factor_max: Array
-    aux_metrics: dict[str, Array] | None = None
 
 
 _JOINED_INITIALIZERS: Mapping[str, nn.initializers.Initializer] = MappingProxyType(
@@ -1372,10 +1344,9 @@ class RecurrentActor(nn.Module):
         handed: Array | None = None,
         joined: Mapping[str, Array] | None = None,
         class_ids: Array | None = None,
-        return_trunk: bool = False,
         uniform_check: Array | None = None,
         uniform_slot_classes: Array | None = None,
-    ) -> tuple[Array, Array] | tuple[Array, Array, Array]:
+    ) -> tuple[Array, Array]:
         """Read permitted feature sequences with independent actor memory.
 
         Parameters
@@ -1404,15 +1375,11 @@ class RecurrentActor(nn.Module):
         uniform_slot_classes : Array or None, default=None
             Optional unbatched int32 ``(5,)`` per-slot class indices paired
             with ``uniform_check``.
-        return_trunk : bool, default=False
-            When True, also return the post-GRU hidden sequence ``(T,E,5,128)``
-            before ``post_torso`` (used by ``aux-PPO`` during training).
 
         Returns
         -------
-        tuple[Array, Array] or tuple[Array, Array, Array]
-            ``(carry, logits)``, or ``(carry, logits, trunk_h)`` when
-            ``return_trunk=True``.
+        tuple[Array, Array]
+            Updated actor memory ``carry`` and action ``logits``.
         """
         joined = _merge_joined(joined, handed)
         scale = _input_scale(self.input_scale)
@@ -1442,7 +1409,7 @@ class RecurrentActor(nn.Module):
                 )
             )
             logits = _group_dense(x, params["action_head"]["Dense_0"], actor_group)
-            return (carry, logits, embedding) if return_trunk else (carry, logits)
+            return carry, logits
         active_hyper = (
             self.hypermarl
             if (self.hypermarl is not None and self.hypermarl.enabled)
@@ -1489,10 +1456,10 @@ class RecurrentActor(nn.Module):
                     uniform_slot_classes=uniform_slot_classes,
                 ),
             )
-            return (carry, logits, trunk) if return_trunk else (carry, logits)
+            return carry, logits
         post = MLPTorso(name="post_torso")(trunk, joined=joined)
         logits = DiscreteActionHead(name="action_head")(post)
-        return (carry, logits, trunk) if return_trunk else (carry, logits)
+        return carry, logits
 
 
 def _tarmac_attention(
@@ -2284,14 +2251,6 @@ default="mappo"
             joined=critic_block,
         )
     actor_opt, critic_opt = _optimizers(config)
-    aux_params: Tree = None
-    aux_opt_state: Tree = None
-    if config.aux_ppo is not None:
-        aux_key = jax.random.fold_in(key, 0x41555850)
-        aux_params = AuxPPODecoders(config.aux_ppo, MARL_BGS_SIZES).init(
-            aux_key, HIDDEN_SIZE
-        )
-        aux_opt_state = actor_opt.init(aux_params)
     return PPOTrainState(
         actor,
         critic,
@@ -2300,8 +2259,6 @@ default="mappo"
         else jax.vmap(actor_opt.init)(actor),
         critic_opt.init(critic),
         _initial_value_norm() if config.value_normalization else None,
-        aux_params,
-        aux_opt_state,
     )
 
 
@@ -4051,43 +4008,16 @@ def _actor_loss(  # pyright: ignore[reportUnusedFunction]
     return loss, diagnostics[0]
 
 
-@overload
 def _actor_logits(
     params: Tree,
     batch: PPOMinibatch,
     config: PPOConfig,
     *,
     method: str,
-    return_trunk: Literal[False] = False,
     uniform_check: Array | None = None,
     uniform_slot_classes: Array | None = None,
-) -> Array: ...
-
-
-@overload
-def _actor_logits(
-    params: Tree,
-    batch: PPOMinibatch,
-    config: PPOConfig,
-    *,
-    method: str,
-    return_trunk: Literal[True],
-    uniform_check: Array | None = None,
-    uniform_slot_classes: Array | None = None,
-) -> tuple[Array, Array]: ...
-
-
-def _actor_logits(
-    params: Tree,
-    batch: PPOMinibatch,
-    config: PPOConfig,
-    *,
-    method: str,
-    return_trunk: bool = False,
-    uniform_check: Array | None = None,
-    uniform_slot_classes: Array | None = None,
-) -> Array | tuple[Array, Array]:
-    """Return one gradient group's action logits (and optional post-GRU trunk)."""
+) -> Array:
+    """Return one gradient group's action logits."""
     joined = {
         **(_handed_blocks(batch.handed) or {}),
         **(_model_blocks(batch.model_output, batch.critic_output is not None) or {}),
@@ -4131,25 +4061,23 @@ def _actor_logits(
             if (config.hypermarl is not None and config.hypermarl.enabled)
             else None
         )
-        out = RecurrentActor(
-            input_scale=config.input_scale, hypermarl=active_hyper
-        ).apply(
-            params,
-            batch.actor_memory,
-            batch.actor_features,
-            batch.episode_start,
-            batch.valid,
-            actor_group=groups,
-            joined=joined or None,
-            class_ids=batch.class_ids,
-            return_trunk=return_trunk,
-            uniform_check=uniform_check,
-            uniform_slot_classes=uniform_slot_classes,
+        _, logits = cast(
+            tuple[Array, Array],
+            RecurrentActor(
+                input_scale=config.input_scale, hypermarl=active_hyper
+            ).apply(
+                params,
+                batch.actor_memory,
+                batch.actor_features,
+                batch.episode_start,
+                batch.valid,
+                actor_group=groups,
+                joined=joined or None,
+                class_ids=batch.class_ids,
+                uniform_check=uniform_check,
+                uniform_slot_classes=uniform_slot_classes,
+            ),
         )
-        if return_trunk:
-            _, logits, trunk = cast(tuple[Array, Array, Array], out)
-            return logits, trunk
-        _, logits = cast(tuple[Array, Array], out)
     else:
         logits = cast(
             Array,
@@ -4240,31 +4168,6 @@ def _actor_loss_with_metrics(
         uniform_slot_classes=uniform_slot_classes,
     )
     return _actor_loss_from_logits(logits, batch, config, method=method)
-
-
-def _actor_aux_loss_with_metrics(
-    both_params: tuple[Tree, Tree],
-    batch: PPOMinibatch,
-    config: PPOConfig,
-    *,
-    method: str = "mappo",
-) -> tuple[Array, tuple[Array, tuple[Array, Array, Array], dict[str, Array]]]:
-    """Compute PPO actor loss plus weighted training-only aux-PPO trunk loss."""
-    actor_params, aux_params = both_params
-    logits, trunk = _actor_logits(
-        actor_params, batch, config, method=method, return_trunk=True
-    )
-    ppo_loss, a_diag = _actor_loss_from_logits(logits, batch, config, method=method)
-    assert config.aux_ppo is not None
-    assert batch.aux_rows is not None
-    assert batch.aux_key is not None
-    steps = trunk.shape[0] - config.aux_ppo.lookahead
-    aux_dec = AuxPPODecoders(config.aux_ppo, MARL_BGS_SIZES)
-    aux_loss, aux_metrics = aux_dec.loss(
-        aux_params, trunk[:steps], cast(ModelRows, batch.aux_rows), batch.aux_key
-    )
-    total = ppo_loss + aux_loss
-    return total, (ppo_loss, a_diag, aux_metrics)
 
 
 def _critic_loss(  # pyright: ignore[reportUnusedFunction]
@@ -4645,9 +4548,6 @@ default="mappo"
 
         return jax.tree.map(zeros, params)
 
-    use_aux = config.aux_ppo is not None
-    if use_aux and (state.aux_params is None or state.aux_opt_state is None):
-        raise ValueError("aux_ppo requires initialized aux_params and aux_opt_state")
     has_hyper = config.hypermarl is not None and config.hypermarl.enabled
     has_shapley = config.bm_poam is not None and config.bm_poam.shapley_loss_coef > 0.0
     if has_shapley and batch.shapley_targets is None:
@@ -4658,49 +4558,27 @@ default="mappo"
         uniform_slot_classes = batch.class_ids.reshape(-1, batch.class_ids.shape[-1])[0]
         uniform_check = jnp.all(batch.class_ids == uniform_slot_classes)
 
-    aux_metric_keys = (
-        "aux_loss",
-        "aux_raw_loss",
-        "actions_loss",
-        "observations_loss",
-        "future_state_loss",
-        "rewards_loss",
-    )
-
     def actor_gradients(_: None) -> Tree:
         """Run the actor only when at least one group has policy samples."""
-        if not use_aux:
-            gradient = jax.value_and_grad(
-                functools.partial(
-                    _actor_loss_with_metrics,
-                    method=method,
-                    uniform_check=uniform_check,
-                    uniform_slot_classes=uniform_slot_classes,
-                ),
-                has_aux=True,
-            )
-            found, a_grads = jax.vmap(gradient, in_axes=(None, 0, None))(
-                state.actor_params, batch, config
-            )
-            return found, a_grads, (), None
         gradient = jax.value_and_grad(
-            functools.partial(_actor_aux_loss_with_metrics, method=method),
+            functools.partial(
+                _actor_loss_with_metrics,
+                method=method,
+                uniform_check=uniform_check,
+                uniform_slot_classes=uniform_slot_classes,
+            ),
             has_aux=True,
         )
-        (_total, (a_loss, a_diag, aux_m)), (a_grads, aux_grads) = jax.vmap(
-            gradient, in_axes=(None, 0, None)
-        )((state.actor_params, state.aux_params), batch, config)
-        return (a_loss, a_diag), a_grads, aux_grads, aux_m
+        return jax.vmap(gradient, in_axes=(None, 0, None))(
+            state.actor_params, batch, config
+        )
 
     def empty_actor(_: None) -> Tree:
         """Supply zero metrics and gradients for an entirely absent actor loss."""
         zero = jnp.zeros(config.groups, jnp.float32)
-        empty_aux = {name: zero for name in aux_metric_keys} if use_aux else None
         return (
             (zero, (zero, zero, zero)),
             zero_group_gradients(state.actor_params),
-            zero_group_gradients(state.aux_params) if use_aux else (),
-            empty_aux,
         )
 
     gate = _mix_gate(state.actor_params, method) if _reads_gate(batch) else None
@@ -4813,17 +4691,10 @@ default="mappo"
         tuple[Array, tuple[Array, Array, Array]],
         Tree,
         Tree,
-        Tree,
-        dict[str, Array] | None,
     ]:
         """Run actor and critic gradient passes independently."""
-        (a_loss, a_diag), a_grads, aux_g, aux_m = cast(
-            tuple[
-                tuple[Array, tuple[Array, Array, Array]],
-                Tree,
-                Tree,
-                dict[str, Array] | None,
-            ],
+        (a_loss, a_diag), a_grads = cast(
+            tuple[tuple[Array, tuple[Array, Array, Array]], Tree],
             jax.lax.cond(jnp.any(actor_count > 0), actor_gradients, empty_actor, None),
         )
         (_scaled, (v_loss, v_clip, v_mean, v_mse)), c_grads, g_grads = cast(
@@ -4838,8 +4709,6 @@ default="mappo"
             (v_loss, (v_clip, v_mean, v_mse)),
             c_grads,
             g_grads,
-            aux_g,
-            aux_m,
         )
 
     if (
@@ -4849,7 +4718,6 @@ default="mappo"
         and batch.model_output is None
         and gate is None
         and not has_hyper
-        and not use_aux
         and not has_shapley
     ):
 
@@ -4861,8 +4729,6 @@ default="mappo"
             tuple[Array, tuple[Array, Array, Array]],
             Tree,
             Tree,
-            Tree,
-            dict[str, Array] | None,
         ]:
             """Differentiate actor and critic together through one joint GRU scan."""
             joint = jax.value_and_grad(
@@ -4878,7 +4744,7 @@ default="mappo"
                     (state.actor_params, state.critic_params), batch
                 )
             )
-            return (a_loss, a_diag), a_grads, (v_loss, c_diag), c_grads, (), (), None
+            return (a_loss, a_diag), a_grads, (v_loss, c_diag), c_grads, ()
 
         (
             (actor_loss, (entropy, kl, policy_clip)),
@@ -4886,8 +4752,6 @@ default="mappo"
             (value_loss, (value_clip, value_mean, value_mse)),
             critic_grads,
             gate_grads,
-            aux_grads,
-            aux_metrics_groups,
         ) = cast(
             tuple[
                 tuple[Array, tuple[Array, Array, Array]],
@@ -4895,8 +4759,6 @@ default="mappo"
                 tuple[Array, tuple[Array, Array, Array]],
                 Tree,
                 Tree,
-                Tree,
-                dict[str, Array] | None,
             ],
             jax.lax.cond(
                 jnp.any(actor_count > 0) & jnp.any(critic_count > 0),
@@ -4912,8 +4774,6 @@ default="mappo"
             (value_loss, (value_clip, value_mean, value_mse)),
             critic_grads,
             gate_grads,
-            aux_grads,
-            aux_metrics_groups,
         ) = separate_gradients(None)
 
     def average(tree: Tree, counts: Array) -> Tree:
@@ -4987,16 +4847,6 @@ default="mappo"
         critic_count,
         critic_opt,
     )
-    aux_params: Tree = state.aux_params
-    aux_opt_state: Tree = state.aux_opt_state
-    if use_aux:
-        aux_params, aux_opt_state = update(
-            state.aux_params,
-            state.aux_opt_state,
-            average(aux_grads, actor_count),
-            actor_count,
-            actor_opt,
-        )
     metrics = PPOMetrics(
         average(actor_loss, actor_count),
         average(entropy, actor_count),
@@ -5019,14 +4869,6 @@ default="mappo"
         jnp.where(jnp.any(critic_count), scale_mean, 0.0),
         jnp.where(jnp.any(critic_count), scale_std, 0.0),
         *(jnp.float32(0.0) for _ in range(4)),
-        aux_metrics=(
-            None
-            if aux_metrics_groups is None
-            else {
-                name: average(val, actor_count)
-                for name, val in aux_metrics_groups.items()
-            }
-        ),
     )
     return (
         PPOTrainState(
@@ -5035,8 +4877,6 @@ default="mappo"
             actor_state,
             critic_state,
             value_norm,
-            aux_params,
-            aux_opt_state,
         ),
         metrics,
     )
@@ -5392,13 +5232,10 @@ default="mappo"
     # expanded actor input; (T,B,32). Under "world" nothing reads it, and the
     # compiled update drops it.
     partners = _compact_obstacle_partners(batch.observations)
-    if config.aux_ppo is not None and batch.aux_batch is None:
-        raise ValueError("aux_ppo requires PPOBatch.aux_batch")
 
     def encode(
         selected: Array,
         group: Array | None = None,
-        aux_key: Array | None = None,
     ) -> PPOMinibatch:
         """Expand only selected compact observations into one minibatch.
 
@@ -5500,20 +5337,6 @@ default="mappo"
             if (config.hypermarl is not None and config.hypermarl.enabled)
             else None
         )
-        aux_rows: Tree | None = None
-        if config.aux_ppo is not None:
-            assert batch.aux_batch is not None
-            from marl_battlegrounds.baselines.agent_models.hosts import model_rows
-
-            picked_aux = jax.tree.map(pick, batch.aux_batch._replace(memory=()))
-            aux_rows, _ = jax.vmap(
-                functools.partial(
-                    model_rows,
-                    config=config,
-                    lookahead=config.aux_ppo.lookahead,
-                    include_features=False,
-                )
-            )(picked_aux)
         return PPOMinibatch(
             features,
             critic,
@@ -5542,8 +5365,6 @@ default="mappo"
             model_output=output,
             critic_output=gated,
             class_ids=class_ids,
-            aux_rows=aux_rows,
-            aux_key=aux_key,
             shapley_targets=(
                 None if shapley_targets is None else pick(shapley_targets)
             ),
@@ -5552,7 +5373,7 @@ default="mappo"
     def run_epochs(
         current: PPOTrainState,
         epoch_keys: Array,
-        build: Callable[..., PPOMinibatch],
+        build: Callable[[Array], PPOMinibatch],
     ) -> tuple[PPOTrainState, Array, PPOMetrics]:
         """Run config.epochs shuffled passes; build makes each picked minibatch."""
 
@@ -5563,37 +5384,10 @@ default="mappo"
             del unused
             current, epoch_keys = carry
             split = jax.vmap(functools.partial(jax.random.split, num=3))(epoch_keys)
-            next_keys, shuffle_keys, aux_epoch_keys = (
-                split[:, 0],
-                split[:, 1],
-                split[:, 2],
-            )
+            next_keys, shuffle_keys = split[:, 0], split[:, 1]
             permutations = jax.vmap(
                 functools.partial(jax.random.permutation, x=group_rows)
             )(shuffle_keys)
-            if config.aux_ppo is not None:
-                mb_aux_keys = jax.vmap(
-                    functools.partial(jax.random.split, num=config.minibatches)
-                )(aux_epoch_keys).swapaxes(0, 1)
-
-                def minibatch_aux(
-                    current: PPOTrainState, item: tuple[Array, Array]
-                ) -> tuple[PPOTrainState, PPOMetrics]:
-                    """Apply one optimizer step with an aux-PPO key."""
-                    selected, mb_key = item
-                    return update_minibatch(
-                        current,
-                        build(selected, aux_key=mb_key),
-                        unscaled,
-                        method=method,
-                    )
-
-                current, metrics = jax.lax.scan(
-                    minibatch_aux,
-                    current,
-                    (minibatch_rows_of(permutations), mb_aux_keys),
-                )
-                return (current, next_keys), metrics
 
             def minibatch(
                 current: PPOTrainState, selected: Array

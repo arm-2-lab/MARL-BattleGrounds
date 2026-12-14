@@ -27,4 +27,3 @@ ppo:
   agent_model: null
   bm_poam: null
   hypermarl: null
-  aux_ppo: null

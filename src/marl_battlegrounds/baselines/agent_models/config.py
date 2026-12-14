@@ -373,68 +373,6 @@ def validate_hypermarl_config(config: HyperMARLConfig) -> None:
             )
 
 
-@dataclass(frozen=True)
-class AuxPPOConfig:
-    """Configuration for the parameter-matched aux-PPO auxiliary heads.
-
-    Parameters
-    ----------
-    aux_hidden_size : int, default=128
-        Hidden width of all four training-only auxiliary decoders and the
-        contrastive reward-key network.
-    aux_loss_weight : float, default=1.0
-        Scalar weight multiplying the sum of the four auxiliary losses.
-    reward_horizon : int, default=5
-        Number of steps of own reward summed for the contrastive return head.
-    state_horizon : int, default=2
-        Look-ahead steps for the future-state observation head.
-    contrastive_temperature : float, default=0.2
-        InfoNCE softmax temperature for the rewards head.
-
-    Raises
-    ------
-    ValueError
-        Any integer dimension/horizon or real hyperparameter is invalid.
-    """
-
-    aux_hidden_size: int = 128
-    aux_loss_weight: float = 1.0
-    reward_horizon: int = 5
-    state_horizon: int = 2
-    contrastive_temperature: float = 0.2
-    acting: ClassVar[tuple[str, ...]] = ()
-    grouped: ClassVar[bool] = True
-
-    def __post_init__(self) -> None:
-        """Validate all aux-PPO fields on construction."""
-        validate_aux_ppo_config(self)
-
-    @property
-    def lookahead(self) -> int:
-        """Number of future steps needed beyond the current training step."""
-        return max(self.reward_horizon - 1, self.state_horizon)
-
-
-def validate_aux_ppo_config(config: AuxPPOConfig) -> None:
-    """Validate every field of an ``AuxPPOConfig``.
-
-    Parameters
-    ----------
-    config : AuxPPOConfig
-        Configuration to validate.
-
-    Raises
-    ------
-    ValueError
-        Any field is invalid.
-    """
-    _check_int(config.aux_hidden_size, "aux_hidden_size", minimum=1)
-    _check_int(config.reward_horizon, "reward_horizon", minimum=1)
-    _check_int(config.state_horizon, "state_horizon", minimum=1)
-    _check_real(config.aux_loss_weight, "aux_loss_weight", allow_zero=True)
-    _check_real(config.contrastive_temperature, "contrastive_temperature")
-
-
 type AgentModelConfig = POAMConfig | MIXConfig
 """Configuration dataclass for one plug-in agent-modeling method."""
 
@@ -713,32 +651,3 @@ def read_hypermarl_config(data: object) -> HyperMARLConfig | None:
         raise ValueError(f"Invalid hypermarl settings: {exc}") from exc
     validate_hypermarl_config(cfg)
     return cfg
-
-
-def read_aux_ppo_config(data: object) -> AuxPPOConfig | None:
-    """Deserialize an ``AuxPPOConfig`` from JSON or pass through an instance.
-
-    Parameters
-    ----------
-    data : object
-        ``None``, an existing ``AuxPPOConfig``, or a mapping of its fields.
-
-    Returns
-    -------
-    AuxPPOConfig or None
-        Constructed ``AuxPPOConfig`` instance, or ``None`` when ``data`` is
-        ``None``.
-
-    Raises
-    ------
-    ValueError
-        ``data`` is not a mapping or contains invalid keyword arguments.
-    """
-    if data is None or isinstance(data, AuxPPOConfig):
-        return data
-    if not isinstance(data, Mapping):
-        raise ValueError("aux_ppo must be a mapping or None.")
-    try:
-        return AuxPPOConfig(**dict(cast(Mapping[str, Any], data)))
-    except TypeError as exc:
-        raise ValueError(f"Invalid aux_ppo settings: {exc}") from exc
