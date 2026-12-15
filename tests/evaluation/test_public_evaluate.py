@@ -37,7 +37,10 @@ import numpy as np
 import pytest
 from jax import Array
 
-from marl_battlegrounds._compiler_options import outer_jit_compiler_options
+from marl_battlegrounds._compiler_options import (
+    early_launch_off_options,
+    outer_jit_compiler_options,
+)
 from marl_battlegrounds.baselines import ppo
 from marl_battlegrounds.core import env as core
 from marl_battlegrounds.core.types import (
@@ -269,7 +272,9 @@ def test_repeated_evaluation_reuses_kernels_when_capture_selections_change(
         EpisodeSpec(index + 1, _config(length), seed_id=100 + index)
         for index, length in enumerate((1, 2, 2))
     )
-    kernel = evaluator._jax_chunk if execution == "jax" else evaluator._step_environment
+    kernel = (
+        evaluator._jax_chunk if execution == "jax" else evaluator._host_step_environment
+    )
     first = evaluate_episodes(
         controller,
         controller,
@@ -299,7 +304,9 @@ def test_repeated_evaluation_reuses_kernels_when_capture_selections_change(
     )
     assert (evaluator._reset._cache_size(), kernel._cache_size()) == cache_sizes
     assert first.execution_settings["compiler_options_by_attempt"] == [
-        outer_jit_compiler_options() if execution == "jax" else {}
+        outer_jit_compiler_options()
+        if execution == "jax"
+        else early_launch_off_options()
     ]
     assert first.episodes == second.episodes
     assert tuple(row.episode_length for row in second.episodes) == (1, 2, 2)

@@ -1,7 +1,8 @@
 """Check the shared outer-JIT policy and read-only continuation identity.
 
-Each caller receives its own options dictionary: autotuning off and GPU matrix
-products left to cuBLAS by default; autotune level 4, Triton GEMMs and
+Each caller receives its own options dictionary, with XLA's early launch off
+under every policy: autotuning off and GPU matrix products left to cuBLAS by
+default; autotune level 4, Triton GEMMs and
 fail-on-cache-miss when ``XLA_FLAGS`` declares a readable
 ``--xla_load_autotune_cache_from=<path>`` file; or autotune level 4 and Triton
 GEMMs without fail-on-cache-miss when only ``--xla_dump_autotune_cache_to=<path>``
@@ -9,8 +10,10 @@ is declared (rejecting bare, empty, missing, directory or unreadable paths and
 refusing combinations with deterministic GPU ops). Every jax.jit in the
 outer-program modules (the training runner and collection, evaluate, replay
 analysis) passes compiler_options=outer_jit_compiler_options(), except the two
-evaluate jits that also run inside traced programs, where JAX rejects options;
-the check reads the source, so removing the policy from any site fails it. The
+evaluate jits that also run inside traced programs, where JAX rejects options,
+and the host route's evaluate step, which passes early_launch_off_options(), as
+do the route-field build in reward_recipes and the simulator speed test;
+the check reads the source, so removing the options from any site fails it. The
 identity records current JAX settings, stable evaluation runtime fields,
 including random-number settings that can change the next draw, the installed
 cuBLAS version: nvidia-cublas (CUDA 13), else nvidia-cublas-cu12 (CUDA 12),
@@ -47,15 +50,22 @@ from marl_battlegrounds.training._compilation import (
     execution_identity,
 )
 
-OPTIONS = {"xla_gpu_autotune_level": 0, "xla_gpu_enable_triton_gemm": False}
+EARLY_LAUNCH_OFF = {"xla_gpu_enable_pdl": False, "xla_gpu_enable_pdl_launch": False}
+OPTIONS = {
+    "xla_gpu_autotune_level": 0,
+    "xla_gpu_enable_triton_gemm": False,
+    **EARLY_LAUNCH_OFF,
+}
 AUTOTUNE_DUMP_OPTIONS = {
     "xla_gpu_autotune_level": 4,
     "xla_gpu_enable_triton_gemm": True,
+    **EARLY_LAUNCH_OFF,
 }
 AUTOTUNE_CACHE_OPTIONS = {
     "xla_gpu_autotune_level": 4,
     "xla_gpu_enable_triton_gemm": True,
     "xla_fail_on_autotune_cache_miss": True,
+    **EARLY_LAUNCH_OFF,
 }
 
 
@@ -155,18 +165,24 @@ OUTER_PROGRAM_MODULES = (
     "training/collection.py",
     "evaluation/evaluate.py",
     "evaluation/analysis.py",
+    "training/reward_recipes.py",
+    "experiments/speed.py",
 )
-# Top-level jits that also run inside traced programs (the JAX route's
+# Outer-program jits off the shared policy, with the options function each
+# passes. The first two also run inside traced programs (the JAX route's
 # _jax_system_chunk, through _system_advance), where JAX rejects compiler options.
-SHARED_WITH_TRACES = {
-    ("evaluation/evaluate.py", "_step_environment"),
-    ("evaluation/evaluate.py", "_update_members"),
+OFF_POLICY = {
+    ("evaluation/evaluate.py", "_step_environment", None),
+    ("evaluation/evaluate.py", "_update_members", None),
+    ("evaluation/evaluate.py", "_host_step_environment", "early_launch_off_options"),
+    ("training/reward_recipes.py", "build", "early_launch_off_options"),
+    ("experiments/speed.py", "simulator_speed", "early_launch_off_options"),
 }
 
 
 def test_every_outer_jit_compiles_under_the_shared_policy() -> None:
     root = Path(marl_battlegrounds.__file__).parent
-    without_policy: set[tuple[str, str]] = set()
+    without_policy: set[tuple[str, str, str | None]] = set()
     for name in OUTER_PROGRAM_MODULES:
         tree = ast.parse((root / name).read_text())
         parent = {
@@ -185,19 +201,26 @@ def test_every_outer_jit_compiles_under_the_shared_policy() -> None:
             # The site is jax.jit(...), partial(jax.jit, ...) or a bare decorator.
             site = parent[node]
             keywords = site.keywords if isinstance(site, ast.Call) else []
-            if any(
-                keyword.arg == "compiler_options"
-                and isinstance(keyword.value, ast.Call)
-                and isinstance(keyword.value.func, ast.Name)
-                and keyword.value.func.id == "outer_jit_compiler_options"
-                for keyword in keywords
-            ):
+            options = next(
+                (
+                    keyword.value.func.id
+                    for keyword in keywords
+                    if keyword.arg == "compiler_options"
+                    and isinstance(keyword.value, ast.Call)
+                    and isinstance(keyword.value.func, ast.Name)
+                ),
+                None,
+            )
+            if options == "outer_jit_compiler_options":
                 continue
             owner: ast.AST = site
-            while not isinstance(owner, (ast.FunctionDef, ast.Module)):
+            while not isinstance(owner, (ast.FunctionDef, ast.Assign, ast.Module)):
                 owner = parent[owner]
-            without_policy.add((name, getattr(owner, "name", "<module>")))
-    assert without_policy == SHARED_WITH_TRACES
+            if isinstance(owner, ast.Assign):
+                owner = owner.targets[0]
+            label = getattr(owner, "name", getattr(owner, "id", "<module>"))
+            without_policy.add((name, label, options))
+    assert without_policy == OFF_POLICY
 
 
 def test_the_cublas_version_comes_from_either_cuda_package(

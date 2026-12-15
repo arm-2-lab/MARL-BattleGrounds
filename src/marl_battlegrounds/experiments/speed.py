@@ -33,6 +33,8 @@ from hydra.utils import to_absolute_path
 from omegaconf import DictConfig, OmegaConf
 # isort: on
 
+from marl_battlegrounds._compiler_options import early_launch_off_options
+
 # A canonical 5v5 game step moves 10 agents.
 _AGENTS = 10
 
@@ -68,9 +70,11 @@ def simulator_speed(
     Notes
     -----
     Each call is one compiled ``jax.lax.scan`` over ``steps`` ticks: sample
-    random legal actions, step, then reset finished games. Every timing waits
-    for the device with ``jax.block_until_ready``. Runs on JAX's default
-    device; pin a GPU with ``CUDA_VISIBLE_DEVICES``.
+    random legal actions, step, then reset finished games. It compiles with
+    JAX's defaults apart from ``early_launch_off_options()``, so it times the
+    simulator as a researcher's own ``jax.jit`` runs it with XLA's early launch
+    off. Every timing waits for the device with ``jax.block_until_ready``. Runs
+    on JAX's default device; pin a GPU with ``CUDA_VISIBLE_DEVICES``.
     """
     import jax
 
@@ -91,7 +95,7 @@ def simulator_speed(
         (state, _), _ = jax.lax.scan(tick, (state, key), None, length=steps)
         return state
 
-    compiled: Any = jax.jit(play)
+    compiled: Any = jax.jit(play, compiler_options=early_launch_off_options())
     start = time.perf_counter()
     state = cast(Any, jax.block_until_ready(compiled(state, jax.random.key(seed + 1))))
     first = time.perf_counter() - start

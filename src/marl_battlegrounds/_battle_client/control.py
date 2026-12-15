@@ -12,7 +12,8 @@ HTTP requests.
 Every Submit's Core step runs compiled, for manual, scripted and policy
 Submits alike. SharedObs policy teams (ALPHA, BETA, GAMMA and Random) also run
 the policy executor compiled. This module wraps the real ``apply_policies`` and
-``step`` in ``jax.jit`` once, at import. JAX reuses a compiled program only
+``step`` in ``jax.jit`` once, at import, with XLA's early launch off
+(``early_launch_off_options``). JAX reuses a compiled program only
 while the controller pair and every array shape and dtype stay the same.
 Run uncompiled, one Submit took seconds, because every array operation ran on
 its own. NoSharedObs Random still runs uncompiled through
@@ -84,6 +85,7 @@ from marl_battlegrounds._battle_client.model import (
     is_team_controller,
     normalize_slot_ownership,
 )
+from marl_battlegrounds._compiler_options import early_launch_off_options
 from marl_battlegrounds._task_settings import task_for_mode
 from marl_battlegrounds.core import env as core_env
 from marl_battlegrounds.core.config import validate_product_env_config
@@ -165,11 +167,15 @@ from marl_battlegrounds.viewer.match_moments import MatchMomentHistoryV1
 # control.step; patching deeper internals would not reach a cached program.
 _COMPILED_APPLY_POLICIES = cast(
     Callable[..., tuple[Action, PolicyTree, PolicyTree]],
-    jax.jit(policy_execution.apply_policies, static_argnums=(0, 1)),
+    jax.jit(
+        policy_execution.apply_policies,
+        static_argnums=(0, 1),
+        compiler_options=early_launch_off_options(),
+    ),
 )
 _COMPILED_STEP = cast(
     Callable[..., tuple[EnvState, Observation, Reward, DoneFlags, ActionMask, Info]],
-    jax.jit(core_env.step),
+    jax.jit(core_env.step, compiler_options=early_launch_off_options()),
 )
 # The shared System pair authority, compiled the way evaluation compiles it:
 # the two call-structure descriptors are static, everything numerical is dynamic.
@@ -179,6 +185,7 @@ _COMPILED_SYSTEM_PAIR = cast(
         policy_execution._apply_system_pair,  # pyright: ignore[reportPrivateUsage]
         static_argnums=(0, 1),
         static_argnames=("keep_learning_outputs",),
+        compiler_options=early_launch_off_options(),
     ),
 )
 

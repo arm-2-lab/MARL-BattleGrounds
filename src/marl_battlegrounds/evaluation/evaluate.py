@@ -10,13 +10,14 @@ plays one mode, Team Deathmatch or Capture the Flag, chosen by evaluate's task
 or by an exact schedule's configs. The outer programs the host calls (reset
 and the JAX chunks) compile under the package's outer_jit_compiler_options, as
 training's do, so validation and evaluation games compile one way. A pass with
-a host-executed team takes the host route, whose environment step, network
-calls and bookkeeping compile under JAX's defaults: those jits also run inside
-traced programs (the JAX route's _jax_system_chunk, through _system_advance),
-and JAX accepts compiler options only on a top-level jit. The execution settings
-saved with every pass name the options its games ran under: the policy on the
-JAX route, an empty mapping on the host route, which names its step and network
-calls (its resets compile under the policy on both routes).
+a host-executed team takes the host route, whose environment step compiles
+with early_launch_off_options() and whose network calls and bookkeeping
+compile under JAX's defaults: those jits also run inside traced programs (the
+JAX route's _jax_system_chunk, through _system_advance), and JAX accepts
+compiler options only on a top-level jit. The execution settings saved with
+every pass name the options its games ran under: the policy on the JAX route,
+the environment step's options on the host route (its resets compile under the
+policy on both routes).
 This module does not train methods or use training trackers, automatic resets
 or collectors.
 """
@@ -40,7 +41,10 @@ import numpy as np
 from jax import Array
 from numpy.typing import NDArray
 
-from marl_battlegrounds._compiler_options import outer_jit_compiler_options
+from marl_battlegrounds._compiler_options import (
+    early_launch_off_options,
+    outer_jit_compiler_options,
+)
 from marl_battlegrounds._config_checks import run_config_check
 from marl_battlegrounds._task_settings import (
     DEFAULT_SCORE_THRESHOLDS,
@@ -516,15 +520,23 @@ def _jax_chunk(
     return jax.lax.scan(advance, carry, None, length=chunk_size)
 
 
-@jax.jit
-def _step_environment(
+def _advance_environment(
     env: Environment,
     key: Array,
     state: EnvironmentState,
     action: Action,
 ) -> tuple[Observations, EnvironmentState, Reward, DoneFlags, EpisodeInfo]:
-    """Reuse the wrapper's compiled step for batches driven by host policies."""
+    """Advance every game once through the wrapper's numerical step."""
     return env.step(key, state, action)
+
+
+# _system_advance runs on both routes. Inside the JAX route's traced chunks this
+# step is a nested jit, where JAX rejects compiler options; the host route calls
+# _host_step_environment instead, a top-level program with early launch off.
+_step_environment = jax.jit(_advance_environment)
+_host_step_environment = jax.jit(
+    _advance_environment, compiler_options=early_launch_off_options()
+)
 
 
 def _host_chunk(
@@ -564,7 +576,7 @@ def _host_chunk(
         )
         observations, state, _, _, info = cast(
             tuple[Observations, EnvironmentState, Reward, DoneFlags, EpisodeInfo],
-            _step_environment(
+            _host_step_environment(
                 env,
                 episode_keys(root_key, seed_ids, local_steps, 1),
                 carry.state,
@@ -724,9 +736,13 @@ def _system_advance(
     remain dynamic. A carried member record folds in this decision's reported
     policy IDs before the finished game's fields are retained. Learner outputs
     are discarded inside application, before any host transfer. Refilling is the
-    host scheduler's separate responsibility.
+    host scheduler's separate responsibility. A pass with a host-executed method
+    runs this on the host, so its step is _host_step_environment; a pass of two
+    JAX methods runs it inside _jax_system_chunk, so its step is a nested jit.
     """
     local = current.state.core_state.step_count - current.state.initial_step_count
+    host = "host" in (execution_a.execution, execution_b.execution)
+    step = _host_step_environment if host else _step_environment
     actions, memory, _ = _apply_system_pair(
         execution_a,
         execution_b,
@@ -741,9 +757,7 @@ def _system_advance(
     )
     observations, state, _, _, info = cast(
         tuple[Observations, EnvironmentState, Reward, DoneFlags, EpisodeInfo],
-        _step_environment(
-            env, episode_keys(root_key, seed_ids, local, 1), current.state, actions
-        ),
+        step(env, episode_keys(root_key, seed_ids, local, 1), current.state, actions),
     )
     members = (
         None
@@ -1339,8 +1353,8 @@ def _run_evaluation(
     execution_b, variables_b, base_carry_b = prepare_evaluation_system(team_b)
     native = team_a.execution == team_b.execution == "jax"
     # The options this pass's games compile under, for its record: the policy
-    # on the JAX route; JAX's defaults (an empty mapping) on the host route.
-    ran_under = outer_jit_compiler_options() if native else {}
+    # on the JAX route; the host route's environment step options otherwise.
+    ran_under = outer_jit_compiler_options() if native else early_launch_off_options()
     device = None
     if native:
         placements = {

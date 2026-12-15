@@ -37,6 +37,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from marl_battlegrounds._compiler_options import early_launch_off_options
 from marl_battlegrounds._task_settings import DEFAULT_CTF_FLAG_HOME_POSITIONS
 from marl_battlegrounds.core.env import red_zone_death_mask
 from marl_battlegrounds.core.types import (
@@ -453,9 +454,11 @@ def _route_bank() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     Notes
     -----
     One compiled call builds every map's fields, about 5 seconds on a CPU
-    with the map configs, once per process (8.3 MB for 52 maps). A caller
-    inside a trace must call it under jax.ensure_compile_time_eval, so the
-    arrays stay concrete and enter the compiled program as constants.
+    with the map configs, once per process (8.3 MB for 52 maps). It compiles
+    with JAX's defaults apart from early_launch_off_options(), because its route
+    search loops on the GPU. A caller inside a trace must call it under
+    jax.ensure_compile_time_eval, so the build runs as its own top-level
+    program and the arrays enter the compiled program as constants.
     """
     configs = _route_bank_maps()
     sizes = {(float(config.map_width), float(config.map_height)) for config in configs}
@@ -480,7 +483,7 @@ def _route_bank() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         read = functools.partial(route_distance_at, cell_size=FINE_CELL_SIZE)
         return fields, jax.vmap(read)(fields, jnp.asarray(homes[::-1]))
 
-    build = jax.jit(jax.vmap(walks_home))
+    build = jax.jit(jax.vmap(walks_home), compiler_options=early_launch_off_options())
     fields, home_walks = cast(tuple[Array, Array], build(obstacles))
     bank = (
         obstacles,

@@ -5,8 +5,8 @@ metadata is built through current schema owners; it is not a claim that every
 historical run is anonymous. An execution record saved before the matrix-product
 setting and the nvidia-cublas version existed still exports, and a checkpoint
 saved with an opt-in autotune cache exports cleanly with its digest and without
-local paths; an unknown compiler option refuses. No training update or
-scientific result is produced.
+local paths; an unknown compiler option or non-boolean early-launch compiler
+option refuses. No training update or scientific result is produced.
 """
 
 from __future__ import annotations
@@ -301,10 +301,24 @@ def test_anonymous_admission_refuses_unknown_private_and_broken_origins(
             checkpoint, output_dir=tmp_path / "unclassified/actor", anonymous=True
         )
     assert not (tmp_path / "unclassified").exists()
+    for option in ("xla_gpu_enable_pdl", "xla_gpu_enable_pdl_launch"):
+        bad_bool = copy.deepcopy(original_checkpoint)
+        bad_bool["metadata"]["execution"] = execution_identity()
+        bad_bool["metadata"]["execution"]["compiler_options"][option] = 0
+        (checkpoint / "checkpoint_details.json").write_bytes(
+            checkpoints._json_bytes(_signed(bad_bool))
+        )
+        with pytest.raises(ValueError, match="boolean"):
+            checkpoints.export_actor(
+                checkpoint, output_dir=tmp_path / "unclassified/actor", anonymous=True
+            )
+        assert not (tmp_path / "unclassified").exists()
     older = copy.deepcopy(original_checkpoint)
     older["metadata"]["execution"] = execution_identity()
     del older["metadata"]["execution"]["nvidia_cublas"]
     del older["metadata"]["execution"]["compiler_options"]["xla_gpu_enable_triton_gemm"]
+    del older["metadata"]["execution"]["compiler_options"]["xla_gpu_enable_pdl"]
+    del older["metadata"]["execution"]["compiler_options"]["xla_gpu_enable_pdl_launch"]
     (checkpoint / "checkpoint_details.json").write_bytes(
         checkpoints._json_bytes(_signed(older))
     )

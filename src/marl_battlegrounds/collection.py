@@ -19,6 +19,7 @@ import numpy as np
 from jax import Array
 from numpy.typing import DTypeLike
 
+from marl_battlegrounds._compiler_options import early_launch_off_options
 from marl_battlegrounds._task_settings import TASK_MODES
 from marl_battlegrounds.core.types import EnvConfig
 from marl_battlegrounds.environment import EpisodeInfo
@@ -104,14 +105,16 @@ def _compiler_options(
 ) -> CompilerOptions:
     """Copy optional scalar JAX compiler settings into an immutable cache key.
 
-    None preserves ordinary JAX defaults. Names must be nonempty strings and
-    values must be Python bool, int, finite float or str. Reject malformed
-    scalar settings before tracing a callback or changing a writer. JAX checks
-    supported names and values later, when the kernel is compiled.
+    The key starts from early_launch_off_options() and value's settings replace
+    those it names, so None gives JAX's defaults with early launch off. Names
+    must be nonempty strings and values must be Python bool, int, finite float
+    or str. Reject malformed scalar settings before tracing a callback or
+    changing a writer. JAX checks supported names and values later, when the
+    kernel is compiled.
     """
     if value is None:
-        return ()
-    if not isinstance(cast(object, value), Mapping):
+        value = {}
+    elif not isinstance(cast(object, value), Mapping):
         raise TypeError("compiler_options must be a mapping or None")
     for name, option in value.items():
         if not isinstance(cast(object, name), str) or not name:
@@ -120,7 +123,7 @@ def _compiler_options(
             raise TypeError("Compiler option values must be Python scalar values")
         if isinstance(option, float) and not np.isfinite(option):
             raise ValueError("Compiler option floats must be finite")
-    return tuple(sorted(value.items()))
+    return tuple(sorted({**early_launch_off_options(), **value}.items()))
 
 
 def _array_spec(
@@ -882,16 +885,18 @@ def collect_rollout(
         a capacity and callback allows different real prefixes to share a
         compiled chunk. This option does not label learner-specific padding.
     compiler_options : mapping or None, default None
-        Optional settings passed to the outer jax.jit compiler. None preserves
-        its defaults. Names omit the leading "--" and map to Python bool, int,
-        finite float or str values. JAX checks supported names and values at
-        compilation. Settings enter the compiled-chunk cache key; changing
-        them creates a separate kernel. Callbacks stay pure and composable.
-        Built-in training uses this route to keep recovery compilation stable.
-        The writer's replay records name these options (an empty mapping for
-        JAX's defaults) unless the pass already holds its own provenance. The
-        writer forgets them when this call returns, so replays written later
-        through the same writer record None (not known).
+        Optional settings passed to the outer jax.jit compiler, on top of
+        early_launch_off_options(), which turns XLA's early launch off; a
+        setting named here replaces that default. None uses JAX's defaults
+        with early launch off. Names omit the leading "--" and map to Python
+        bool, int, finite float or str values. JAX checks supported names and
+        values at compilation. Settings enter the compiled-chunk cache key;
+        changing them creates a separate kernel. Callbacks stay pure and
+        composable. Built-in training uses this route to keep recovery
+        compilation stable. The writer's replay records name the options the
+        chunks compiled under unless the pass already holds its own
+        provenance. The writer forgets them when this call returns, so replays
+        written later through the same writer record None (not known).
 
     Returns
     -------

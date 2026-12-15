@@ -3,20 +3,24 @@
 Training and evaluation compile their outer programs with matrix products
 under outer_jit_compiler_options, so a learner update, a training collection, a
 validation game and an evaluation game on the JAX route all compile one way;
-replay analysis's block programs do too. Training's small host-called checks
-without matrix products outside the four outer-program modules (the
-saved-boundary checks, the route-field build in reward_recipes) keep JAX's
-defaults, where the options choose nothing. Nested helpers
-set no options: JAX rejects options on a nested jit, and an outer program's
-options already cover everything compiled inside it. For that reason an
-evaluation pass with a host-executed team (the host route) compiles its step
-and network calls under JAX's defaults: those jits also run inside traced
-programs. When ``XLA_FLAGS`` includes ``--xla_load_autotune_cache_from=<path>``,
-outer programs opt into that saved autotune table with cache misses disallowed;
-when ``XLA_FLAGS`` includes ``--xla_dump_autotune_cache_to=<path>`` without the
-load flag, outer programs enable level-4 Triton autotuning so XLA can dump a
-loadable table; when neither flag is present, the default no-autotune cuBLAS
-policy applies. Module-level outer jits (``evaluation/evaluate.py``,
+replay analysis's block programs do too. The route-field build in reward_recipes
+and the simulator speed test keep JAX's defaults apart from
+``early_launch_off_options()``. Training's small host-called saved-boundary
+checks, which hold no loop and no matrix product, keep JAX's defaults, where the
+options choose nothing. Nested
+helpers set no options: JAX rejects options on a nested jit, and an outer
+program's options already cover everything compiled inside it. An evaluation
+pass with a host-executed team (the host route) compiles its environment step
+with ``early_launch_off_options()`` only, and its network calls, which also run
+inside traced programs, under JAX's defaults. When ``XLA_FLAGS`` includes
+``--xla_load_autotune_cache_from=<path>``, outer programs opt into that saved
+autotune table with cache misses disallowed; when ``XLA_FLAGS`` includes
+``--xla_dump_autotune_cache_to=<path>`` without the load flag, outer programs
+enable level-4 Triton autotuning so XLA can dump a loadable table; when neither
+flag is present, the default no-autotune cuBLAS policy applies. Every policy
+turns XLA's early launch off (``early_launch_off_options``), as do the battle
+client's compiled programs and ``collection.collect_rollout`` unless its caller
+says otherwise. Module-level outer jits (``evaluation/evaluate.py``,
 ``training/collection.py``) call ``outer_jit_compiler_options()`` when their
 module is imported, so a malformed autotune flag in ``XLA_FLAGS`` raises
 ``ValueError`` at import time. Importing this module itself imports only the
@@ -262,6 +266,28 @@ def scrub_autotune_xla_flags(flags: str, *, cache_sha256: str | None = None) -> 
     return " ".join(cleaned)
 
 
+def early_launch_off_options() -> dict[str, int | bool]:
+    """Return a fresh compiler-options dictionary that turns XLA's early launch off.
+
+    On compute capability 9.0 and newer, XLA may start a kernel before the one
+    ahead of it finishes (programmatic dependent launch). Inside ``scan`` and
+    ``fori_loop``, XLA's own kernels can then read the previous iteration's loop
+    counter (openxla/xla#54913), which silently changes results. Training and
+    evaluation outer programs, replay analysis, route-field builds, simulator
+    speed tests, the battle client's compiled programs, and
+    ``collection.collect_rollout`` (by default) pass these options, alone or
+    inside ``outer_jit_compiler_options``; turning early launch off moves no
+    number of a correct run.
+
+    Returns
+    -------
+    dict
+        ``{"xla_gpu_enable_pdl": False, "xla_gpu_enable_pdl_launch": False}``, a
+        new dictionary on every call.
+    """
+    return {"xla_gpu_enable_pdl": False, "xla_gpu_enable_pdl_launch": False}
+
+
 def outer_jit_compiler_options() -> dict[str, int | bool]:
     """Return a fresh compiler-options dictionary for an outer JAX program.
 
@@ -283,10 +309,13 @@ def outer_jit_compiler_options() -> dict[str, int | bool]:
     can tune and dump a complete loadable table. When both flags are present,
     the load options win.
 
+    Every policy also turns XLA's early launch off
+    (``early_launch_off_options``).
+
     Returns
     -------
     dict
-        A new dictionary on every call:
+        A new dictionary on every call, with ``early_launch_off_options()`` and:
         ``{"xla_gpu_autotune_level": 0, "xla_gpu_enable_triton_gemm": False}``
         by default;
         ``{"xla_gpu_autotune_level": 4, "xla_gpu_enable_triton_gemm": True}``
@@ -305,7 +334,8 @@ def outer_jit_compiler_options() -> dict[str, int | bool]:
     Notes
     -----
     This changes no global JAX or environment setting. Pass the result only to
-    a top-level jax.jit; JAX rejects options on nested jit calls. The settings
+    a top-level jax.jit; JAX rejects options on nested jit calls, so a program a
+    researcher compiles around ``env.step`` keeps JAX's defaults. The settings
     control GPU compilation and change no CPU kernel choice. This policy alone
     makes no promise across different devices, libraries or compiler flags.
     Training records it in its execution identity; evaluation records, per
@@ -317,10 +347,16 @@ def outer_jit_compiler_options() -> dict[str, int | bool]:
             "xla_gpu_autotune_level": 4,
             "xla_gpu_enable_triton_gemm": True,
             "xla_fail_on_autotune_cache_miss": True,
+            **early_launch_off_options(),
         }
     if autotune_dump_path() is not None:
         return {
             "xla_gpu_autotune_level": 4,
             "xla_gpu_enable_triton_gemm": True,
+            **early_launch_off_options(),
         }
-    return {"xla_gpu_autotune_level": 0, "xla_gpu_enable_triton_gemm": False}
+    return {
+        "xla_gpu_autotune_level": 0,
+        "xla_gpu_enable_triton_gemm": False,
+        **early_launch_off_options(),
+    }

@@ -221,7 +221,7 @@ def test_host_failure_precedes_environment_step(
         calls.append(1)
         raise AssertionError("environment advanced after provider failure")
 
-    monkeypatch.setattr(runner, "_step_environment", forbidden)
+    monkeypatch.setattr(runner, "_host_step_environment", forbidden)
     with pytest.raises(RuntimeError, match="provider stopped"):
         evaluate_episodes(
             System("failing", fail, execution="host"),

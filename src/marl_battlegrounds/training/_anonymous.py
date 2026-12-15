@@ -696,6 +696,8 @@ def _learner(details: Record) -> None:
                 "xla_gpu_autotune_level",
                 "xla_gpu_enable_triton_gemm",
                 "xla_fail_on_autotune_cache_miss",
+                "xla_gpu_enable_pdl",
+                "xla_gpu_enable_pdl_launch",
             },
             "runtime": {"backend", "device", "runtime_version", "precision"},
             "jax": set(
@@ -714,20 +716,23 @@ def _learner(details: Record) -> None:
             required = fields - {
                 "xla_gpu_enable_triton_gemm",
                 "xla_fail_on_autotune_cache_miss",
+                "xla_gpu_enable_pdl",
+                "xla_gpu_enable_pdl_launch",
             }
             values = _keys(
                 execution[name], fields, required, "origin.metadata.execution." + name
             )
             _scalars(values, set(), "origin.metadata.execution." + name)
-            if (
-                name == "compiler_options"
-                and "xla_fail_on_autotune_cache_miss" in values
-                and type(values["xla_fail_on_autotune_cache_miss"]) is not bool
-            ):
-                raise ValueError(
-                    "Anonymous execution xla_fail_on_autotune_cache_miss "
-                    "must be a boolean"
-                )
+            if name == "compiler_options":
+                for option in (
+                    "xla_fail_on_autotune_cache_miss",
+                    "xla_gpu_enable_pdl",
+                    "xla_gpu_enable_pdl_launch",
+                ):
+                    if option in values and type(values[option]) is not bool:
+                        raise ValueError(
+                            f"Anonymous execution {option} must be a boolean"
+                        )
     fields = set(
         [
             "content_binding",
