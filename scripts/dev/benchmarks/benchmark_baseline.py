@@ -39,6 +39,9 @@ import numpy as np
 from jax import Array
 
 import marl_battlegrounds as marl_bgs
+from marl_battlegrounds._compiler_options import (  # pyright: ignore[reportPrivateUsage]
+    early_launch_off_options,
+)
 from marl_battlegrounds.baselines import ppo
 from marl_battlegrounds.baselines.actions import (
     action_log_prob,
@@ -213,7 +216,7 @@ def _compile(function: Callable[..., Tree], arguments: tuple[Tree, ...]) -> Tree
         traces[0] += 1
         return function(*values)
 
-    compiled = jax.jit(counted)
+    compiled = jax.jit(counted, compiler_options=early_launch_off_options())
     started = time.perf_counter()
     lowered = compiled.lower(*arguments)
     executable = lowered.compile()

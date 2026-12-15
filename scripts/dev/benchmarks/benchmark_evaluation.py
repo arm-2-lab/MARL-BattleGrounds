@@ -55,6 +55,9 @@ import numpy as np
 from jax import Array
 from jax.core import Tracer
 
+from marl_battlegrounds._compiler_options import (  # pyright: ignore[reportPrivateUsage]
+    early_launch_off_options,
+)
 from marl_battlegrounds.core.types import (
     MAX_AGENT_SLOTS,
     MOVE_STAY,
@@ -484,7 +487,12 @@ def _measure(
         memory measurements.
     """
     started = time.perf_counter()
-    executable = cast(Any, jax.jit(function).lower(*args).compile())
+    executable = cast(
+        Any,
+        jax.jit(function, compiler_options=early_launch_off_options())
+        .lower(*args)
+        .compile(),
+    )
     compilation = time.perf_counter() - started
     started = time.perf_counter()
     result = cast(Any, jax.block_until_ready(executable(*args)))
@@ -696,7 +704,12 @@ def run_size(
         observations, initial = cast(
             tuple[Observations, EnvironmentState],
             jax.block_until_ready(
-                cast(tuple[Observations, EnvironmentState], jax.jit(reset)(configs))
+                cast(
+                    tuple[Observations, EnvironmentState],
+                    jax.jit(reset, compiler_options=early_launch_off_options())(
+                        configs
+                    ),
+                )
             ),
         )
         generate_facts = _rollout(env, frozen_facts=True, exploration=not metrics_only)
@@ -862,7 +875,10 @@ def run_size(
                 return current.reset(reset_keys, config, episode_id=ids)
 
             _, state = cast(
-                tuple[Observations, EnvironmentState], jax.jit(reset_current)(configs)
+                tuple[Observations, EnvironmentState],
+                jax.jit(reset_current, compiler_options=early_launch_off_options())(
+                    configs
+                ),
             )
             (end, (terminal, packets)), timing = _measure(
                 _rollout(current), (state,), repeats
@@ -1564,7 +1580,14 @@ def _foundation_measure(
     # The old Environment is an unregistered static dataclass. The candidate is
     # a PyTree whose changing defaults are ordinary numerical input leaves.
     static_env = any(leaf is args[0] for leaf in jax.tree.leaves(args[0]))
-    compiled = cast(Any, jax.jit(observed, static_argnums=(0,) if static_env else ()))
+    compiled = cast(
+        Any,
+        jax.jit(
+            observed,
+            static_argnums=(0,) if static_env else (),
+            compiler_options=early_launch_off_options(),
+        ),
+    )
     started = time.perf_counter()
     lowered = compiled.lower(*args)
     executable = lowered.compile()
@@ -2560,17 +2583,32 @@ def _systems_run(
         memory = jnp.where(selected[:, None, None], jnp.zeros_like(memory), memory)
         return second.apply(variables, memory, inputs, keys)
 
-    numerical_second = cast(Callable[..., Tree], jax.jit(second_call))
+    numerical_second = cast(
+        Callable[..., Tree],
+        jax.jit(second_call, compiler_options=early_launch_off_options()),
+    )
 
     reset_environment = cast(
-        Callable[..., Tree], jax.jit(reset_call) if mixed else reset_call
+        Callable[..., Tree],
+        jax.jit(reset_call, compiler_options=early_launch_off_options())
+        if mixed
+        else reset_call,
     )
     step_environment = cast(
-        Callable[..., Tree], jax.jit(step_call) if mixed else step_call
+        Callable[..., Tree],
+        jax.jit(step_call, compiler_options=early_launch_off_options())
+        if mixed
+        else step_call,
     )
     prepare = cast(
         Callable[..., Tree],
-        jax.jit(prepare_call, static_argnums=3) if mixed else prepare_call,
+        jax.jit(
+            prepare_call,
+            static_argnums=3,
+            compiler_options=early_launch_off_options(),
+        )
+        if mixed
+        else prepare_call,
     )
 
     def run(

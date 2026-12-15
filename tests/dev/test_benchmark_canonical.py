@@ -1,12 +1,15 @@
 """Check the narrow canonical cost harness without running simulated games.
 
 The fixtures prove explicit workload limits, dynamic model parameters, original
-to logical row joins, and instrumentation that restores wrapped owners. They do
-not establish tournament correctness or GPU speed.
+to logical row joins, and instrumentation that restores wrapped owners. They
+also scan every script under scripts/dev/benchmarks/ to ensure every jax.jit
+passes compiler_options. They do not establish tournament correctness or GPU
+speed.
 """
 
 # The developer harness deliberately inspects existing private measurement owners.
 # pyright: reportPrivateUsage=false
+import ast
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,3 +118,28 @@ def test_index_size_estimate_counts_shared_objects_once() -> None:
     assert bench._deep_bytes([shared, shared]) < bench._deep_bytes(
         [shared, {("other", "phase", "pass", 1): (20, 80)}]
     )
+
+
+def test_every_benchmark_script_jit_passes_compiler_options() -> None:
+    bench_dir = Path(bench.__file__).resolve().parent
+    missing: list[str] = []
+    for path in sorted(bench_dir.glob("benchmark_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        parent = {
+            child: node
+            for node in ast.walk(tree)
+            for child in ast.iter_child_nodes(node)
+        }
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Attribute)
+                and node.attr == "jit"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "jax"
+            ):
+                continue
+            site = parent[node]
+            keywords = site.keywords if isinstance(site, ast.Call) else []
+            if not any(keyword.arg == "compiler_options" for keyword in keywords):
+                missing.append(f"{path.name}:{node.lineno}")
+    assert missing == []

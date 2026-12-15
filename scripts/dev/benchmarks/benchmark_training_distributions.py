@@ -36,6 +36,9 @@ import jax.numpy as jnp
 import numpy as np
 
 import marl_battlegrounds as marl_bgs
+from marl_battlegrounds._compiler_options import (  # pyright: ignore[reportPrivateUsage]
+    early_launch_off_options,
+)
 from marl_battlegrounds.core.types import EnvConfig
 from marl_battlegrounds.evaluation._recording.collection_types import CollectedBatch
 from marl_battlegrounds.evaluation.recording_identity import (
@@ -86,7 +89,7 @@ def _compile(
         traces.append(1)
         return function(*values)
 
-    compiled = jax.jit(counted)
+    compiled = jax.jit(counted, compiler_options=early_launch_off_options())
     started = time.perf_counter()
     lowered = compiled.lower(*args)
     executable = lowered.compile()
@@ -219,7 +222,7 @@ def main() -> None:
 
         return jax.lax.scan(take, carry, None, length=steps)
 
-    tape_runner = jax.jit(generate)
+    tape_runner = jax.jit(generate, compiler_options=early_launch_off_options())
     (_, tape), tape_seconds = _timed(tape_runner, initial)
 
     def advance(

@@ -25,6 +25,9 @@ import jax
 import jax.numpy as jnp
 
 import marl_battlegrounds as marl_bgs
+from marl_battlegrounds._compiler_options import (  # pyright: ignore[reportPrivateUsage]
+    early_launch_off_options,
+)
 from marl_battlegrounds.evaluation.policy_execution import PolicyTrace
 from marl_battlegrounds.tasks import make_standard_team_deathmatch_config
 
@@ -303,7 +306,9 @@ def run(args: argparse.Namespace) -> int:
                             initial, step_fn
                         )
                         record["collection_preparation"] = preparation
-                    compiled = jax.jit(_step)
+                    compiled = jax.jit(
+                        _step, compiler_options=early_launch_off_options()
+                    )
                     started = time.perf_counter()
                     compiled.lower(initial, None).compile()
                     record["manual_step_compile_seconds"] = (

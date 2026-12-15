@@ -15,8 +15,9 @@ results.md in system order. The scenario_analysis stage's Fisher's exact test
 matches known p-values and rejects impossible counts; it matches full-metrics
 rows to games by episode ID, counts each starting agent's deaths and Ultimate
 use per outcome with the scenario's starting health and cooldown, counts game
-lengths per outcome, and summarizes losses within two ticks. Fakes replace
-games, so no JAX program is compiled.
+lengths per outcome, and summarizes losses within two ticks. Unit tests use
+fakes to isolate logic, and a tiny unmocked CPU smoke test runs the real
+evaluator and analysis on Scenario 5.
 """
 
 import importlib
@@ -196,3 +197,21 @@ def test_analysis_counts_deaths_ultimates_and_lengths(
     summary = (tmp_path / "a.md").read_text(encoding="utf-8")
     assert "2 of 2 (100.0%) of those ended within two ticks" in summary
     assert "Priest (1 HP at the start) 2 of 2 (100.0%)" in summary
+
+
+def test_unmocked_scenario_smoke_runs_real_evaluator(tmp_path: Path) -> None:
+    record = scenarios.play_system(
+        "Random",
+        "random",
+        scenario_ids=[5],
+        num_episodes=2,
+        num_envs=2,
+        seed=0,
+        metrics="full",
+        output_dir=tmp_path,
+    )
+    run_dir = Path(record["scenario_runs"]["5"])
+    assert (run_dir / "run_details.json").is_file()
+    agents, games = scenario_analysis.read_games("Random", 5, str(run_dir))
+    assert sum(int(row["games"]) for row in games) == 2
+    assert any(row["agent_class"] == "Priest" for row in agents)

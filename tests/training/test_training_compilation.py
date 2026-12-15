@@ -7,13 +7,13 @@ fail-on-cache-miss when ``XLA_FLAGS`` declares a readable
 ``--xla_load_autotune_cache_from=<path>`` file; or autotune level 4 and Triton
 GEMMs without fail-on-cache-miss when only ``--xla_dump_autotune_cache_to=<path>``
 is declared (rejecting bare, empty, missing, directory or unreadable paths and
-refusing combinations with deterministic GPU ops). Every jax.jit in the
-outer-program modules (the training runner and collection, evaluate, replay
-analysis) passes compiler_options=outer_jit_compiler_options(), except the two
-evaluate jits that also run inside traced programs, where JAX rejects options,
-and the host route's evaluate step, which passes early_launch_off_options(), as
-do the route-field build in reward_recipes and the simulator speed test;
-the check reads the source, so removing the options from any site fails it. The
+refusing combinations with deterministic GPU ops). Every jax.jit across the
+entire package (every module under src/marl_battlegrounds/) passes
+compiler_options=outer_jit_compiler_options(), unless it is classified
+explicitly in OFF_POLICY (outer jits passing early_launch_off_options(),
+collection's caller-forwarded options, nested jits inside traced programs,
+jax.export sites, or host-only single-call helpers); the check reads every
+source file, so adding an unclassified jit or removing options fails it. The
 identity records current JAX settings, stable evaluation runtime fields,
 including random-number settings that can change the next draw, the installed
 cuBLAS version: nvidia-cublas (CUDA 13), else nvidia-cublas-cu12 (CUDA 12),
@@ -160,31 +160,55 @@ def test_a_continuation_may_change_only_the_compiler_options() -> None:
         continuation_compiler_change(None, current)
 
 
-OUTER_PROGRAM_MODULES = (
-    "training/runner.py",
-    "training/collection.py",
-    "evaluation/evaluate.py",
-    "evaluation/analysis.py",
-    "training/reward_recipes.py",
-    "experiments/speed.py",
-)
-# Outer-program jits off the shared policy, with the options function each
-# passes. The first two also run inside traced programs (the JAX route's
-# _jax_system_chunk, through _system_advance), where JAX rejects compiler options.
-OFF_POLICY = {
+# Every jax.jit site across the entire package not passing
+# outer_jit_compiler_options() directly, with the compiler_options expression
+# (or None) it carries. Nested jits inside traced programs, jax.export sites,
+# and host-only single-call helpers cannot carry outer compiler options or do
+# not run GPU loops; any new jax.jit anywhere under src/marl_battlegrounds/
+# must either pass outer_jit_compiler_options() or be classified explicitly here.
+OFF_POLICY: set[tuple[str, str, str | None]] = {
+    (
+        "_battle_client/control.py",
+        "_COMPILED_APPLY_POLICIES",
+        "early_launch_off_options",
+    ),
+    ("_battle_client/control.py", "_COMPILED_STEP", "early_launch_off_options"),
+    ("_battle_client/control.py", "_COMPILED_SYSTEM_PAIR", "early_launch_off_options"),
+    ("collection.py", "_compiled_chunk", "dict(compiler_options) or None"),
+    ("environment.py", "_sample_actions", None),
+    ("environment.py", "_reset_environment", None),
+    ("environment.py", "_step_environment", None),
+    ("evaluation/_recording/evaluation_capture.py", "_rows", None),
     ("evaluation/evaluate.py", "_step_environment", None),
     ("evaluation/evaluate.py", "_update_members", None),
     ("evaluation/evaluate.py", "_host_step_environment", "early_launch_off_options"),
-    ("training/reward_recipes.py", "build", "early_launch_off_options"),
+    ("evaluation/policy_execution.py", "_compact_jax_pool_member", None),
+    ("evaluation/policy_execution.py", "_compact_jax_pool_group", None),
+    ("evaluation/policy_execution.py", "_composed_jax_apply", None),
+    ("evaluation/policy_execution.py", "_prepare_system_inputs", None),
+    ("evaluation/policy_execution.py", "_mixed_jax_apply", None),
+    ("evaluation/policy_execution.py", "_action_keys", None),
+    ("evaluation/policy_execution.py", "_initialization_keys", None),
+    ("evaluation/recording_identity.py", "_source_bank_values_equal", None),
+    ("evaluation/run_writer.py", "_source_relationship_check", None),
     ("experiments/speed.py", "simulator_speed", "early_launch_off_options"),
+    ("llm/system.py", "_left_view", None),
+    ("llm/system.py", "_world_moves", None),
+    ("modes/capture_the_flag/bots/navigation.py", "_slides_clear", None),
+    ("policies/no_shared_obs.py", "execute_no_shared_obs_team_policy", None),
+    ("policies/shared_obs.py", "execute_shared_obs_team_policy", None),
+    ("portable_models.py", "_export_program", None),
+    ("training/reward_recipes.py", "build", "early_launch_off_options"),
+    ("viewer/match_summary.py", "_combat_credit", None),
 }
 
 
 def test_every_outer_jit_compiles_under_the_shared_policy() -> None:
     root = Path(marl_battlegrounds.__file__).parent
     without_policy: set[tuple[str, str, str | None]] = set()
-    for name in OUTER_PROGRAM_MODULES:
-        tree = ast.parse((root / name).read_text())
+    for path in sorted(root.rglob("*.py")):
+        name = path.relative_to(root).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         parent = {
             child: node
             for node in ast.walk(tree)
@@ -201,16 +225,20 @@ def test_every_outer_jit_compiles_under_the_shared_policy() -> None:
             # The site is jax.jit(...), partial(jax.jit, ...) or a bare decorator.
             site = parent[node]
             keywords = site.keywords if isinstance(site, ast.Call) else []
-            options = next(
+            opt_expr = next(
                 (
-                    keyword.value.func.id
+                    keyword.value
                     for keyword in keywords
                     if keyword.arg == "compiler_options"
-                    and isinstance(keyword.value, ast.Call)
-                    and isinstance(keyword.value.func, ast.Name)
                 ),
                 None,
             )
+            if opt_expr is None:
+                options: str | None = None
+            elif isinstance(opt_expr, ast.Call) and isinstance(opt_expr.func, ast.Name):
+                options = opt_expr.func.id
+            else:
+                options = ast.unparse(opt_expr)
             if options == "outer_jit_compiler_options":
                 continue
             owner: ast.AST = site

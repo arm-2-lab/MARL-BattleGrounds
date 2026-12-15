@@ -1730,7 +1730,7 @@ def restore_checkpoint(
             (key == "source" and _source_compatibility is not None)
             or (key == "execution" and _compiler_change is not None)
         ):
-            raise ValueError("Checkpoint execution metadata differs")
+            raise ValueError(f"Checkpoint execution metadata differs for {key!r}")
     _check_method_settings(method, qmix, pqn)
     settings = DEFAULT_QMIX_CONFIG if qmix is None else qmix
     chosen = DEFAULT_PQN_CONFIG if pqn is None else pqn

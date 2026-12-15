@@ -36,6 +36,9 @@ import numpy as np
 from jax import Array
 
 import marl_battlegrounds as marl_bgs
+from marl_battlegrounds._compiler_options import (  # pyright: ignore[reportPrivateUsage]
+    early_launch_off_options,
+)
 from marl_battlegrounds.environment import Environment, EnvironmentState, EpisodeInfo
 from marl_battlegrounds.evaluation._metrics.episode_metrics import MetricValues
 from marl_battlegrounds.evaluation.evaluate import EpisodeSpec, evaluate_episodes
@@ -175,7 +178,7 @@ def _rows(info: EpisodeInfo, previous: _Rows) -> _Rows:
     )
 
 
-@jax.jit
+@jax.jit(compiler_options=early_launch_off_options())
 def _manual(env: Environment, configs: Tree, weights: Array) -> _Rows:
     """Run two independently reset waves through the raw public numerical API.
 

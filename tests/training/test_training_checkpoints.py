@@ -418,7 +418,7 @@ def test_pinned_share_is_saved_and_a_missing_key_restores_at_default(
     )
     _equal(state, restored.state)
     expected["config"] = {**config, "pinned_opponent_share": 0.1}
-    with pytest.raises(ValueError, match="execution metadata differs"):
+    with pytest.raises(ValueError, match="execution metadata differs for 'config'"):
         restore_checkpoint(
             historical, collection, state, expected_metadata=expected, ppo=PPO
         )

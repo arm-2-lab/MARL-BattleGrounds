@@ -18,12 +18,14 @@ records, in any pass, a Team A System whose parameters_digest differs from the
 current System's, or when a saved list itself cannot be read, for field pairs
 and scenarios alike, including a stale scenario folder in a command that also
 plays the field; and the real llm.make_system digest changes when
-llm.TEXT_VERSION changes. Fakes replace evaluate, evaluate_scenarios,
-load_method, make_system, call_summary and the saved-outcome reader, so no
-model server, saved opponent or game is needed.
+llm.TEXT_VERSION changes. Unit tests use fakes to isolate stage control flow,
+and a tiny unmocked CPU smoke test runs play_scenarios and check_saved_system
+through the real evaluator against a local stub HTTP server.
 """
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
@@ -287,3 +289,59 @@ def test_prompt_version_changes_the_digest_the_guard_compares(
         "parameters_digest"
     )
     assert isinstance(first, str) and first != second
+
+
+def test_unmocked_scenario_smoke_runs_real_evaluator_and_guard(
+    tmp_path: Path,
+) -> None:
+    chat_payload = json.dumps(
+        {
+            "choices": [{"message": {"content": '{"move": 0, "ability": 0}'}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1},
+        }
+    ).encode("utf-8")
+    tokenize_payload = json.dumps({"count": 10, "max_model_len": 4096}).encode("utf-8")
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            body = tokenize_payload if self.path.endswith("/tokenize") else chat_payload
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Handler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            system = llm.make_system(
+                "stub-model",
+                f"http://127.0.0.1:{server.server_port}/v1",
+                failure_policy="fallback",
+            )
+            records = llm_challenge.play_scenarios(
+                system,
+                {
+                    "model": "stub-model",
+                    "scenario_ids": [5],
+                    "scenario_games": 2,
+                    "scenario_envs": 2,
+                    "scenario_seed": 0,
+                    "metrics": "priority",
+                },
+                tmp_path,
+            )
+        finally:
+            server.shutdown()
+            worker.join()
+
+    assert len(records) == 1
+    assert records[0]["games"] == 2
+    llm_challenge.check_saved_system(system, records[0]["run_dir"])

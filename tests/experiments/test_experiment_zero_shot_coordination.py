@@ -31,8 +31,9 @@ gives each System's class its mean tick-weighted distance to its own teammates
 averages the learned strangers of each class and reports the Random floor;
 newcomer_means averages each newcomer over its classes (NaN home distance for
 Random); opponent_rows gives the host's margin against each opponent and each
-newcomer's margin and change averaged over its classes. Stand-ins replace the
-evaluator and saved runs, so no game is played.
+newcomer's margin and change averaged over its classes. Unit tests use
+stand-ins to isolate analysis logic, and a tiny unmocked CPU smoke test runs
+build_team, play_team, and game_measures through the real evaluator.
 """
 
 import json
@@ -334,3 +335,25 @@ def test_home_distances_and_the_summary_tables() -> None:
     )
     assert (a_x["classes"], a_x["margin"], a_x["margin_change"]) == (2, 1.5, -1.5)
     assert a_y["margin_change"] == -1.0
+
+
+def test_unmocked_play_team_smoke_runs_real_evaluator(tmp_path: Path) -> None:
+    host = marl_bgs.load_method("tdm-alpha")
+    newcomer = marl_bgs.load_method("random")
+    team = stage.build_team(host, newcomer, "Priest")
+    record = stage.play_team(
+        team,
+        {"Random": newcomer},
+        team_dir=tmp_path / "team",
+        maps=[47],
+        num_episodes=2,
+        seed=0,
+        num_envs=2,
+        metrics="full",
+    )
+    run_dir = Path(record["runs"]["Random"])
+    assert (run_dir / "run_details.json").is_file()
+    measures = analysis.game_measures(
+        analysis.read_team(tmp_path / "team", ["Random"]), 4
+    )
+    assert len(measures["margin"]) == 2

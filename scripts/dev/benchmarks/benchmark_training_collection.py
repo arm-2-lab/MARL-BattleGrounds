@@ -44,6 +44,9 @@ import numpy as np
 from jax import Array
 
 import marl_battlegrounds as marl_bgs
+from marl_battlegrounds._compiler_options import (  # pyright: ignore[reportPrivateUsage]
+    early_launch_off_options,
+)
 from marl_battlegrounds.baselines.inputs import encode_training_state
 from marl_battlegrounds.baselines.ppo import initialize_ppo, make_recurrent_mappo_system
 from marl_battlegrounds.core.types import ActionMask, EnvConfig
@@ -153,8 +156,8 @@ def _compile(
 
     The returned callable counts Python traces without adding device callbacks.
     memory_analysis describes this executable, not live process-wide allocation.
-    compiler_options passes optional settings to this outer JIT. None preserves
-    JAX's current defaults; this helper does not change global compiler settings.
+    compiler_options passes optional settings to this outer JIT on top of
+    early_launch_off_options(); None uses early_launch_off_options() alone.
     """
     traces: list[int] = []
 
@@ -163,7 +166,11 @@ def _compile(
         traces.append(1)
         return function(argument)
 
-    compiled = jax.jit(counted, compiler_options=compiler_options)
+    merged_options: dict[str, Any] = {
+        **early_launch_off_options(),
+        **(compiler_options or {}),
+    }
+    compiled = jax.jit(counted, compiler_options=merged_options)
     started = time.perf_counter()
     lowered = compiled.lower(value)
     lowering = time.perf_counter() - started
@@ -501,7 +508,12 @@ def _burnin(
 
         return cast(TrainingCarry, jax.lax.fori_loop(0, count, step, value))
 
-    return cast(TrainingCarry, jax.jit(run)(carry, jnp.int32(rounds)))
+    return cast(
+        TrainingCarry,
+        jax.jit(run, compiler_options=early_launch_off_options())(
+            carry, jnp.int32(rounds)
+        ),
+    )
 
 
 def _change_weights(leaf: Array) -> Array:
