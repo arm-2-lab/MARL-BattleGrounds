@@ -151,7 +151,11 @@ from marl_battlegrounds.baselines.agent_models.bm_poam import (
     shape_other_agent_rewards,
     shapley_efficiency_value_loss,
 )
-from marl_battlegrounds.baselines.agent_models.config import HyperMARLConfig
+from marl_battlegrounds.baselines.agent_models.config import (
+    HyperMARLConfig,
+    decode_hypermarl_acting_settings,
+    encode_hypermarl_acting_settings,
+)
 from marl_battlegrounds.baselines.agent_models.gate import MixGate, gate_layer
 from marl_battlegrounds.baselines.agent_models.hypermarl import (
     HyperMARLHead,
@@ -1444,6 +1448,7 @@ class RecurrentActor(nn.Module):
                     use_bias=active_hyper.use_bias,
                     capability_mode=active_hyper.capability_mode,
                     embedding_dim=active_hyper.embedding_dim,
+                    capability_scale=active_hyper.capability_scale,
                     num_embeddings=5
                     if active_hyper.capability_mode == "learned_embeddings"
                     else None,
@@ -1852,6 +1857,7 @@ class RecurrentValueNet(nn.Module):
                     use_bias=active_hyper.use_bias,
                     capability_mode=active_hyper.capability_mode,
                     embedding_dim=active_hyper.embedding_dim,
+                    capability_scale=active_hyper.capability_scale,
                     num_embeddings=5
                     if active_hyper.capability_mode == "learned_embeddings"
                     else None,
@@ -3516,35 +3522,6 @@ def _greedy_actor_apply(
     return apply
 
 
-_HYPERMARL_CAPABILITY_MODES = ("fixed", "learned_embeddings")
-
-
-def _encode_hypermarl_settings(config: HyperMARLConfig) -> tuple[Any, ...]:
-    """Encode an enabled ``HyperMARLConfig`` into a purely numeric tuple."""
-    return (
-        tuple(int(w) for w in config.hypernet_hidden_dims),
-        float(config.init_scale),
-        int(bool(config.use_bias)),
-        tuple((int(s), int(e)) for s, e in config.strip_slices),
-        _HYPERMARL_CAPABILITY_MODES.index(config.capability_mode),
-        int(config.embedding_dim),
-    )
-
-
-def _decode_hypermarl_settings(settings: tuple[Any, ...]) -> HyperMARLConfig:
-    """Decode ``_encode_hypermarl_settings`` back into ``HyperMARLConfig``."""
-    hidden_dims, init_scale, use_bias, strip_slices, mode_idx, emb_dim = settings
-    return HyperMARLConfig(
-        enabled=True,
-        hypernet_hidden_dims=tuple(int(w) for w in hidden_dims),
-        init_scale=float(init_scale),
-        use_bias=bool(use_bias),
-        strip_slices=tuple((int(s), int(e)) for s, e in strip_slices),
-        capability_mode=cast(Any, _HYPERMARL_CAPABILITY_MODES[int(mode_idx)]),
-        embedding_dim=int(emb_dim),
-    )
-
-
 @functools.lru_cache(maxsize=32)
 def _hypermarl_actor_apply(
     scale: float, frame: str, greedy: bool, hypermarl_settings: tuple[Any, ...]
@@ -3564,7 +3541,7 @@ def _hypermarl_actor_apply(
         hypermarl_config: tuple[Any, ...] = hypermarl_settings,
     ) -> SystemOutput:
         """Run the HyperMARL recurrent actor once and select masked actions."""
-        hyper = _decode_hypermarl_settings(hypermarl_config)
+        hyper = decode_hypermarl_acting_settings(hypermarl_config)
         actors, frame_mask = inputs.actors, inputs.action_mask
         class_ids = _actor_groups(actors, "class")
         flag: Array | None = None
@@ -3714,7 +3691,7 @@ default="mappo"
                     _input_scale(input_scale),
                     _spawn_frame(spawn_frame),
                     bool(greedy),
-                    _encode_hypermarl_settings(hypermarl),
+                    encode_hypermarl_acting_settings(hypermarl),
                 )
             ),
             variables=actor_params,

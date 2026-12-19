@@ -47,6 +47,8 @@ from marl_battlegrounds.baselines.agent_models.config import (
     HyperMARLConfig,
     MIXConfig,
     POAMConfig,
+    decode_hypermarl_acting_settings,
+    encode_hypermarl_acting_settings,
     team_name,
 )
 from marl_battlegrounds.baselines.agent_models.gate import MixGate, gate_layer
@@ -126,8 +128,6 @@ MODEL_KEY = "agent_model"
 
 _NOISE_TAG = 0x4F4D47
 """Folds a game's key for the numbers a sampled method draws."""
-
-_CAPABILITY_MODES = ("fixed", "learned_embeddings")
 
 
 def _gated(host: Tree, output: Array, method_torso: str) -> Array:
@@ -233,38 +233,6 @@ def _acting_model(settings: tuple[float, ...]) -> AgentModel:
     kind = list(AGENT_MODELS.values())[place]
     config = cast(Any, kind)(**dict(zip(kind.acting, sizes, strict=True)))
     return make_agent_model(config)
-
-
-def _hypermarl_acting_settings(
-    config: HyperMARLConfig | None,
-) -> tuple[Any, ...]:
-    """Encode an enabled ``HyperMARLConfig`` as a purely numeric tuple, or ``()``."""
-    if config is None or not config.enabled:
-        return ()
-    return (
-        tuple(int(w) for w in config.hypernet_hidden_dims),
-        float(config.init_scale),
-        int(bool(config.use_bias)),
-        tuple((int(s), int(e)) for s, e in config.strip_slices),
-        _CAPABILITY_MODES.index(config.capability_mode),
-        int(config.embedding_dim),
-    )
-
-
-def _acting_hypermarl(settings: tuple[Any, ...]) -> HyperMARLConfig | None:
-    """Reconstruct ``HyperMARLConfig`` from ``_hypermarl_acting_settings``, or None."""
-    if not settings:
-        return None
-    hidden_dims, init_scale, use_bias, strip_slices, cap_mode_idx, emb_dim = settings
-    return HyperMARLConfig(
-        enabled=True,
-        hypernet_hidden_dims=tuple(int(w) for w in hidden_dims),
-        init_scale=float(init_scale),
-        use_bias=bool(use_bias),
-        strip_slices=tuple((int(s), int(e)) for s, e in strip_slices),
-        capability_mode=cast(Any, _CAPABILITY_MODES[int(cap_mode_idx)]),
-        embedding_dim=int(emb_dim),
-    )
 
 
 class ModelMemory(NamedTuple):
@@ -437,7 +405,7 @@ def _model_apply(
         """Run the encoder, then the host actor with its output, and select actions."""
         host, encoder = split_variables(variables)
         model = _acting_model(model_settings)
-        hypermarl = _acting_hypermarl(hypermarl_config)
+        hypermarl = decode_hypermarl_acting_settings(hypermarl_config)
         features, mask, groups, flag, class_ids = _actor_view(
             inputs, spawn_frame_index, parameter_sharing_index
         )
@@ -618,7 +586,7 @@ def make_model_ppo_system(
     method = validate_ppo_method(method)
     recurrent = is_recurrent_method(method)
     settings = _acting_settings(agent_model)
-    hypermarl_settings = _hypermarl_acting_settings(config.hypermarl)
+    hypermarl_settings = encode_hypermarl_acting_settings(config.hypermarl)
     label = team_name(method, config.messages, agent_model)
     apply = _model_apply(
         recurrent,

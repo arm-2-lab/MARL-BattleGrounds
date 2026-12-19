@@ -311,6 +311,11 @@ class HyperMARLConfig:
         Conditioning source for the hypernetwork.
     embedding_dim : int, default=4
         Width of each row in ``AgentEmbeddingTable`` in learned mode.
+    capability_scale : float, default=1.0
+        Static positive scalar multiplying fixed capability inputs before the
+        hypernetwork's first layer (for example ``1.0 / capability_rms_norm(table)``
+        so nominal capability vectors match ``hypernet_init``'s unit-norm scale
+        without erasing continuous capability scaling). Ignored in learned mode.
     """
 
     enabled: bool = False
@@ -320,6 +325,7 @@ class HyperMARLConfig:
     strip_slices: tuple[tuple[int, int], ...] = ()
     capability_mode: CapabilityMode = "fixed"
     embedding_dim: int = 4
+    capability_scale: float = 1.0
 
     def __post_init__(self) -> None:
         """Validate all HyperMARL configuration fields on construction."""
@@ -358,6 +364,7 @@ def validate_hypermarl_config(config: HyperMARLConfig) -> None:
             f"got {config.capability_mode!r}."
         )
     _check_int(config.embedding_dim, "embedding_dim", minimum=1)
+    _check_real(config.capability_scale, "capability_scale")
     if not isinstance(cast(object, config.strip_slices), tuple):
         raise ValueError("strip_slices must be a tuple of (start, end) int tuples.")
     for entry in config.strip_slices:
@@ -510,8 +517,106 @@ def acting_settings(config: AgentModelConfig) -> dict[str, Any]:
     raise TypeError(f"Unsupported agent_model type: {type(config).__name__}")
 
 
+_HYPERMARL_CAPABILITY_MODES: tuple[Literal["fixed", "learned_embeddings"], ...] = (
+    "fixed",
+    "learned_embeddings",
+)
+
+
+def encode_hypermarl_acting_settings(
+    config: HyperMARLConfig | None,
+) -> tuple[Any, ...]:
+    """Encode an enabled ``HyperMARLConfig`` into a purely numeric tuple, or ``()``.
+
+    Appends ``capability_scale`` as a trailing element only when it differs
+    from ``1.0`` so existing checkpoints and recordings at ``1.0`` keep their
+    exact encoded tuple and registration digest.
+
+    Parameters
+    ----------
+    config : HyperMARLConfig or None
+        HyperMARL configuration, or ``None`` / disabled.
+
+    Returns
+    -------
+    tuple[Any, ...]
+        Empty tuple when disabled or ``None``; otherwise a 6-tuple (when
+        ``capability_scale == 1.0``) or 7-tuple of plain numeric values.
+    """
+    if config is None or not config.enabled:
+        return ()
+    base: tuple[Any, ...] = (
+        tuple(int(w) for w in config.hypernet_hidden_dims),
+        float(config.init_scale),
+        int(bool(config.use_bias)),
+        tuple((int(s), int(e)) for s, e in config.strip_slices),
+        _HYPERMARL_CAPABILITY_MODES.index(config.capability_mode),
+        int(config.embedding_dim),
+    )
+    if config.capability_scale != 1.0:
+        return (*base, float(config.capability_scale))
+    return base
+
+
+def decode_hypermarl_acting_settings(
+    settings: tuple[Any, ...],
+) -> HyperMARLConfig | None:
+    """Reconstruct ``HyperMARLConfig`` from ``encode_hypermarl_acting_settings``.
+
+    Parameters
+    ----------
+    settings : tuple[Any, ...]
+        Numeric tuple produced by ``encode_hypermarl_acting_settings`` (6-tuple
+        with implicit ``capability_scale=1.0``, 7-tuple with explicit scale, or
+        empty tuple).
+
+    Returns
+    -------
+    HyperMARLConfig or None
+        Validated ``HyperMARLConfig``, or ``None`` when ``settings`` is empty.
+
+    Raises
+    ------
+    ValueError
+        If ``settings`` does not have length 0, 6, or 7.
+    """
+    if not settings:
+        return None
+    if len(settings) == 6:
+        hidden_dims, init_scale, use_bias, strip_slices, mode_idx, emb_dim = settings
+        cap_scale = 1.0
+    elif len(settings) == 7:
+        (
+            hidden_dims,
+            init_scale,
+            use_bias,
+            strip_slices,
+            mode_idx,
+            emb_dim,
+            cap_scale,
+        ) = settings
+    else:
+        raise ValueError(
+            "Encoded HyperMARL settings must have length 0, 6, or 7; "
+            f"got {len(settings)}."
+        )
+    return HyperMARLConfig(
+        enabled=True,
+        hypernet_hidden_dims=tuple(int(w) for w in hidden_dims),
+        init_scale=float(init_scale),
+        use_bias=bool(use_bias),
+        strip_slices=tuple((int(s), int(e)) for s, e in strip_slices),
+        capability_mode=_HYPERMARL_CAPABILITY_MODES[int(mode_idx)],
+        embedding_dim=int(emb_dim),
+        capability_scale=float(cap_scale),
+    )
+
+
 def saved_hypermarl(config: HyperMARLConfig) -> dict[str, object]:
     """Serialize an enabled ``HyperMARLConfig`` into a JSON-compatible dictionary.
+
+    Omits ``capability_scale`` when equal to ``1.0`` so older saved blocks keep
+    their exact serialized bytes and inference digests.
 
     Parameters
     ----------
@@ -521,10 +626,11 @@ def saved_hypermarl(config: HyperMARLConfig) -> dict[str, object]:
     Returns
     -------
     dict of (str, object)
-        JSON-serializable mapping of every ``HyperMARLConfig`` field with
-        tuple fields converted to lists.
+        JSON-serializable mapping of ``HyperMARLConfig`` fields with tuple
+        fields converted to lists and ``capability_scale`` included only when
+        different from ``1.0``.
     """
-    return {
+    out: dict[str, object] = {
         "enabled": config.enabled,
         "hypernet_hidden_dims": list(config.hypernet_hidden_dims),
         "init_scale": config.init_scale,
@@ -533,6 +639,9 @@ def saved_hypermarl(config: HyperMARLConfig) -> dict[str, object]:
         "capability_mode": config.capability_mode,
         "embedding_dim": config.embedding_dim,
     }
+    if config.capability_scale != 1.0:
+        out["capability_scale"] = config.capability_scale
+    return out
 
 
 def read_agent_model(data: object) -> AgentModelConfig | None:

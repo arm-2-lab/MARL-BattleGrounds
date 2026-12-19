@@ -89,6 +89,9 @@ if TYPE_CHECKING:
         apply_generated_multihead_mlp as apply_generated_multihead_mlp,
     )
     from marl_battlegrounds.baselines.agent_models.hypermarl import (
+        capability_rms_norm as capability_rms_norm,
+    )
+    from marl_battlegrounds.baselines.agent_models.hypermarl import (
         hypernet_init as hypernet_init,
     )
     from marl_battlegrounds.baselines.agent_models.hypermarl import (
@@ -211,6 +214,7 @@ _LAZY_OWNERS: dict[str, str] = {
     "UniformRoster": "hypermarl",
     "apply_generated_mlp": "hypermarl",
     "apply_generated_multihead_mlp": "hypermarl",
+    "capability_rms_norm": "hypermarl",
     "hypernet_init": "hypermarl",
     "make_frozen_dense_hypernetwork_params": "hypermarl",
     "strip_identity_columns": "hypermarl",
@@ -284,6 +288,7 @@ __all__ = [
     "build_decoder_targets",
     "build_encoder_inputs",
     "build_upstream_ed_masks",
+    "capability_rms_norm",
     "clipped_adam",
     "compute_shapley_efficiency_targets",
     "compute_truncated_td_lambda_returns",

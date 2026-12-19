@@ -43,10 +43,48 @@ from marl_battlegrounds.baselines.agent_models.config import (
 )
 
 HyperNetKind = Literal["actor", "critic"]
+HyperMARLActivation = Literal["relu", "tanh"]
 
 _VALID_HYPERNET_KINDS: frozenset[str] = frozenset({"actor", "critic"})
+_VALID_ACTIVATIONS: frozenset[str] = frozenset({"relu", "tanh"})
 _ACTOR_FINAL_GAIN: float = 0.01
 _CRITIC_FINAL_GAIN: float = 1.0
+
+
+def capability_rms_norm(table: jax.Array | np.ndarray) -> float:
+    """Return the root-mean-square L2 norm across rows of a nominal class table.
+
+    Dividing capability vectors by this static constant brings nominal
+    ``E[||c||_2^2]`` to ``1.0`` (matching ``hypernet_init``'s unit-norm
+    assumption) while preserving linear scaling under continuous capability
+    perturbations.
+
+    Parameters
+    ----------
+    table : jax.Array
+        Two-dimensional nominal capability table of shape ``(K, D)``.
+
+    Returns
+    -------
+    float
+        Strictly positive scalar ``sqrt(mean_k ||table[k]||_2^2)``.
+
+    Raises
+    ------
+    ValueError
+        If ``table`` is not a non-empty 2-D finite array or has zero RMS norm.
+    """
+    arr = jnp.asarray(table, dtype=jnp.float32)
+    if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] < 1:
+        raise ValueError(
+            f"table must be a non-empty 2-D array (K, D), got shape {arr.shape}."
+        )
+    if not bool(jnp.all(jnp.isfinite(arr))):
+        raise ValueError("table must contain only finite values.")
+    rms = float(jnp.sqrt(jnp.mean(jnp.sum(arr * arr, axis=-1))))
+    if not math.isfinite(rms) or rms <= 0.0:
+        raise ValueError(f"table must have strictly positive RMS norm, got {rms!r}.")
+    return rms
 
 
 @dataclass(frozen=True)
@@ -346,6 +384,11 @@ class MLPHyperNetwork(nn.Module):
         Number of trailing entries in ``output_dims`` treated as parallel
         final output heads (for example ``3`` on a factored 3-head actor).
         Every trailing final head receives the final-layer gain.
+    capability_scale : float, default=1.0
+        Static positive scalar multiplying ``capabilities`` before the first
+        hypernetwork dense layer so fixed capability vectors match
+        ``hypernet_init``'s unit-norm calibration without distorting relative
+        continuous capability magnitudes.
     """
 
     output_dims: tuple[tuple[int, int], ...]
@@ -354,6 +397,7 @@ class MLPHyperNetwork(nn.Module):
     use_bias: bool = True
     hidden_dims: tuple[int, ...] = (64,)
     num_final_heads: int = 1
+    capability_scale: float = 1.0
 
     @nn.compact
     def __call__(
@@ -395,7 +439,17 @@ class MLPHyperNetwork(nn.Module):
                 f"num_final_heads must be in [1, {len(self.output_dims)}], "
                 f"got {self.num_final_heads!r}."
             )
+        if not math.isfinite(self.capability_scale) or self.capability_scale <= 0.0:
+            raise ValueError(
+                "capability_scale must be finite and > 0, got "
+                f"{self.capability_scale!r}."
+            )
 
+        scaled_caps = (
+            capabilities * jnp.asarray(self.capability_scale, dtype=capabilities.dtype)
+            if self.capability_scale != 1.0
+            else capabilities
+        )
         hidden_gain = math.sqrt(2.0)
         final_start = len(self.output_dims) - self.num_final_heads
         weight_heads: list[jax.Array] = []
@@ -414,7 +468,7 @@ class MLPHyperNetwork(nn.Module):
                 else:
                     gain = self.init_scale
 
-                weight_mlp = capabilities
+                weight_mlp = scaled_caps
                 for hidden_dim in self.hidden_dims:
                     weight_mlp = nn.Dense(
                         hidden_dim,
@@ -429,7 +483,7 @@ class MLPHyperNetwork(nn.Module):
                     bias_init=nn.initializers.zeros,
                 )(weight_mlp)
 
-                bias_mlp = capabilities
+                bias_mlp = scaled_caps
                 for hidden_dim in self.hidden_dims:
                     bias_mlp = nn.Dense(
                         hidden_dim,
@@ -560,13 +614,20 @@ def _apply_hidden_stack(
     output_dims: Sequence[tuple[int, int]],
     class_ids: jax.Array,
     roster_idx: jax.Array | None,
+    activation: HyperMARLActivation = "relu",
 ) -> jax.Array:
-    """Apply generated hidden layers with ReLU activations."""
+    """Apply generated hidden layers with the configured hidden activation."""
+    if activation not in _VALID_ACTIVATIONS:
+        raise ValueError(
+            f"activation must be one of {sorted(_VALID_ACTIVATIONS)}, "
+            f"got {activation!r}."
+        )
+    act_fn = jax.nn.tanh if activation == "tanh" else jax.nn.relu
     x = features
     for (fan_in, fan_out), w_flat, b in zip(
         output_dims, weight_heads, bias_heads, strict=True
     ):
-        x = jax.nn.relu(
+        x = act_fn(
             _apply_generated_linear(
                 x, w_flat, b, fan_in, fan_out, class_ids, roster_idx
             )
@@ -584,10 +645,12 @@ def apply_generated_mlp(
     uniform_roster: UniformRoster | None = None,
     uniform_check: jax.Array | None = None,
     uniform_slot_classes: jax.Array | None = None,
+    activation: HyperMARLActivation = "relu",
 ) -> jax.Array:
-    """Apply generated per-class ReLU MLP layers to batched agent features.
+    """Apply generated per-class MLP layers to batched agent features.
 
-    When a host supplies a setup-validated ``UniformRoster`` (from
+    Hidden layers apply ``activation`` (``"relu"`` or ``"tanh"``); the final
+    layer is linear. When a host supplies a setup-validated ``UniformRoster`` (from
     ``validate_uniform_roster``), gathers ``(M, fan_in, fan_out)`` weights once
     per slot and applies a slot-indexed einsum without scanning over classes.
     When ``uniform_roster`` is ``None`` and ``features.ndim >= 2`` with
@@ -625,6 +688,8 @@ def apply_generated_mlp(
     uniform_slot_classes : jax.Array or None, default=None
         Optional unbatched int32 ``(M,)`` per-slot class indices paired with
         ``uniform_check``.
+    activation : {"relu", "tanh"}, default="relu"
+        Nonlinearity applied after every hidden generated layer.
 
     Returns
     -------
@@ -636,8 +701,8 @@ def apply_generated_mlp(
     TypeError
         If ``uniform_roster`` is neither ``None`` nor a ``UniformRoster``.
     ValueError
-        If input shapes, layer counts, or ``uniform_roster`` dimensions are
-        inconsistent.
+        If input shapes, layer counts, ``uniform_roster`` dimensions, or
+        ``activation`` are invalid.
     """
     return apply_generated_multihead_mlp(
         features,
@@ -649,6 +714,7 @@ def apply_generated_mlp(
         uniform_roster=uniform_roster,
         uniform_check=uniform_check,
         uniform_slot_classes=uniform_slot_classes,
+        activation=activation,
     )[0]
 
 
@@ -663,10 +729,12 @@ def apply_generated_multihead_mlp(
     uniform_roster: UniformRoster | None = None,
     uniform_check: jax.Array | None = None,
     uniform_slot_classes: jax.Array | None = None,
+    activation: HyperMARLActivation = "relu",
 ) -> tuple[jax.Array, ...]:
-    """Apply generated hidden ReLU layers followed by parallel output heads.
+    """Apply generated hidden layers followed by parallel linear output heads.
 
-    Intended for factored discrete action spaces (such as a 3-head actor
+    Hidden layers apply ``activation`` (``"relu"`` or ``"tanh"``). Intended for
+    factored discrete action spaces (such as a 3-head actor
     producing move, ability, and target logits from one generated hidden
     representation), where each head receives its own independent
     ``hypernet_init(gain=0.01)`` generator.
@@ -699,6 +767,8 @@ def apply_generated_multihead_mlp(
     uniform_slot_classes : jax.Array or None, default=None
         Optional unbatched int32 ``(slot_count,)`` per-slot class indices
         paired with ``uniform_check``.
+    activation : {"relu", "tanh"}, default="relu"
+        Nonlinearity applied after every hidden generated layer.
 
     Returns
     -------
@@ -713,8 +783,9 @@ def apply_generated_multihead_mlp(
     ValueError
         If ``num_final_heads`` is outside ``[1, len(output_dims)]``, only one
         of ``uniform_check`` and ``uniform_slot_classes`` is provided,
-        ``uniform_slot_classes`` does not have shape ``(slot_count,)``, or any
-        head's ``fan_in`` does not match the hidden representation width.
+        ``uniform_slot_classes`` does not have shape ``(slot_count,)``,
+        ``activation`` is invalid, or any head's ``fan_in`` does not match the
+        hidden representation width.
     """
     if num_final_heads < 1 or num_final_heads > len(output_dims):
         raise ValueError(
@@ -746,6 +817,7 @@ def apply_generated_multihead_mlp(
             output_dims[:split],
             cids,
             slot_roster,
+            activation=activation,
         )
         heads: list[jax.Array] = []
         for (fan_in, fan_out), w_flat, b in zip(
@@ -857,6 +929,11 @@ class HyperMARLHead(nn.Module):
     embedding_dim : int, default=4
         Width of each learned embedding row when
         ``capability_mode="learned_embeddings"``.
+    capability_scale : float, default=1.0
+        Static positive scalar multiplying fixed capability inputs before the
+        hypernetwork's first layer. Ignored in ``"learned_embeddings"`` mode.
+    activation : {"relu", "tanh"}, default="relu"
+        Hidden activation applied between generated target layers.
     """
 
     output_dims: tuple[tuple[int, int], ...]
@@ -868,6 +945,8 @@ class HyperMARLHead(nn.Module):
     capability_mode: CapabilityMode = "fixed"
     num_embeddings: int | None = None
     embedding_dim: int = 4
+    capability_scale: float = 1.0
+    activation: HyperMARLActivation = "relu"
 
     @nn.compact
     def __call__(
@@ -950,6 +1029,9 @@ class HyperMARLHead(nn.Module):
             use_bias=self.use_bias,
             hidden_dims=self.hypernet_hidden_dims,
             num_final_heads=self.num_final_heads,
+            capability_scale=(
+                self.capability_scale if self.capability_mode == "fixed" else 1.0
+            ),
             name="hypernet",
         )
         weight_heads, bias_heads = hypernet(cond)
@@ -963,6 +1045,7 @@ class HyperMARLHead(nn.Module):
                 uniform_roster=uniform_roster,
                 uniform_check=uniform_check,
                 uniform_slot_classes=uniform_slot_classes,
+                activation=self.activation,
             )
         return apply_generated_multihead_mlp(
             features,
@@ -974,6 +1057,7 @@ class HyperMARLHead(nn.Module):
             uniform_roster=uniform_roster,
             uniform_check=uniform_check,
             uniform_slot_classes=uniform_slot_classes,
+            activation=self.activation,
         )
 
 

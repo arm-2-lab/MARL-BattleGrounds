@@ -11,8 +11,12 @@ layout via public ``ACTOR_FEATURE_OFFSETS`` with boundary columns preserved;
 equivalence and slot-permutation symmetry of the class-scanning and
 ``UniformRoster`` slot-indexed execution paths; shuffled-roster and raw-tuple
 refusal; exact reduction to a shared Dense stack; shared-entry HLO emission;
-six monkeypatched code mutations failing parity by >= 100x; and absence of
-``marl_battlegrounds.core`` imports.
+six monkeypatched code mutations failing parity by >= 100x; static
+``capability_scale`` normalization, ``capability_rms_norm`` helper,
+``saved_hypermarl`` / ``saved_settings`` / ``encode_hypermarl_acting_settings``
+backward compatibility (omitting ``1.0`` to preserve digests), and
+``activation="tanh"`` dispatch; and absence of ``marl_battlegrounds.core``
+imports.
 """
 
 from __future__ import annotations
@@ -31,16 +35,29 @@ import pytest
 from flax import linen as nn
 
 from marl_battlegrounds.baselines.agent_models import hypermarl
+from marl_battlegrounds.baselines.agent_models.config import (
+    decode_hypermarl_acting_settings,
+    encode_hypermarl_acting_settings,
+    read_hypermarl_config,
+    saved_hypermarl,
+)
 from marl_battlegrounds.baselines.agent_models.hypermarl import (
     AgentEmbeddingTable,
     HyperMARLConfig,
     HyperMARLHead,
     MLPHyperNetwork,
     apply_generated_mlp,
+    capability_rms_norm,
     make_frozen_dense_hypernetwork_params,
     strip_identity_columns,
     validate_hypermarl_config,
     validate_uniform_roster,
+)
+from marl_battlegrounds.baselines.config import (
+    PPOConfig,
+    read_ppo_settings,
+    saved_settings,
+    with_later_settings,
 )
 from marl_battlegrounds.baselines.inputs import (
     ACTOR_FEATURE_OFFSETS,
@@ -989,4 +1006,139 @@ def test_apply_generated_multihead_mlp_validates_uniform_hints() -> None:
             num_final_heads=1,
             uniform_check=jnp.bool_(True),
             uniform_slot_classes=jnp.arange(3, dtype=jnp.int32),
+        )
+
+
+def test_capability_helpers_static_scale_and_serialization() -> None:
+    rms_eye = capability_rms_norm(np.eye(2, dtype=np.float32))
+    assert abs(rms_eye - 1.0) <= 1e-6
+    rms_34 = capability_rms_norm(np.array([[3.0, 4.0]], dtype=np.float32))
+    assert abs(rms_34 - 5.0) <= 1e-6
+
+    with pytest.raises(ValueError, match="2-D"):
+        capability_rms_norm(np.array([1.0, 2.0], dtype=np.float32))
+    with pytest.raises(ValueError, match="strictly positive RMS norm"):
+        capability_rms_norm(np.zeros((2, 3), dtype=np.float32))
+
+    # Static capability_scale equals pre-scaling inputs and preserves linear scaling.
+    output_dims = ((4, 6), (6, 3))
+    nominal = jnp.array([[3.0, 4.0], [0.0, 5.0]], dtype=jnp.float32)
+    scale = 1.0 / capability_rms_norm(nominal)
+    net_plain = MLPHyperNetwork(
+        output_dims=output_dims, hypernet_type="actor", hidden_dims=(8,)
+    )
+    net_scaled = MLPHyperNetwork(
+        output_dims=output_dims,
+        hypernet_type="actor",
+        hidden_dims=(8,),
+        capability_scale=scale,
+    )
+    params = cast(_ParamTree, net_plain.init(jax.random.key(7), nominal))
+    ws_scaled, bs_scaled = _apply_hypernet(net_scaled, params, nominal)
+    ws_manual, bs_manual = _apply_hypernet(net_plain, params, nominal * scale)
+    for a, b in zip((*ws_scaled, *bs_scaled), (*ws_manual, *bs_manual), strict=True):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), atol=1e-6, rtol=0.0)
+
+    # Continuous perturbation (0.7x vs 1.3x) produces distinct generated weights.
+    ws_lo, _ = _apply_hypernet(net_scaled, params, nominal * 0.7)
+    ws_hi, _ = _apply_hypernet(net_scaled, params, nominal * 1.3)
+    assert float(np.max(np.abs(np.asarray(ws_hi[0]) - np.asarray(ws_lo[0])))) > 1e-3
+
+    # Under learned_embeddings mode, capability_scale does not alter outputs.
+    feats = jnp.ones((2, 2, 2, 4), dtype=jnp.float32)
+    cids = jnp.broadcast_to(jnp.array([0, 1], dtype=jnp.int32), (2, 2, 2))
+    head_l1 = HyperMARLHead(
+        output_dims=output_dims,
+        hypernet_type="actor",
+        capability_mode="learned_embeddings",
+        embedding_dim=4,
+        num_embeddings=2,
+        capability_scale=1.0,
+    )
+    head_l2 = HyperMARLHead(
+        output_dims=output_dims,
+        hypernet_type="actor",
+        capability_mode="learned_embeddings",
+        embedding_dim=4,
+        num_embeddings=2,
+        capability_scale=0.25,
+    )
+    l_params = head_l1.init(jax.random.key(11), feats, None, cids)
+    out_l1 = cast(jax.Array, head_l1.apply(l_params, feats, None, cids))
+    out_l2 = cast(jax.Array, head_l2.apply(l_params, feats, None, cids))
+    np.testing.assert_array_equal(np.asarray(out_l1), np.asarray(out_l2))
+
+    # Validation, acting-settings round-trip, and 1.0-omission fingerprint parity.
+    with pytest.raises(ValueError, match="capability_scale"):
+        validate_hypermarl_config(HyperMARLConfig(capability_scale=0.0))
+
+    cfg_default = HyperMARLConfig(enabled=True, capability_scale=1.0)
+    blob_default = saved_hypermarl(cfg_default)
+    assert "capability_scale" not in blob_default
+    assert read_hypermarl_config(blob_default) == cfg_default
+    enc_default = encode_hypermarl_acting_settings(cfg_default)
+    assert len(enc_default) == 6
+    assert decode_hypermarl_acting_settings(enc_default) == cfg_default
+
+    ppo_default = PPOConfig(hypermarl=cfg_default)
+    saved_ppo = saved_settings(ppo_default)
+    saved_hm = cast(dict[str, object], saved_ppo["hypermarl"])
+    assert "capability_scale" not in saved_hm
+    assert read_ppo_settings(saved_ppo) == ppo_default
+    filled = with_later_settings(PPOConfig, saved_ppo)
+    assert cast(dict[str, object], filled["hypermarl"])["capability_scale"] == 1.0
+
+    cfg_scaled = HyperMARLConfig(enabled=True, capability_scale=scale)
+    blob_scaled = saved_hypermarl(cfg_scaled)
+    assert abs(float(cast(float, blob_scaled["capability_scale"])) - scale) <= 1e-12
+    assert read_hypermarl_config(blob_scaled) == cfg_scaled
+    enc_scaled = encode_hypermarl_acting_settings(cfg_scaled)
+    assert len(enc_scaled) == 7
+    assert decode_hypermarl_acting_settings(enc_scaled) == cfg_scaled
+    assert decode_hypermarl_acting_settings(()) is None
+    assert encode_hypermarl_acting_settings(None) == ()
+
+
+def test_generated_mlp_tanh_activation_and_invalid_refusal() -> None:
+    output_dims = ((3, 5), (5, 2))
+    rng = np.random.default_rng(19)
+    feats = jnp.asarray(rng.normal(0.0, 1.0, size=(2, 3, 2, 3)), dtype=jnp.float32)
+    cids = jnp.broadcast_to(jnp.array([0, 1], dtype=jnp.int32), (2, 3, 2))
+    caps = jnp.eye(2, dtype=jnp.float32)
+
+    head_relu = HyperMARLHead(
+        output_dims=output_dims, hypernet_type="actor", activation="relu"
+    )
+    head_tanh = HyperMARLHead(
+        output_dims=output_dims, hypernet_type="actor", activation="tanh"
+    )
+    params = head_relu.init(jax.random.key(13), feats, caps, cids)
+    out_relu = cast(jax.Array, head_relu.apply(params, feats, caps, cids))
+    out_tanh = cast(jax.Array, head_tanh.apply(params, feats, caps, cids))
+    assert float(np.max(np.abs(np.asarray(out_relu) - np.asarray(out_tanh)))) > 1e-3
+
+    w0 = jnp.asarray(rng.normal(0.0, 0.5, size=(2, 3 * 5)), dtype=jnp.float32)
+    b0 = jnp.asarray(rng.normal(0.0, 0.2, size=(2, 5)), dtype=jnp.float32)
+    w1 = jnp.asarray(rng.normal(0.0, 0.5, size=(2, 5 * 2)), dtype=jnp.float32)
+    b1 = jnp.asarray(rng.normal(0.0, 0.2, size=(2, 2)), dtype=jnp.float32)
+    got_tanh = apply_generated_mlp(
+        feats, (w0, w1), (b0, b1), output_dims, cids, activation="tanh"
+    )
+    h = jnp.tanh(
+        jnp.einsum("tbmf,mfo->tbmo", feats, w0.reshape((2, 3, 5))) + b0[None, None]
+    )
+    want_tanh = (
+        jnp.einsum("tbmf,mfo->tbmo", h, w1.reshape((2, 5, 2))) + b1[None, None]
+    )
+    np.testing.assert_allclose(
+        np.asarray(got_tanh), np.asarray(want_tanh), atol=1e-6, rtol=0.0
+    )
+    with pytest.raises(ValueError, match="activation"):
+        apply_generated_mlp(
+            feats,
+            (w0, w1),
+            (b0, b1),
+            output_dims,
+            cids,
+            activation="gelu",  # type: ignore[arg-type]
         )

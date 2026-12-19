@@ -27,6 +27,10 @@ NAHT PPO hosts:
    all four rivals.
 9. Custom ``GameSizes``, ``feature_size``, and ``rows`` row-builder hooks on
    ``hosts.make_agent_model``, ``hosts.init_model``, and ``hosts.update_model``.
+10. Played logits matching training-network logits at non-unit
+    ``capability_scale`` for both ``HyperMARL`` (``ppo.py``) and
+    ``HyperMARL+POAM`` (``hosts.py``), plus saved-block/digest invariance at
+    ``capability_scale=1.0``.
 """
 
 from __future__ import annotations
@@ -1317,3 +1321,80 @@ def test_poam_strict_upstream_act_mask_and_config_guards() -> None:
         check_ppo_method_settings(
             "ff_mappo", PPOConfig(hypermarl=HyperMARLConfig(enabled=True))
         )
+
+
+def test_hypermarl_played_logits_match_training_at_non_unit_scale() -> None:
+    scale = 0.353325
+    prepared = _prepared_tdm()
+    schedule = _tiny_schedule(num_envs=4, rollout_length=8)
+
+    # First-update approx_kl == 0 with 1 epoch / 1 minibatch proves the acting
+    # System (hosts.py with POAM, ppo.py standalone) plays at the exact same
+    # capability_scale=0.353325 that update_learner trains on.
+    for with_poam in (False, True):
+        poam_cfg = (
+            POAMConfig(ed_hidden_dim=16, embed_dim=8, ed_epochs=1)
+            if with_poam
+            else None
+        )
+        cfg = _small_ppo(
+            rollout_length=8,
+            epochs=1,
+            minibatches=1,
+            agent_model=poam_cfg,
+            hypermarl=HyperMARLConfig(
+                enabled=True,
+                hypernet_hidden_dims=(16,),
+                strip_slices=tdm_hypermarl_strip_slices(),
+                capability_mode="fixed",
+                capability_scale=scale,
+            ),
+        )
+        collection, state = init_learner(
+            schedule=schedule,
+            seed=11,
+            prepared=prepared,
+            ppo=cfg,
+            method="ippo",
+        )
+        collected, rollout = collect_training_rollout(
+            collection, state.carry, length=8
+        )
+        _, result = update_learner(state, collected, rollout, ppo=cfg, method="ippo")
+        approx_kl = abs(float(np.asarray(result.metrics.approx_kl).ravel()[0]))
+        clip_frac = float(np.asarray(result.metrics.policy_clip_fraction).ravel()[0])
+        assert approx_kl <= 1e-6, (with_poam, approx_kl)
+        assert clip_frac == 0.0, (with_poam, clip_frac)
+
+        # Also verify acting System with scale=0.353325 differs from scale=1.0
+        # on identical weights, proving capability_scale is active at inference.
+        cfg_unit = _small_ppo(
+            rollout_length=8,
+            epochs=1,
+            minibatches=1,
+            agent_model=poam_cfg,
+            hypermarl=HyperMARLConfig(
+                enabled=True,
+                hypernet_hidden_dims=(16,),
+                strip_slices=tdm_hypermarl_strip_slices(),
+                capability_mode="fixed",
+                capability_scale=1.0,
+            ),
+        )
+        col_unit, _ = init_learner(
+            schedule=schedule,
+            seed=11,
+            prepared=prepared,
+            ppo=cfg_unit,
+            method="ippo",
+        )
+        _, rollout_unit = collect_training_rollout(
+            col_unit, state.carry, length=8
+        )
+        lp_scaled = np.asarray(
+            rollout.transitions.learning_outputs.log_prob, dtype=np.float32
+        )
+        lp_unit = np.asarray(
+            rollout_unit.transitions.learning_outputs.log_prob, dtype=np.float32
+        )
+        assert float(np.max(np.abs(lp_scaled - lp_unit))) > 1e-3, with_poam

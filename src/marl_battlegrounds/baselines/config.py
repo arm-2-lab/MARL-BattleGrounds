@@ -69,6 +69,7 @@ from marl_battlegrounds.baselines.agent_models.config import (
     read_bm_poam_config,
     read_hypermarl_config,
     saved_agent_model,
+    saved_hypermarl,
     validate_bm_poam_config,
     validate_hypermarl_config,
     validate_poam_config,
@@ -1098,7 +1099,8 @@ def saved_settings(settings: PPOConfig | QMIXConfig | PQNConfig) -> dict[str, ob
         ``critic_use_uncontrolled``, ``greedy_eval``, ``agent_model``,
         ``bm_poam``, and ``hypermarl``; QMIX and PQN
         ``reward_scale``; PQN ``normalization``) are left out while they hold
-        the value older runs used. So a run that does not use them saves the
+        the value older runs used (and inside ``hypermarl``, ``capability_scale``
+        is left out when ``1.0``). So a run that does not use them saves the
         same bytes as before they existed, and an older saved block compares
         equal to the record it reads back as.
 
@@ -1115,6 +1117,8 @@ def saved_settings(settings: PPOConfig | QMIXConfig | PQNConfig) -> dict[str, ob
         data["agent_model"] = saved_agent_model(
             settings.agent_model, serialize_settings=_plain_json_dict
         )
+    if isinstance(settings, PPOConfig) and settings.hypermarl is not None:
+        data["hypermarl"] = saved_hypermarl(settings.hypermarl)
     for name, value in _LATER_SETTING_DEFAULTS.get(type(settings), {}).items():
         if data[name] == value:
             del data[name]
@@ -1175,7 +1179,8 @@ def with_later_settings(
         ``greedy_eval``, ``agent_model``, ``bm_poam``, and ``hypermarl``;
         QMIX and PQN ``reward_scale``; PQN
         ``normalization``) set to the value older runs used, when the block
-        omits it. A block that states a value keeps it. So a block written
+        omits it (and inside ``hypermarl``, a missing ``capability_scale`` is
+        filled in as ``1.0``). A block that states a value keeps it. So a block written
         before the setting existed, one written by ``saved_settings`` and one stating
         the old default explicitly all compare equal to the full JSON form of the same
         settings record.
@@ -1184,7 +1189,15 @@ def with_later_settings(
     -----
     Host-only; block is not changed and nothing is validated here.
     """
-    return {**_LATER_SETTING_DEFAULTS.get(record, {}), **block}
+    merged = {**_LATER_SETTING_DEFAULTS.get(record, {}), **block}
+    if record is PPOConfig and isinstance(merged.get("hypermarl"), Mapping):
+        merged["hypermarl"] = {
+            **cast(Mapping[str, object], merged["hypermarl"]),
+            "capability_scale": cast(Mapping[str, object], merged["hypermarl"]).get(
+                "capability_scale", 1.0
+            ),
+        }
+    return merged
 
 
 DEFAULT_PPO_CONFIG = PPOConfig()
