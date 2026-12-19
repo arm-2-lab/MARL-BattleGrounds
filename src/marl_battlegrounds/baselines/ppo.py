@@ -804,9 +804,11 @@ class PPOMetrics(NamedTuple):
     ----------
     actor_loss : Array
         Float32 actor loss, including the configured entropy term. Under
-        grouped non-HAPPO sharing (``"class"`` or ``"none"``), this is the sum
-        of each present actor group's own mean objective (averaged across
-        nonempty gradient groups).
+        grouped non-HAPPO sharing (``"class"`` or ``"none"``), this is the
+        equal-weight mean over present actor groups of each group's own mean
+        objective (averaged across nonempty gradient groups), while gradients
+        differentiate the unscaled sum so every group divides only by its own
+        sample count.
     entropy : Array
         Float32 masked policy entropy in natural-log units, before its weight.
     value_loss : Array
@@ -820,6 +822,9 @@ class PPOMetrics(NamedTuple):
         existing loss forward pass before that minibatch's optimizer step.
     actor_grad_norm, critic_grad_norm : Array
         Float32 lengths after group averaging and before optimizer clipping.
+        Under grouped non-HAPPO sharing (``"class"`` or ``"none"``),
+        ``actor_grad_norm`` is the mean per-group global norm across active
+        actor groups, directly comparable to ``max_grad_norm``.
     target_mean, target_std : Array
         Float32 pooled eligible target moments in reward units. These are
         minibatch observations, not the running normalization statistics.
@@ -4882,8 +4887,18 @@ default="mappo"
         critic_count,
         critic_opt,
     )
+    reported_actor_loss = (
+        actor_loss / jnp.maximum(jnp.sum(present, axis=-1), 1).astype(actor_loss.dtype)
+        if present is not None and method != "happo"
+        else actor_loss
+    )
+    actor_grad_norm = (
+        optax.global_norm(actor_grads)
+        if present is None or method == "happo"
+        else _mean(jax.vmap(optax.global_norm)(actor_grads), jnp.any(present, axis=0))
+    )
     metrics = PPOMetrics(
-        average(actor_loss, actor_count),
+        average(reported_actor_loss, actor_count),
         average(entropy, actor_count),
         average(value_loss, critic_count),
         jnp.sum(actor_count),
@@ -4891,7 +4906,7 @@ default="mappo"
         average(kl, actor_count),
         average(policy_clip, actor_count),
         average(value_clip, critic_count),
-        optax.global_norm(actor_grads),
+        actor_grad_norm,
         optax.global_norm(critic_grads),
         target_mean,
         target_std,

@@ -789,8 +789,12 @@ def test_grouped_ppo_per_group_advantage_standardization_and_denominator(
     for leaf in jax.tree.leaves(_select_group(multi_grads, 3)):
         np.testing.assert_array_equal(np.asarray(leaf), 0.0)
 
-    solo_next, _ = ppo.update_minibatch(state, solo_batch, config, method=method)
-    multi_next, _ = ppo.update_minibatch(state, multi_batch, config, method=method)
+    solo_next, solo_metrics = ppo.update_minibatch(
+        state, solo_batch, config, method=method
+    )
+    multi_next, multi_metrics = ppo.update_minibatch(
+        state, multi_batch, config, method=method
+    )
     solo_state_0 = _select_group((solo_next.actor_params, solo_next.actor_opt_state), 0)
     multi_state_0 = _select_group(
         (multi_next.actor_params, multi_next.actor_opt_state), 0
@@ -801,6 +805,44 @@ def test_grouped_ppo_per_group_advantage_standardization_and_denominator(
         strict=True,
     ):
         np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-6)
+
+    # Logged actor_loss is mean over present actor groups (4 present in multi_batch);
+    # logged actor_grad_norm is mean per-group global norm across active groups.
+    np.testing.assert_allclose(
+        float(multi_metrics.actor_loss),
+        float(multi_loss[0]) / 4.0,
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    expected_gn = np.mean(
+        [
+            float(
+                jnp.sqrt(
+                    sum(
+                        jnp.sum(jnp.square(leaf))
+                        for leaf in jax.tree.leaves(_select_group(multi_grads, gid))
+                    )
+                )
+            )
+            for gid in (0, 1, 2, 4)
+        ]
+    )
+    np.testing.assert_allclose(
+        float(multi_metrics.actor_grad_norm), expected_gn, rtol=1e-5, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        float(solo_metrics.actor_grad_norm),
+        float(
+            jnp.sqrt(
+                sum(
+                    jnp.sum(jnp.square(leaf))
+                    for leaf in jax.tree.leaves(_select_group(solo_grads, 0))
+                )
+            )
+        ),
+        rtol=1e-5,
+        atol=1e-6,
+    )
 
     # Check multi-group scalar objective against an explicit NumPy per-group oracle.
     logits = ppo._actor_logits(state.actor_params, multi_g_batch, config, method=method)
