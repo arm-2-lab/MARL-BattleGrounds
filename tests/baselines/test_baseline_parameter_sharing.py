@@ -1,7 +1,8 @@
 """Check grouped actor models against independent original-network applications.
 
 Small encoded inputs prove routing, physical actor memory, reset-time class
-changes, unused groups, differentiated contractions and PQN's eligible-only
+changes, unused groups, per-group PPO advantage standardization and loss
+denominators, differentiated contractions and PQN's eligible-only
 normalization. Existing donor and registration tests protect the shared path.
 Grouped layers compute all five groups and keep each row's own result, on CPU
 and GPU alike; these checks prove correctness, including bitwise-identical
@@ -13,7 +14,7 @@ GPU cost.
 import dataclasses
 import functools
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import jax
 import jax.numpy as jnp
@@ -599,9 +600,14 @@ def test_grouped_updates_skip_complete_absent_states_and_start_fresh_groups(
         expected_params = initial.actor_params
         expected_opt = initial.actor_opt_state
         optimizer = ppo._optimizers(config)[0]
+        # Group 0 appears in gradient groups 0 and 1; group 3 only in gradient group 1.
+        expected_group_grads = {
+            0: _select_group(averaged, 0),
+            3: _select_group(gradients[1], 3),
+        }
         for group in (0, 3):
             delta, opt = optimizer.update(
-                _select_group(averaged, group),
+                expected_group_grads[group],
                 _select_group(initial.actor_opt_state, group),
                 _select_group(initial.actor_params, group),
             )
@@ -679,3 +685,174 @@ def test_grouped_select_matches_indexed_forward_bitwise() -> None:
     ln_actual = ppo._select_group(ln_norm[..., None, :] * scale + norm_bias, flat_g)
     ln_legacy = ln_norm * scale[flat_g] + norm_bias[flat_g]
     np.testing.assert_array_equal(np.asarray(ln_actual), np.asarray(ln_legacy))
+
+
+@pytest.mark.parametrize(
+    ("sharing", "method"),
+    [("class", "mappo"), ("class", "ff_ippo"), ("none", "mappo")],
+)
+def test_grouped_ppo_per_group_advantage_standardization_and_denominator(
+    sharing: Literal["class", "none"], method: str
+) -> None:
+    recurrent = method == "mappo"
+    width = 128
+    actor_model = ppo.RecurrentActor() if recurrent else ppo.FeedForwardActor()
+    critic_model = ppo.RecurrentValueNet() if recurrent else ppo.FeedForwardValueNet()
+    x = jax.random.normal(jax.random.key(101), (3, 4, 5, 8), jnp.float32)
+    mask = jax.random.uniform(jax.random.key(102), (3, 4, 5, 198)) > 0.35
+    mask = mask.at[..., 0].set(True)
+    actions = jnp.zeros((3, 4, 5), jnp.int32)
+    starts = jnp.zeros((3, 4, 5), jnp.bool_).at[0].set(True)
+    real = jnp.ones((3, 4, 5), jnp.bool_)
+    memory: Tree = jnp.zeros((4, 5, width)) if recurrent else ()
+
+    def _init_actor(k: Array) -> Tree:
+        if recurrent:
+            return actor_model.init(
+                k, jnp.zeros((1, 5, width)), x[:1, :1], starts[:1, :1], real[:1, :1]
+            )
+        return actor_model.init(k, x[:1, :1])
+
+    variables = jax.vmap(_init_actor)(jax.random.split(jax.random.key(103), 5))
+    critic = (
+        critic_model.init(jax.random.key(104), memory, x, starts, real)
+        if recurrent
+        else critic_model.init(jax.random.key(104), x)
+    )
+    config = ppo.PPOConfig(
+        parameter_sharing=sharing,
+        groups=1,
+        value_normalization=False,
+        entropy_coefficient=0.02,
+    )
+    actor_opt, critic_opt = ppo._optimizers(config)
+    state = ppo.PPOTrainState(
+        variables,
+        critic,
+        jax.vmap(actor_opt.init)(variables),
+        critic_opt.init(critic),
+    )
+    if sharing == "class":
+        groups = jnp.broadcast_to(
+            jnp.asarray([0, 1, 2, 0, 4], dtype=jnp.int32), (3, 4, 5)
+        )
+        batch_group: Array | None = groups[None]
+    else:
+        groups = jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), (3, 4, 5))
+        batch_group = None
+
+    base_adv = jax.random.normal(jax.random.key(105), (3, 4, 5), jnp.float32)
+    solo_samples = groups == 0
+    # Other groups carry huge shifted/scaled advantages and unequal row counts.
+    multi_samples = (groups == 0) | (groups == 1) | (groups == 2) | (groups == 4)
+    multi_adv = jnp.where(groups == 0, base_adv, base_adv * 1000.0 + 500.0)
+
+    def _make_batch(samples: Array, adv: Array) -> ppo.PPOMinibatch:
+        return ppo.PPOMinibatch(
+            x[None],
+            x[None],
+            mask[None],
+            actions[None],
+            jnp.full((1, 3, 4, 5), -jnp.log(198.0), jnp.float32),
+            jnp.zeros((1, 3, 4, 5), jnp.float32),
+            adv[None],
+            jnp.zeros((1, 3, 4, 5), jnp.float32),
+            starts[None],
+            real[None],
+            samples[None],
+            jnp.zeros((1, 3, 4, 5), jnp.bool_),
+            memory[None] if recurrent else (),
+            memory[None] if recurrent else (),
+            batch_group,
+        )
+
+    solo_batch = _make_batch(solo_samples, base_adv)
+    multi_batch = _make_batch(multi_samples, multi_adv)
+
+    take0 = functools.partial(jnp.take, indices=0, axis=0)
+    solo_g_batch: ppo.PPOMinibatch = jax.tree.map(take0, solo_batch)
+    multi_g_batch: ppo.PPOMinibatch = jax.tree.map(take0, multi_batch)
+    _, solo_grads = jax.value_and_grad(ppo._actor_loss, has_aux=True)(
+        state.actor_params, solo_g_batch, config, method=method
+    )
+    multi_loss, multi_grads = jax.value_and_grad(ppo._actor_loss, has_aux=True)(
+        state.actor_params, multi_g_batch, config, method=method
+    )
+
+    for a, b in zip(
+        jax.tree.leaves(_select_group(solo_grads, 0)),
+        jax.tree.leaves(_select_group(multi_grads, 0)),
+        strict=True,
+    ):
+        np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-6)
+    # Absent group 3 must receive exact zero gradients.
+    for leaf in jax.tree.leaves(_select_group(multi_grads, 3)):
+        np.testing.assert_array_equal(np.asarray(leaf), 0.0)
+
+    solo_next, _ = ppo.update_minibatch(state, solo_batch, config, method=method)
+    multi_next, _ = ppo.update_minibatch(state, multi_batch, config, method=method)
+    solo_state_0 = _select_group((solo_next.actor_params, solo_next.actor_opt_state), 0)
+    multi_state_0 = _select_group(
+        (multi_next.actor_params, multi_next.actor_opt_state), 0
+    )
+    for a, b in zip(
+        jax.tree.leaves(solo_state_0),
+        jax.tree.leaves(multi_state_0),
+        strict=True,
+    ):
+        np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-6)
+
+    # Check multi-group scalar objective against an explicit NumPy per-group oracle.
+    logits = ppo._actor_logits(state.actor_params, multi_g_batch, config, method=method)
+    logp = np.asarray(ppo.action_log_prob(logits, multi_g_batch.action_mask, actions))
+    ent = np.asarray(ppo.action_entropy(logits, multi_g_batch.action_mask))
+    ratio = np.exp(logp - np.asarray(multi_g_batch.old_log_prob))
+    clipped = np.clip(ratio, 1 - config.clip_epsilon, 1 + config.clip_epsilon)
+    adv_np = np.asarray(multi_adv)
+    groups_np = np.asarray(groups)
+    samples_np = np.asarray(multi_samples)
+    expected_loss = 0.0
+    for gid in range(5):
+        m = samples_np & (groups_np == gid)
+        if not np.any(m):
+            continue
+        ag = adv_np[m]
+        sg = (ag - ag.mean()) / (ag.std() + 1e-8)
+        surr = np.minimum(ratio[m] * sg, clipped[m] * sg)
+        expected_loss += -surr.mean() - config.entropy_coefficient * ent[m].mean()
+    np.testing.assert_allclose(
+        float(multi_loss[0]), expected_loss, rtol=1e-5, atol=1e-6
+    )
+
+    # With groups=2, a group present in only one gradient group must not be diluted
+    # by the other gradient group even when other groups are active there.
+    config_g2 = dataclasses.replace(config, groups=2)
+    g2_samples = jnp.stack([multi_samples, multi_samples & (groups != 4)], axis=0)
+    g2_batch = ppo.PPOMinibatch(
+        jnp.repeat(x[None], 2, axis=0),
+        jnp.repeat(x[None], 2, axis=0),
+        jnp.repeat(mask[None], 2, axis=0),
+        jnp.repeat(actions[None], 2, axis=0),
+        jnp.repeat(jnp.full((1, 3, 4, 5), -jnp.log(198.0), jnp.float32), 2, axis=0),
+        jnp.zeros((2, 3, 4, 5), jnp.float32),
+        jnp.repeat(multi_adv[None], 2, axis=0),
+        jnp.zeros((2, 3, 4, 5), jnp.float32),
+        jnp.repeat(starts[None], 2, axis=0),
+        jnp.repeat(real[None], 2, axis=0),
+        g2_samples,
+        jnp.zeros((2, 3, 4, 5), jnp.bool_),
+        jnp.repeat(memory[None], 2, axis=0) if recurrent else (),
+        jnp.repeat(memory[None], 2, axis=0) if recurrent else (),
+        None if batch_group is None else jnp.repeat(batch_group, 2, axis=0),
+    )
+    g2_next, _ = ppo.update_minibatch(state, g2_batch, config_g2, method=method)
+    for a, b in zip(
+        jax.tree.leaves(
+            _select_group((multi_next.actor_params, multi_next.actor_opt_state), 4)
+        ),
+        jax.tree.leaves(
+            _select_group((g2_next.actor_params, g2_next.actor_opt_state), 4)
+        ),
+        strict=True,
+    ):
+        np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-6)

@@ -409,22 +409,31 @@ def test_weighted_surrogate_matches_numpy() -> None:
     plain, _ = ppo._actor_loss_with_metrics(learner.actor_params, group, CONFIG)
     logits = ppo._actor_logits(learner.actor_params, group, CONFIG, method="mappo")
     logp = np.asarray(action_log_prob(logits, group.action_mask, group.actions))
+    ent_rows = np.asarray(ppo.action_entropy(logits, group.action_mask))
     samples = np.asarray(group.actor_samples)
     advantages = np.asarray(group.advantages)
-    mean = advantages[samples].mean()
-    standardized = (advantages - mean) / (advantages[samples].std() + 1e-8)
+    assert group.actor_group is not None
+    actor_groups = np.asarray(group.actor_group)
     ratio = np.exp(logp - np.asarray(group.old_log_prob))
     clipped = np.clip(ratio, 0.8, 1.2)
-    surrogate = np.minimum(ratio * standardized, clipped * standardized)
-    expected = -(np.asarray(weight) * surrogate)[samples].mean()
-    np.testing.assert_allclose(
-        float(loss) + CONFIG.entropy_coefficient * float(entropy), expected, rtol=1e-4
-    )
-    np.testing.assert_allclose(
-        float(plain) + CONFIG.entropy_coefficient * float(entropy),
-        -surrogate[samples].mean(),
-        rtol=1e-4,
-    )
+    weight_np = np.asarray(weight)
+    expected_weighted = 0.0
+    expected_plain = 0.0
+    for gid in range(5):
+        mask = samples & (actor_groups == gid)
+        if not np.any(mask):
+            continue
+        adv_g = advantages[mask]
+        std_g = (adv_g - adv_g.mean()) / (adv_g.std() + 1e-8)
+        surr_g = np.minimum(ratio[mask] * std_g, clipped[mask] * std_g)
+        ent_g = ent_rows[mask].mean()
+        expected_weighted += -(weight_np[mask] * surr_g).mean() - (
+            CONFIG.entropy_coefficient * ent_g
+        )
+        expected_plain += -surr_g.mean() - CONFIG.entropy_coefficient * ent_g
+    np.testing.assert_allclose(float(loss), expected_weighted, rtol=1e-4)
+    np.testing.assert_allclose(float(plain), expected_plain, rtol=1e-4)
+    np.testing.assert_allclose(float(entropy), ent_rows[samples].mean(), rtol=1e-5)
     # Shifted and scaled, so standardizing them again would change the loss.
     shifted = 3.0 * advantages + 1.0
     happo, (happo_entropy, _, _) = ppo._actor_loss_with_metrics(

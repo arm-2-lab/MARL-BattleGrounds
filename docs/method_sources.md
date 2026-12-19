@@ -64,7 +64,7 @@ print(QMIXConfig().reward_scale, QMIXConfig().spawn_frame)                      
 | Illegal actions masked with negative infinity | QMIX, PQN-VDN | The greedy choice is always legal; ties go to the lowest legal index. |
 | Memory resets only when a new game starts | Recurrent | Death and respawn are temporary here, so memory carries through them. |
 | A real ending stops bootstrapping; a rollout cutoff does not | All | A time-limit draw is a real ending; a block edge is not. |
-| `parameter_sharing` `"class"` and `"none"`; learner slots beside frozen partners | All | Per-class or per-slot actors and partial teams. |
+| `parameter_sharing` `"class"` and `"none"`; learner slots beside frozen partners | All | Per-class or per-slot actors and partial teams; each PPO actor group trains on its own standardized advantages and its own loss average (HAPPO standardizes once over all). |
 | Training loop, checkpoints (Orbax), validation and recording are ours | All | One owner for each job across all six learners. |
 | GPU autotuning off for built-in training compilations | All | Fixed kernel choices remove one cause of run-to-run differences. |
 | Inactive slots and padding left out; dead agents train only the critic; empty groups add nothing | PPO | A dead agent's forced "stay" carries no policy signal; an optimizer with no samples is skipped. |

@@ -557,6 +557,9 @@ class PPOConfig:
         Share actor weights across everyone, within each class, or not between
         physical slots. Grouped modes have five parameter groups. Actor memory
         remains separate per physical slot; the critic keeps its existing rule.
+        In grouped modes each actor group standardizes its own advantages and
+        averages its own policy and entropy losses; HAPPO standardizes once
+        over every actor.
     value_normalization : bool, default=True
         Train the critic on normalized reward targets using one learner-owned
         moving average. GAE still uses reward units; actor inputs and exports

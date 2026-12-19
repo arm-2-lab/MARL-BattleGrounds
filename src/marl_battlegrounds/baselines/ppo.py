@@ -716,9 +716,13 @@ class PPOMinibatch(NamedTuple):
     advantages, targets : Array
         Float32 (G,T,E,5) fixed advantages and targets in reward units. The
         exception is "happo": its advantages arrive already standardized over
-        the whole batch by update_ppo, and the loss uses them as given; for every
-        other method the loss standardizes each group's advantages. The update
-        normalizes targets after refreshing statistics; callers supply raw targets.
+        the whole batch by update_ppo, and the loss uses them as given; for
+        shared-parameter methods ("all") the loss standardizes each gradient
+        group's advantages together, and for grouped non-HAPPO sharing
+        ("class", "none") the loss standardizes advantages and averages the
+        policy and entropy objectives separately within each actor group. The
+        update normalizes targets after refreshing statistics; callers supply
+        raw targets.
     episode_start, valid : Array
         Boolean (G,T,E,5) decision-epoch reset and real-transition masks.
     actor_samples, critic_samples : Array
@@ -799,7 +803,10 @@ class PPOMetrics(NamedTuple):
     Attributes
     ----------
     actor_loss : Array
-        Float32 actor loss, including the configured entropy term.
+        Float32 actor loss, including the configured entropy term. Under
+        grouped non-HAPPO sharing (``"class"`` or ``"none"``), this is the sum
+        of each present actor group's own mean objective (averaged across
+        nonempty gradient groups).
     entropy : Array
         Float32 masked policy entropy in natural-log units, before its weight.
     value_loss : Array
@@ -2004,8 +2011,9 @@ def _update_actor_groups(
 
     Parameter, gradient and optimizer leaves carry a leading axis of five;
     present is bool (5,). The optimizer owns each group's clipping, moments and
-    counts. An absent group retains every leaf exactly. This function does not
-    change a joint loss, its normalization, or any run-wide clock.
+    counts. An absent group retains every leaf exactly. Each group's gradient
+    comes from its own per-group objective and gradient-group average; this
+    function does not alter that gradient or any run-wide clock.
     """
 
     def one(
@@ -4124,17 +4132,22 @@ def _actor_loss_with_metrics(
 
     params is the actor variable tree for the selected sharing mode. batch is
     one PPOMinibatch gradient group, with no leading G axis. config fixes
-    clipping and the entropy weight. Standardize only that group's eligible
-    advantages (``_standardized``), except for method "happo": update_ppo has
-    already standardized HAPPO's advantages once over every actor, as HARL's
-    per-agent mode does, so they are used as given. The clipped surrogate is
-    _policy_loss's: when batch.actor_weight is set (HAPPO), each row's clipped
-    surrogate is multiplied by its fixed weight; entropy is not weighted. Return
-    the loss, which includes entropy's coefficient, and a tuple (entropy,
-    sampled KL, ratio clip fraction); all four are float32 scalars. Entropy and
-    KL use natural-log units. method defaults to
-    mappo and selects a recurrent (T,E,5) or feedforward (Q,5) sample layout.
-    The actor call samples no actions and changes no parameters or input arrays.
+    clipping and the entropy weight. For ``parameter_sharing == "all"``,
+    standardize that gradient group's eligible advantages together
+    (``_standardized``); for grouped non-HAPPO sharing (``"class"`` or
+    ``"none"``), standardize advantages and average the clipped policy and
+    entropy losses separately per actor group and sum across present groups so
+    each group's gradient equals its own mean objective; for method ``"happo"``,
+    update_ppo has already standardized advantages once over every actor, as
+    HARL's per-agent mode does, so they are used as given. The clipped
+    surrogate is _policy_loss's: when batch.actor_weight is set (HAPPO), each
+    row's clipped surrogate is multiplied by its fixed weight; entropy is not
+    weighted. Return the loss, which includes entropy's coefficient, and a
+    tuple (entropy, sampled KL, ratio clip fraction); all four are float32
+    scalars. Entropy and KL use natural-log units (averaged over all eligible
+    actor samples). method defaults to mappo and selects a recurrent (T,E,5) or
+    feedforward (Q,5) sample layout. The actor call samples no actions and
+    changes no parameters or input arrays.
     """
     logits = _actor_logits(
         params,
@@ -4252,30 +4265,26 @@ def _actor_loss_from_logits(
         Static PPO clipping and entropy-bonus coefficients.
     method : str
         Static PPO method name. ``"happo"`` uses ``batch.advantages`` as given;
-        all other methods standardize advantages over ``batch.actor_samples``.
+        other methods standardize advantages over ``batch.actor_samples`` when
+        ``config.parameter_sharing == "all"``, or separately per actor group
+        (``0..4``) when ``config.parameter_sharing`` is ``"class"`` or
+        ``"none"``.
 
     Returns
     -------
     tuple[Array, tuple[Array, Array, Array]]
-        Scalar float32 objective ``policy - entropy_coefficient * entropy`` and
-        diagnostics ``(entropy, approx_kl, clip_fraction)`` in natural-log units.
+        Scalar float32 objective (``policy - entropy_coefficient * entropy``
+        for shared/HAPPO, or the sum over present actor groups of each group's
+        own ``policy_k - entropy_coefficient * entropy_k`` for grouped
+        non-HAPPO sharing so every group's gradient divides only by its own
+        sample count) and diagnostics ``(entropy, approx_kl, clip_fraction)``
+        in natural-log units averaged over all eligible samples.
     """
     logp = action_log_prob(logits, batch.action_mask, batch.actions)
-    advantages = (
-        batch.advantages
-        if method == "happo"
-        else _standardized(batch.advantages, batch.actor_samples, epsilon=1e-8)
-    )
     log_ratio = logp - batch.old_log_prob
     ratio = jnp.exp(log_ratio)
-    policy = _policy_loss(
-        log_ratio,
-        advantages,
-        batch.actor_weight,
-        batch.actor_samples,
-        config.clip_epsilon,
-    )
-    entropy = _mean(action_entropy(logits, batch.action_mask), batch.actor_samples)
+    ent_rows = action_entropy(logits, batch.action_mask)
+    entropy = _mean(ent_rows, batch.actor_samples)
     diagnostics = (
         entropy,
         _mean((ratio - 1) - log_ratio, batch.actor_samples),
@@ -4283,6 +4292,43 @@ def _actor_loss_from_logits(
             (jnp.abs(ratio - 1) > config.clip_epsilon).astype(jnp.float32),
             batch.actor_samples,
         ),
+    )
+    groups = (
+        None
+        if method == "happo"
+        else _batch_actor_groups(
+            config.parameter_sharing,
+            None
+            if batch.actor_group is None
+            else jnp.broadcast_to(batch.actor_group, batch.actions.shape),
+            batch.actions.shape,
+        )
+    )
+    if groups is not None:
+
+        def group_loss(group: Array) -> Array:
+            """Return one actor group's own clipped policy loss minus its entropy."""
+            samples = batch.actor_samples & (groups == group)
+            advantages = _standardized(batch.advantages, samples, epsilon=1e-8)
+            policy = _policy_loss(
+                log_ratio, advantages, batch.actor_weight, samples, config.clip_epsilon
+            )
+            return policy - config.entropy_coefficient * _mean(ent_rows, samples)
+
+        losses = jax.vmap(group_loss)(jnp.arange(5, dtype=jnp.int32))
+        return jnp.sum(losses), diagnostics
+
+    advantages = (
+        batch.advantages
+        if method == "happo"
+        else _standardized(batch.advantages, batch.actor_samples, epsilon=1e-8)
+    )
+    policy = _policy_loss(
+        log_ratio,
+        advantages,
+        batch.actor_weight,
+        batch.actor_samples,
+        config.clip_epsilon,
     )
     return policy - config.entropy_coefficient * entropy, diagnostics
 
@@ -4476,17 +4522,19 @@ default="mappo"
     Notes
     -----
     Advantages, targets and old behavior values are fixed learner data; gradients
-    do not flow into batch. Each group standardizes its own eligible advantages,
-    except under "happo": there the caller must pass advantages already
-    standardized over the whole batch, as update_ppo does, and they are used as
-    given.
-    Nonempty groups have equal gradient weight even when sample counts differ;
-    empty groups do not dilute that average. These PPO gradient groups are
-    separate from actor parameter groups. Class and slot modes preserve this
-    loss and averaging, then clip and apply each parameter group's independent
-    optimizer. A parameter group with no eligible actor sample stays unchanged.
-    The all-empty actor and critic branches separately skip their network and
-    optimizer work.
+    do not flow into batch. Under shared parameters (``"all"``), each gradient
+    group standardizes its own eligible advantages; under ``"happo"``, the caller
+    must pass advantages already standardized over the whole batch, as
+    ``update_ppo`` does, and they are used as given; under grouped non-HAPPO
+    sharing (``"class"`` or ``"none"``), each actor parameter group standardizes
+    its own eligible advantages and averages its own policy and entropy losses
+    strictly over its own rows within each gradient group.
+    Nonempty gradient groups have equal gradient weight even when sample counts
+    differ; empty groups do not dilute that average. Under ``"class"`` and
+    ``"none"``, each actor parameter group averages only over the gradient groups
+    that hold its own rows, then clips and applies its independent optimizer. A
+    parameter group with no eligible actor sample stays unchanged. The all-empty
+    actor and critic branches separately skip their network and optimizer work.
 
     Finite data, compatible parameter shapes and legal recorded actions are
     caller preconditions. Inputs remain unchanged. This supports jit with static
@@ -4756,18 +4804,32 @@ default="mappo"
     def average(tree: Tree, counts: Array) -> Tree:
         """Weight nonempty groups equally before optimizer clipping."""
         present = counts > 0
-        weights = present.astype(jnp.float32) / jnp.maximum(jnp.sum(present), 1)
+        weights = present.astype(jnp.float32) / jnp.maximum(jnp.sum(present, axis=0), 1)
 
         def average_leaf(value: Array) -> Array:
             """Reduce one leaf's leading group axis with the shared weights."""
             return jnp.sum(
-                value * weights.reshape((weights.size,) + (1,) * (value.ndim - 1)),
+                value
+                * weights.reshape(weights.shape + (1,) * (value.ndim - weights.ndim)),
                 axis=0,
             )
 
         return jax.tree.map(average_leaf, tree)
 
-    actor_grads = average(actor_grads, actor_count)
+    groups = _batch_actor_groups(
+        config.parameter_sharing,
+        None
+        if batch.actor_group is None
+        else jnp.broadcast_to(batch.actor_group, batch.actions.shape),
+        batch.actions.shape,
+    )
+    # Each actor group averages only over the gradient groups that hold its rows.
+    present = (
+        None
+        if groups is None
+        else jax.vmap(_actor_group_presence)(groups, batch.actor_samples)
+    )
+    actor_grads = average(actor_grads, actor_count if present is None else present)
     critic_grads = average(critic_grads, critic_count)
     if gate is not None:
         actor_grads = _with_gate_gradient(
@@ -4797,14 +4859,7 @@ default="mappo"
             tuple[Tree, Tree], jax.lax.cond(jnp.any(counts > 0), apply, keep, None)
         )
 
-    groups = _batch_actor_groups(
-        config.parameter_sharing,
-        None
-        if batch.actor_group is None
-        else jnp.broadcast_to(batch.actor_group, batch.actions.shape),
-        batch.actions.shape,
-    )
-    if groups is None:
+    if present is None:
         actor, actor_state = update(
             state.actor_params,
             state.actor_opt_state,
@@ -4813,9 +4868,12 @@ default="mappo"
             actor_opt,
         )
     else:
-        present = _actor_group_presence(groups, batch.actor_samples)
         actor, actor_state = _update_actor_groups(
-            state.actor_params, state.actor_opt_state, actor_grads, present, actor_opt
+            state.actor_params,
+            state.actor_opt_state,
+            actor_grads,
+            jnp.any(present, axis=0),
+            actor_opt,
         )
     critic, critic_state = update(
         state.critic_params,
