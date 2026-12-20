@@ -11,8 +11,11 @@ exact float64 values of ``boundary_mode="bootstrap_last"`` at truncating horizon
 under ``boundary_mode="zero"``; verifies mid-chunk episode-reset isolation in
 both ``compute_truncated_td_lambda_returns`` and ``shape_other_agent_rewards``;
 verifies ``annealed_coefficient`` feeding ``shape_other_agent_rewards`` inside
-``jax.jit``; verifies the traced value-clipping radius and the refused ones (a
-Python bool is no radius);
+``jax.jit``; compares padded shaped rewards with a NumPy loop over the real
+steps, with moments guarded at zero and one real value, checks that float32 values
+stay float32 in x64 mode and that no four-dimensional array is built; verifies
+the refused ``exp`` schedule that ends at 0, the traced value-clipping radius, and
+the refused ``valid`` masks and radii (a Python bool is no radius);
 checks non-vacuous compiled-HLO elimination via one shared entry
 point; verifies zero imports from ``marl_battlegrounds.core``; and runs real
 ``monkeypatch`` code mutations verifying parity failures >= 100x.
@@ -738,14 +741,14 @@ def test_code_level_monkeypatch_mutations_fail_parity_by_100x(
         assert float(np.max(np.abs(np.asarray(targ_m2) - expected_rev1))) >= 100 * 1e-6
         monkeypatch.setattr(bm_poam, "truncated_td_lambda_weights", orig_weights)
 
-        # M3: mutate jnp.std inside shape_other_agent_rewards to drop ddof=1.
-        orig_std = jnp.std
+        # M3: undo the ddof=1 divisor inside shape_other_agent_rewards.
+        orig_sqrt = jnp.sqrt
+        copies = v_cur.size * v_cur.shape[-1]
 
-        def _mut_std(a: jax.Array, *args: object, **kwargs: object) -> jax.Array:
-            del args, kwargs
-            return orig_std(a, ddof=0)
+        def _mut_sqrt(variance: jax.Array) -> jax.Array:
+            return orig_sqrt(variance * (copies - 1) / copies)
 
-        monkeypatch.setattr(bm_poam.jnp, "std", _mut_std)
+        monkeypatch.setattr(bm_poam.jnp, "sqrt", _mut_sqrt)
         shaped_m3 = shape_other_agent_rewards(
             tr_j,
             v_raw,
@@ -759,7 +762,7 @@ def test_code_level_monkeypatch_mutations_fail_parity_by_100x(
             average_value_diff=False,
         )
         assert float(np.max(np.abs(np.asarray(shaped_m3) - expected_std))) >= 100 * 1e-6
-        monkeypatch.setattr(bm_poam.jnp, "std", orig_std)
+        monkeypatch.setattr(bm_poam.jnp, "sqrt", orig_sqrt)
 
         # M4: mutate _expand_mask to ignore ended in shape_other_agent_rewards.
         orig_expand = bm_poam._expand_mask  # pyright: ignore[reportPrivateUsage]
@@ -793,6 +796,183 @@ def test_code_level_monkeypatch_mutations_fail_parity_by_100x(
         )
         assert float(np.max(np.abs(np.asarray(s_a[2] - s_b[2])))) >= 100 * 1e-6
         monkeypatch.setattr(bm_poam, "_expand_mask", orig_expand)
+
+
+def _numpy_shaped_rewards(
+    rewards: np.ndarray,
+    values: np.ndarray,
+    ended: np.ndarray,
+    final_values: np.ndarray,
+    mask: np.ndarray,
+    final_mask: np.ndarray,
+    valid: np.ndarray,
+    *,
+    gamma: float,
+    coef: float,
+    standardize: bool,
+    average: bool,
+) -> np.ndarray:
+    steps, games, agents = values.shape
+    after = np.full((steps, games), steps)
+    for t in range(steps):
+        for b in range(games):
+            later = [u for u in range(t + 1, steps) if valid[u, b]]
+            after[t, b] = later[0] if later else steps
+    all_values = np.concatenate([values, final_values[None]])
+    all_masks = np.concatenate([mask, final_mask[None]]).astype(np.float64)
+    now, succ = values, all_values[after, np.arange(games)]
+    if standardize:
+        moments: list[np.ndarray] = []
+        for x in (now, succ):
+            copies = np.repeat(x[valid], agents)
+            spread = copies.std(ddof=1) if copies.size > 1 else 0.0
+            moments.append((x - copies.mean()) / (spread + 1e-5))
+        now, succ = moments
+    out = np.zeros_like(values)
+    for i in range(agents):
+        others = [j for j in range(agents) if j != i]
+        held = (now * mask)[..., others].sum(-1)
+        next_held = (succ * all_masks[after, np.arange(games)])[..., others].sum(-1)
+        diff = held - gamma * (1.0 - ended) * next_held
+        out[..., i] = rewards[..., 0] + coef * diff / (agents if average else 1)
+    return out
+
+
+def _padded_rollout() -> dict[str, np.ndarray]:
+    rng = np.random.default_rng(5)
+    steps, games, agents = 6, 4, 3
+    valid = np.ones((steps, games), dtype=bool)
+    valid[4:, 1] = False  # padded after its fourth step
+    valid[2:4, 2] = False  # a gap between two real stretches
+    valid[1:, 3] = False  # one real step
+    ended = np.zeros((steps, games), dtype=bool)
+    ended[2, 0] = True
+    return {
+        "rewards": rng.normal(size=(steps, games, 1)),
+        "values": rng.normal(size=(steps, games, agents)),
+        "ended": ended,
+        "final_values": rng.normal(size=(games, agents)),
+        "mask": rng.random((steps, games, agents)) > 0.2,
+        "final_mask": np.ones((games, agents), dtype=bool),
+        "valid": valid,
+    }
+
+
+def _shaped(
+    data: Mapping[str, np.ndarray], *, standardize: bool = False, average: bool = False
+) -> jax.Array:
+    fields = ("rewards", "values", "ended", "final_values", "mask", "final_mask")
+    return shape_other_agent_rewards(
+        *(jnp.asarray(data[name]) for name in fields),
+        valid=jnp.asarray(data["valid"]),
+        gamma=0.9,
+        shaped_reward_coef=0.5,
+        standardize_values=standardize,
+        average_value_diff=average,
+    )
+
+
+@pytest.mark.parametrize("standardize", [False, True])
+@pytest.mark.parametrize("average", [False, True])
+@pytest.mark.parametrize("x64", [False, True])
+def test_padded_shaped_rewards_match_a_loop_over_real_steps(
+    standardize: bool, average: bool, x64: bool
+) -> None:
+    data = _padded_rollout()
+    valid = data["valid"]
+    expected = _numpy_shaped_rewards(
+        **data, gamma=0.9, coef=0.5, standardize=standardize, average=average
+    )
+    with jax.enable_x64(x64):
+        got = np.asarray(_shaped(data, standardize=standardize, average=average))
+        np.testing.assert_allclose(
+            got[valid], expected[valid], rtol=0, atol=1e-12 if x64 else 1e-5
+        )
+        moved = {name: value.copy() for name, value in data.items()}
+        for name in ("rewards", "values"):
+            moved[name][~valid] = 1e6
+        moved["mask"][~valid] = True
+        again = np.asarray(_shaped(moved, standardize=standardize, average=average))
+        np.testing.assert_array_equal(again[valid], got[valid])
+
+
+@pytest.mark.parametrize("standardize", [False, True])
+def test_full_rollout_gives_the_same_rewards_with_and_without_valid(
+    standardize: bool,
+) -> None:
+    data = _padded_rollout()
+    data["valid"] = np.ones_like(data["valid"])
+    with jax.enable_x64(True):
+        fields = ("rewards", "values", "ended", "final_values", "mask", "final_mask")
+        without = shape_other_agent_rewards(
+            *(jnp.asarray(data[name]) for name in fields),
+            gamma=0.9,
+            shaped_reward_coef=0.5,
+            standardize_values=standardize,
+        )
+        np.testing.assert_allclose(
+            np.asarray(_shaped(data, standardize=standardize)),
+            np.asarray(without),
+            rtol=0,
+            atol=1e-12,
+        )
+
+
+@pytest.mark.parametrize("agents", [1, 3])
+@pytest.mark.parametrize("real_steps", [0, 1])
+def test_standardized_shaping_stays_finite_with_at_most_one_real_step(
+    agents: int, real_steps: int
+) -> None:
+    data = _padded_rollout()
+    data["values"] = data["values"][..., :agents]
+    data["final_values"] = data["final_values"][..., :agents]
+    data["mask"] = data["mask"][..., :agents]
+    data["final_mask"] = data["final_mask"][..., :agents]
+    data["valid"] = np.zeros_like(data["valid"])
+    data["valid"][:real_steps, 0] = True
+    got = np.asarray(_shaped(data, standardize=True))
+    assert np.isfinite(got).all()
+    if agents == 1:
+        np.testing.assert_allclose(got, data["rewards"], atol=1e-6)
+
+
+def test_shaping_keeps_32_bit_values_32_bit_in_x64_mode() -> None:
+    data = {
+        name: x.astype(np.float32) if x.dtype == np.float64 else x
+        for name, x in _padded_rollout().items()
+    }
+    assert data["values"].dtype == data["rewards"].dtype == np.float32
+    shaped: list[np.ndarray] = []
+    for x64 in (False, True):
+        with jax.enable_x64(x64):
+            shaped.append(np.asarray(_shaped(data, standardize=True, average=True)))
+    assert shaped[0].dtype == shaped[1].dtype == np.float32
+    np.testing.assert_allclose(shaped[0], shaped[1], rtol=0, atol=1e-6)
+
+
+def test_shaping_builds_no_four_dimensional_array_and_checks_valid() -> None:
+    data = _padded_rollout()
+
+    def shaped(values: jax.Array) -> jax.Array:
+        return _shaped({**data, "values": cast(Any, values)}, standardize=True)
+
+    jaxpr = str(jax.make_jaxpr(shaped)(jnp.asarray(data["values"], jnp.float32)))
+    assert "[6,4,3]" in jaxpr
+    assert "[6,4,3,3]" not in jaxpr
+    whole, real = data["valid"], data["valid"].astype(np.float32)
+    for wrong in (whole[:-1], whole[..., None], real, real.astype(np.int32)):
+        with pytest.raises(ValueError, match="valid must be Boolean with shape"):
+            _shaped({**data, "valid": wrong})
+
+
+def test_exp_schedule_refuses_an_end_of_zero() -> None:
+    with pytest.raises(ValueError, match="'exp' needs end > 0"):
+        annealed_coefficient(0.5, start=0.5, end=0.0, schedule="exp")
+    for start, schedule in ((0.0, "exp"), (0.5, "linear"), (0.5, "cosine")):
+        last = annealed_coefficient(
+            1.0, start=start, end=0.0, schedule=cast(Any, schedule)
+        )
+        assert float(last) == pytest.approx(0.0, abs=1e-6)
 
 
 def test_efficiency_loss_takes_a_traced_clip_radius_and_checks_a_number() -> None:

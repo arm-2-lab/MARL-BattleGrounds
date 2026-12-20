@@ -33,7 +33,7 @@ NAHT PPO hosts:
     ``capability_scale=1.0``.
 11. SM-POAM inside a whole PPO update: value clipping centered on the rollout's
     raw values in every minibatch, with a radius scaled by the running value
-    deviation.
+    deviation, and padding rows that change no learned parameter.
 """
 
 from __future__ import annotations
@@ -1264,6 +1264,53 @@ def test_sm_poam_with_value_normalization_needs_the_raw_rollout_values() -> None
         patch.setattr(ppo, "update_minibatch", without)
         with pytest.raises(ValueError, match="shapley_old_values"):
             update_ppo(state, batch, jax.random.key(3), cfg, method="ff_ippo")
+
+
+@pytest.mark.parametrize("standardize", [False, True])
+def test_padding_rows_change_nothing_sm_poam_learns(
+    standardize: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from marl_battlegrounds.baselines import ppo
+
+    cfg, state, batch = _sm_poam_update(
+        "ippo",
+        BMPOAMConfig(shaped_reward_coef=0.3, standardize_shaped_values=standardize),
+    )
+    padding = (slice(5, None), 0)
+    batch = batch._replace(
+        valid=batch.valid.at[padding].set(False),
+        ended=jnp.zeros_like(batch.ended),
+    )
+    moved = batch._replace(old_values=batch.old_values.at[padding].set(50.0))
+    shaped: list[np.ndarray] = []
+    shape_rewards = ppo.shape_other_agent_rewards
+
+    def spy(*args: jax.Array, **settings: object) -> jax.Array:
+        result = cast(Any, shape_rewards)(*args, **settings)
+        shaped.append(np.asarray(result))
+        return result
+
+    monkeypatch.setattr(ppo, "shape_other_agent_rewards", spy)
+    first, second = (
+        update_ppo(state, rows, jax.random.key(3), cfg, method="ippo")[0]
+        for rows in (batch, moved)
+    )
+    for a, b in zip(jax.tree.leaves(first), jax.tree.leaves(second), strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    if not standardize:
+        # A padded game is shaped like the same game cut to its five real rows.
+        samples = batch.active & batch.valid[..., None]
+        cut = shape_rewards(
+            batch.rewards[:5, :1],
+            batch.old_values[:5, :1],
+            batch.ended[:5, :1],
+            batch.final_values[:1],
+            samples[:5, :1],
+            samples[4, :1],
+            gamma=cfg.gamma,
+            shaped_reward_coef=0.3,
+        )
+        np.testing.assert_allclose(shaped[0][:5, :1], cut, rtol=1e-5, atol=1e-6)
 
 
 def test_continuation_schedule_accepts_ppo_overrides_for_all_naht_rivals() -> None:

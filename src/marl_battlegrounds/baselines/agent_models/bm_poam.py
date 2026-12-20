@@ -126,6 +126,8 @@ def annealed_coefficient(
     schedule : {"linear", "exp", "cosine"}, default="cosine"
         Annealing curve matching upstream ``PramScheduler``. When
         ``schedule="exp"`` and ``start == 0``, falls back to linear interpolation.
+        ``"exp"`` cannot end at 0 from a positive ``start``: the coefficient would
+        drop to 0 at the first step.
     dtype : DTypeLike, default=jnp.float32
         Floating-point dtype of the returned scalar array.
 
@@ -139,7 +141,8 @@ def annealed_coefficient(
     Raises
     ------
     ValueError
-        If ``start`` or ``end`` is outside ``[0, 1]`` or ``schedule`` is invalid.
+        If ``start`` or ``end`` is outside ``[0, 1]``, ``schedule`` is invalid, or
+        ``schedule="exp"`` goes from a positive ``start`` to ``end == 0``.
 
     Notes
     -----
@@ -153,6 +156,8 @@ def annealed_coefficient(
         raise ValueError(
             f"schedule must be 'linear', 'exp', or 'cosine', got {schedule!r}"
         )
+    if schedule == "exp" and start > 0.0 and end == 0.0:
+        raise ValueError("schedule 'exp' needs end > 0; use 'linear' or 'cosine'")
     with jax.named_scope("bm_poam"):
         t = jnp.clip(
             jnp.asarray(progress, dtype=dtype),
@@ -194,6 +199,7 @@ def shape_other_agent_rewards(
     shaped_reward_coef: float | Array,
     standardize_values: bool = False,
     average_value_diff: bool = False,
+    valid: Array | None = None,
 ) -> Array:
     """Add SM-POAM's other-agent potential difference to each agent's reward.
 
@@ -201,7 +207,8 @@ def shape_other_agent_rewards(
     episode-boundary isolation via ``ended``. For each agent ``i``, adds
     ``alpha * (sum_{j != i} m_{t,j} V_{t,j} - gamma * (1 - ended_t) *
     sum_{j != i} m_{t+1,j} V_{t+1,j})``, with optional standardization and
-    optional division by ``M``.
+    optional division by ``M``. The sign is upstream's; it is the opposite of
+    potential-based reward shaping, ``gamma * V_{t+1} - V_t``.
 
     Parameters
     ----------
@@ -227,12 +234,18 @@ def shape_other_agent_rewards(
         When passed as Python ``0.0``, returns ``rewards`` broadcast to
         ``(T, B, M)`` without tracing shaping operations.
     standardize_values : bool, default=False
-        When ``True``, standardize ``values_prec`` and ``values_succ`` globally
-        over ``(T, B, M, M)`` using sample standard deviation (``ddof=1``) plus
-        ``1e-5``, matching PyTorch ``torch.std_mean``.
+        When ``True``, standardize the values at ``t`` and at ``t + 1``, each over
+        all real steps, games and agents, with the sample standard deviation
+        (``ddof=1``) plus ``1e-5``. Each value counts ``M`` times, as in upstream's
+        ``torch.std_mean`` over ``(T, B, M, M)``.
     average_value_diff : bool, default=False
         When ``True``, take the mean over the ``M``-sized other-agent axis
         (dividing by ``M`` with diagonal zeroed, matching upstream ``.mean(dim=3)``).
+    valid : Array or None, default=None
+        Boolean ``(T, B)`` real steps of a padded rollout. A step's successor is then
+        its game's next real step, or ``final_values`` after the last one, and
+        padding enters no statistic. The result at padding rows has no meaning.
+        ``None`` means that every row is real.
 
     Returns
     -------
@@ -242,8 +255,9 @@ def shape_other_agent_rewards(
     Raises
     ------
     ValueError
-        If input ranks or leading dimensions do not match, or a Python float
-        ``shaped_reward_coef`` is negative or non-finite.
+        If input ranks or leading dimensions do not match, ``valid`` is not
+        Boolean ``(T, B)``, or a Python ``shaped_reward_coef`` is a bool, negative or
+        non-finite.
 
     Notes
     -----
@@ -255,6 +269,13 @@ def shape_other_agent_rewards(
         raise ValueError(
             f"final_values shape {final_values.shape} "
             f"must match (B, M)={values.shape[1:]}"
+        )
+    if valid is not None and (
+        valid.shape != values.shape[:2] or valid.dtype != jnp.bool_
+    ):
+        raise ValueError(
+            f"valid must be Boolean with shape (T, B)={values.shape[:2]}, "
+            f"got {valid.dtype} {valid.shape}"
         )
     if isinstance(shaped_reward_coef, (int, float)):
         if (
@@ -271,46 +292,42 @@ def shape_other_agent_rewards(
 
     with jax.named_scope("bm_poam"):
         dtype = values.dtype
-        num_agents = values.shape[-1]
-        endings = _expand_mask(ended, values.shape)
-        cont = (~endings).astype(dtype)[..., None]
-
-        all_values = jnp.concatenate([values, final_values[None]], axis=0)
-        all_masks = jnp.concatenate(
-            [value_mask.astype(dtype), final_mask.astype(dtype)[None]], axis=0
-        )
-        # Expand (T, B, M) -> (T, B, M_self, M_other) to match upstream shapes
-        # (including global std_mean statistics over the expanded tensor).
-        v_prec = jnp.broadcast_to(
-            all_values[:-1, :, None, :], (*values.shape, num_agents)
-        )
-        v_succ = jnp.broadcast_to(
-            all_values[1:, :, None, :], (*values.shape, num_agents)
-        )
-        m_prec = jnp.broadcast_to(
-            all_masks[:-1, :, None, :], (*values.shape, num_agents)
-        )
-        m_succ = jnp.broadcast_to(
-            all_masks[1:, :, None, :], (*values.shape, num_agents)
-        )
-        if standardize_values:
-            eps = jnp.asarray(1e-5, dtype=dtype)
-            v_prec = (v_prec - jnp.mean(v_prec)) / (jnp.std(v_prec, ddof=1) + eps)
-            v_succ = (v_succ - jnp.mean(v_succ)) / (jnp.std(v_succ, ddof=1) + eps)
-
-        other_mask = (jnp.asarray(1.0, dtype=dtype) - jnp.eye(num_agents, dtype=dtype))[
-            None, None, :, :
-        ]
-        prec_term = v_prec * other_mask * m_prec
-        succ_term = v_succ * other_mask * m_succ * cont
-        if average_value_diff:
-            diff = jnp.mean(prec_term, axis=-1) - jnp.asarray(
-                gamma, dtype=dtype
-            ) * jnp.mean(succ_term, axis=-1)
+        length, _, num_agents = values.shape
+        cont = (~_expand_mask(ended, values.shape)).astype(dtype)
+        mask = value_mask.astype(dtype)
+        all_values = jnp.concatenate([values, final_values[None]])
+        all_masks = jnp.concatenate([mask, final_mask.astype(dtype)[None]])
+        if valid is None:
+            real, count = None, values.size
+            next_values, next_mask = all_values[1:], all_masks[1:]
         else:
-            diff = jnp.sum(prec_term, axis=-1) - jnp.asarray(
-                gamma, dtype=dtype
-            ) * jnp.sum(succ_term, axis=-1)
+            real, count = valid[..., None], num_agents * jnp.sum(valid)
+            # Row of each step's next real step; row T holds the final values.
+            rows = jnp.where(valid, jnp.arange(length)[:, None], length)
+            rows = jnp.concatenate([rows, jnp.full_like(rows[:1], length)])
+            following = jax.lax.cummin(rows, axis=0, reverse=True)[1:, :, None]
+            next_values = jnp.take_along_axis(all_values, following, axis=0)
+            next_mask = jnp.take_along_axis(all_masks, following, axis=0)
+
+        def standardize(x: Array) -> Array:
+            """Standardize as if each real value appeared ``M`` times."""
+            x = x - jnp.sum(x, where=real) / jnp.maximum(count, 1)
+            squares = num_agents * jnp.sum(jnp.square(x), where=real)
+            variance = squares / jnp.maximum(num_agents * count - 1, 1)
+            return x / (jnp.sqrt(variance) + jnp.asarray(1e-5, dtype=dtype))
+
+        def others(x: Array, present: Array) -> Array:
+            """Sum the present teammates of each agent, itself left out."""
+            x = x * present
+            return jnp.sum(x, axis=-1, keepdims=True) - x
+
+        if standardize_values:
+            values, next_values = standardize(values), standardize(next_values)
+        diff = others(values, mask) - jnp.asarray(gamma, dtype=dtype) * cont * others(
+            next_values, next_mask
+        )
+        if average_value_diff:
+            diff = diff / num_agents
         base = jnp.broadcast_to(rewards.astype(dtype), values.shape)
         return base + jnp.asarray(shaped_reward_coef, dtype=dtype) * diff
 

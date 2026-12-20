@@ -5189,6 +5189,7 @@ default="mappo"
                 shaped_reward_coef=config.bm_poam.shaped_reward_coef,
                 standardize_values=config.bm_poam.standardize_shaped_values,
                 average_value_diff=config.bm_poam.average_value_diff,
+                valid=batch.valid,
             )
         if config.bm_poam.truncated_td_lambda:
             advantages, targets = compute_truncated_td_lambda_returns(

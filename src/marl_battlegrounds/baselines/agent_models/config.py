@@ -218,7 +218,9 @@ class BMPOAMConfig:
     shaped_reward_coef : float, default=0.0
         Nonnegative weight on SM-POAM's other-agent potential reward shaping.
     shapley_loss_coef : float, default=0.0
-        Nonnegative weight on SM-POAM's team-sum Efficiency value loss.
+        Nonnegative weight on SM-POAM's team-sum Efficiency value loss. Its target
+        is the mean reward of the team's scored agents, so give every agent the
+        same team reward, for example with ``combat_support_team_reward``.
     standardize_shaped_values : bool, default=False
         When ``True`` and ``shaped_reward_coef > 0``, standardize expanded
         other-agent value tensors before computing potential differences.
