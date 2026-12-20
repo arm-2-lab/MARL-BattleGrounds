@@ -669,7 +669,7 @@ def shapley_efficiency_value_loss(
     shapley_targets: Array,
     mask: Array,
     *,
-    clip_epsilon: float,
+    clip_epsilon: float | Array,
     clip_value_loss: bool = True,
     huber_delta: float | None = None,
 ) -> Array:
@@ -691,8 +691,10 @@ def shapley_efficiency_value_loss(
         Floating ``(..., 1)`` team-sum Efficiency value targets.
     mask : Array
         Boolean or floating ``(..., M)`` critic mask.
-    clip_epsilon : float
-        Nonnegative PPO value-clipping radius ``eps_clip``.
+    clip_epsilon : float or Array
+        Nonnegative PPO value-clipping radius ``eps_clip``, in the units of
+        ``curr_values``. A scalar array, such as a radius scaled by running value
+        statistics, is used unchecked.
     clip_value_loss : bool, default=True
         When ``True``, take the elementwise maximum of unclipped and clipped
         losses.
@@ -708,8 +710,8 @@ def shapley_efficiency_value_loss(
     Raises
     ------
     ValueError
-        If input shapes do not match, ``clip_epsilon < 0``, or ``huber_delta``
-        is non-positive.
+        If input shapes do not match, a Python ``clip_epsilon`` is a bool, negative
+        or non-finite, or ``huber_delta`` is non-positive.
 
     Notes
     -----
@@ -729,7 +731,11 @@ def shapley_efficiency_value_loss(
         raise ValueError(
             f"mask shape {mask.shape} must match curr_values shape {curr_values.shape}"
         )
-    if not math.isfinite(clip_epsilon) or clip_epsilon < 0.0:
+    if isinstance(clip_epsilon, (int, float)) and (
+        isinstance(clip_epsilon, bool)
+        or not math.isfinite(clip_epsilon)
+        or clip_epsilon < 0.0
+    ):
         raise ValueError(f"clip_epsilon must be finite and >= 0, got {clip_epsilon!r}")
     if huber_delta is not None and (
         not math.isfinite(huber_delta) or huber_delta <= 0.0

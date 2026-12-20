@@ -761,6 +761,11 @@ class PPOMinibatch(NamedTuple):
     shapley_targets : Array or None, default=None
         Optional float32 (G,T,E,1) unshaped team-return Efficiency targets for
         SM-POAM (``shapley_loss_coef > 0``) in raw reward units.
+    shapley_old_values : Array or None, default=None
+        Optional float32 (G,T,E,5) rollout values in raw reward units, the fixed
+        center of SM-POAM's value clipping. Required with ``shapley_targets``
+        when value normalization is on; otherwise ``old_values`` already holds
+        them.
 
     Notes
     -----
@@ -795,6 +800,7 @@ class PPOMinibatch(NamedTuple):
     critic_output: Array | None = None
     class_ids: Array | None = None
     shapley_targets: Array | None = None
+    shapley_old_values: Array | None = None
 
 
 class PPOMetrics(NamedTuple):
@@ -4522,7 +4528,10 @@ default="mappo"
     Raises
     ------
     ValueError
-        The batch's group count does not match config.groups.
+        The batch's group count does not match config.groups; state.value_norm does
+        not match config.value_normalization; or SM-POAM's loss is on
+        (config.bm_poam.shapley_loss_coef above 0) and the batch has no
+        shapley_targets or, with value normalization, no shapley_old_values.
 
     Notes
     -----
@@ -4582,6 +4591,10 @@ default="mappo"
     has_shapley = config.bm_poam is not None and config.bm_poam.shapley_loss_coef > 0.0
     if has_shapley and batch.shapley_targets is None:
         raise ValueError("SM-POAM requires PPOMinibatch.shapley_targets")
+    if has_shapley and value_norm is not None and batch.shapley_old_values is None:
+        raise ValueError(
+            "SM-POAM with value normalization requires PPOMinibatch.shapley_old_values"
+        )
     uniform_check: Array | None = None
     uniform_slot_classes: Array | None = None
     if has_hyper and batch.class_ids is not None and batch.class_ids.size > 0:
@@ -4617,18 +4630,20 @@ default="mappo"
         """Compute SM-POAM team-sum Efficiency loss in raw reward units."""
         assert config.bm_poam is not None
         assert group.shapley_targets is not None
+        pred_raw, old_raw = values, group.old_values
+        clip_epsilon: float | Array = config.clip_epsilon
         if value_norm is not None:
+            assert group.shapley_old_values is not None
             pred_raw = values * scale_std + scale_mean
-            old_raw = group.old_values * scale_std + scale_mean
-        else:
-            pred_raw = values
-            old_raw = group.old_values
+            old_raw = group.shapley_old_values
+            # The radius is one of normalized values, as in the base loss.
+            clip_epsilon = config.clip_epsilon * scale_std
         eff_loss = shapley_efficiency_value_loss(
             jnp.where(group.critic_samples, pred_raw, 0.0),
             jnp.where(group.critic_samples, old_raw, 0.0),
             group.shapley_targets,
             group.critic_samples,
-            clip_epsilon=config.clip_epsilon,
+            clip_epsilon=clip_epsilon,
             clip_value_loss=True,
             huber_delta=config.bm_poam.huber_delta,
         )
@@ -5417,6 +5432,11 @@ default="mappo"
             class_ids=class_ids,
             shapley_targets=(
                 None if shapley_targets is None else pick(shapley_targets)
+            ),
+            shapley_old_values=(
+                keep(pick(batch.old_values))
+                if shapley_targets is not None and config.value_normalization
+                else None
             ),
         )
 

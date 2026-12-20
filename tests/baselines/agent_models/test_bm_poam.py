@@ -11,7 +11,9 @@ exact float64 values of ``boundary_mode="bootstrap_last"`` at truncating horizon
 under ``boundary_mode="zero"``; verifies mid-chunk episode-reset isolation in
 both ``compute_truncated_td_lambda_returns`` and ``shape_other_agent_rewards``;
 verifies ``annealed_coefficient`` feeding ``shape_other_agent_rewards`` inside
-``jax.jit``; checks non-vacuous compiled-HLO elimination via one shared entry
+``jax.jit``; verifies the traced value-clipping radius and the refused ones (a
+Python bool is no radius);
+checks non-vacuous compiled-HLO elimination via one shared entry
 point; verifies zero imports from ``marl_battlegrounds.core``; and runs real
 ``monkeypatch`` code mutations verifying parity failures >= 100x.
 """
@@ -791,6 +793,24 @@ def test_code_level_monkeypatch_mutations_fail_parity_by_100x(
         )
         assert float(np.max(np.abs(np.asarray(s_a[2] - s_b[2])))) >= 100 * 1e-6
         monkeypatch.setattr(bm_poam, "_expand_mask", orig_expand)
+
+
+def test_efficiency_loss_takes_a_traced_clip_radius_and_checks_a_number() -> None:
+    current = jnp.array([[1.0, 2.0], [0.5, -1.0]])
+    old = jnp.zeros_like(current)
+    targets = jnp.zeros((2, 1))
+    mask = jnp.ones_like(current, dtype=jnp.bool_)
+
+    def loss(radius: float | jax.Array) -> jax.Array:
+        return shapley_efficiency_value_loss(
+            current, old, targets, mask, clip_epsilon=radius
+        )
+
+    traced = cast(jax.Array, jax.jit(loss)(jnp.float32(0.3)))
+    assert float(traced) == pytest.approx(float(loss(0.3)))
+    for radius in (-0.1, float("nan"), float("inf"), True, False):
+        with pytest.raises(ValueError, match="clip_epsilon"):
+            loss(radius)
 
 
 def test_module_has_zero_core_imports() -> None:

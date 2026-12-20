@@ -31,6 +31,9 @@ NAHT PPO hosts:
     ``capability_scale`` for both ``HyperMARL`` (``ppo.py``) and
     ``HyperMARL+POAM`` (``hosts.py``), plus saved-block/digest invariance at
     ``capability_scale=1.0``.
+11. SM-POAM inside a whole PPO update: value clipping centered on the rollout's
+    raw values in every minibatch, with a radius scaled by the running value
+    deviation.
 """
 
 from __future__ import annotations
@@ -73,7 +76,9 @@ from marl_battlegrounds.baselines.inputs import (
     team_obstacle_partners,
 )
 from marl_battlegrounds.baselines.ppo import (
+    PPOBatch,
     PPOMinibatch,
+    PPOTrainState,
     RecurrentActor,
     RecurrentValueNet,
     _actor_groups,  # pyright: ignore[reportPrivateUsage]
@@ -1158,6 +1163,107 @@ def test_sm_poam_uses_1x_unshaped_team_targets_and_decouples_value_coefficient()
         rtol=1e-5,
         atol=1e-6,
     )
+
+
+def _sm_poam_update(
+    method: str, bm_poam: BMPOAMConfig
+) -> tuple[PPOConfig, PPOTrainState, PPOBatch]:
+    cfg = _small_ppo(
+        epochs=2,
+        critic_use_uncontrolled=True,
+        parameter_sharing="class" if method == "happo" else "all",
+        bm_poam=bm_poam,
+    )
+    collector, state = init_learner(
+        schedule=_tiny_schedule(),
+        seed=7,
+        prepared=_prepared_tdm(),
+        ppo=cfg,
+        method=method,
+    )
+    _, rollout = collect_training_rollout(collector, state.carry, length=8)
+    batch, _ = build_ppo_batch(state, rollout, ppo=cfg, method=method)
+    return cfg, initialize_ppo(jax.random.key(7), cfg, method=method), batch
+
+
+@pytest.mark.parametrize("method", ["ippo", "mappo", "happo", "ff_ippo"])
+@pytest.mark.parametrize("truncated", [False, True])
+def test_sm_poam_clips_around_the_rollout_values_in_every_minibatch(
+    method: str, truncated: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from marl_battlegrounds.baselines import ppo
+
+    cfg, state, batch = _sm_poam_update(
+        method,
+        BMPOAMConfig(truncated_td_lambda=truncated, horizon_m=4, shapley_loss_coef=0.5),
+    )
+    batch = batch._replace(rewards=batch.rewards + 3.0)
+    centers: list[np.ndarray] = []
+    radii: list[float] = []
+
+    def record(old: jax.Array, mask: jax.Array, radius: jax.Array) -> None:
+        centers.append(np.asarray(old)[np.asarray(mask)])
+        radii.append(float(radius))
+
+    real_loss = ppo.shapley_efficiency_value_loss
+
+    def spy(
+        current: jax.Array,
+        old: jax.Array,
+        targets: jax.Array,
+        mask: jax.Array,
+        *,
+        clip_epsilon: float | jax.Array,
+        clip_value_loss: bool,
+        huber_delta: float | None,
+    ) -> jax.Array:
+        jax.debug.callback(record, old, mask, jnp.asarray(clip_epsilon))
+        return real_loss(
+            current,
+            old,
+            targets,
+            mask,
+            clip_epsilon=clip_epsilon,
+            clip_value_loss=clip_value_loss,
+            huber_delta=huber_delta,
+        )
+
+    monkeypatch.setattr(ppo, "shapley_efficiency_value_loss", spy)
+    updated, _ = update_ppo(state, batch, jax.random.key(3), cfg, method=method)
+    jax.effects_barrier()
+
+    assert len(centers) == cfg.epochs * cfg.minibatches
+    scored = np.asarray(batch.active & batch.valid[..., None])
+    rollout_values = np.asarray(batch.old_values)[scored]
+    np.testing.assert_allclose(
+        np.sort(np.concatenate(centers)),
+        np.sort(np.tile(rollout_values, cfg.epochs)),
+        rtol=1e-6,
+    )
+    _, variance = ppo._value_norm_moments(  # pyright: ignore[reportPrivateUsage]
+        cast(Any, updated.value_norm)
+    )
+    last_radius = cfg.clip_epsilon * float(jnp.sqrt(variance))
+    assert abs(last_radius - cfg.clip_epsilon) > 1e-3
+    assert min(abs(radius - last_radius) for radius in radii) < 1e-6
+
+
+def test_sm_poam_with_value_normalization_needs_the_raw_rollout_values() -> None:
+    from marl_battlegrounds.baselines import ppo
+
+    cfg, state, batch = _sm_poam_update("ff_ippo", BMPOAMConfig(shapley_loss_coef=0.5))
+    real_minibatch = ppo.update_minibatch
+    with pytest.MonkeyPatch.context() as patch:
+
+        def without(
+            state: PPOTrainState, group: PPOMinibatch, *args: object, method: str
+        ) -> object:
+            bare = group._replace(shapley_old_values=None)
+            return real_minibatch(state, bare, *cast(Any, args), method=method)
+
+        patch.setattr(ppo, "update_minibatch", without)
+        with pytest.raises(ValueError, match="shapley_old_values"):
+            update_ppo(state, batch, jax.random.key(3), cfg, method="ff_ippo")
 
 
 def test_continuation_schedule_accepts_ppo_overrides_for_all_naht_rivals() -> None:
