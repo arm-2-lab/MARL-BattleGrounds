@@ -42,6 +42,13 @@ from it, with a new ID and every other field unchanged; another depth or an
 unknown mode is refused before any validation file is written. Every pass
 request carries its mode ("task"), which the pass and slot routes play. A
 panel member's Random qualification is checked in the result's own mode.
+
+Portable model files: validate_checkpoint gives a file the same identity and the
+same games as the actor folder it was made from, on a frozen panel and on a
+System panel, and a file that is not a portable model is refused. A file made
+from a Policy gives an opponents panel the task, games and result of the System it
+loads, by a full or a relative path and on resume; a historical panel and the
+slot diagnostic refuse it before they write anything.
 """
 
 import itertools
@@ -51,6 +58,7 @@ import os
 import shutil
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
@@ -63,7 +71,7 @@ from marl_battlegrounds.baselines.ppo import initialize_ppo
 from marl_battlegrounds.evaluation._recording.recording_context import (
     capture_recording_provenance,
 )
-from marl_battlegrounds.evaluation.policy_execution import System
+from marl_battlegrounds.evaluation.policy_execution import System, policy
 from marl_battlegrounds.evaluation.recording_identity import tree_digest
 from marl_battlegrounds.evaluation.results import load_results
 from marl_battlegrounds.training.analysis import (
@@ -92,6 +100,7 @@ from marl_battlegrounds.training.validation import (
     make_slot_diagnostic_schedule,
     panel_task_description,
     resolve_validation_schedule,
+    run_slot_diagnostic,
     run_validation_declaration,
     validate_checkpoint,
     validate_random,
@@ -587,6 +596,99 @@ def test_real_cpu_tail_resume_uses_all_saved_games_and_keeps_frozen_weights(
 
         warmed = fresh("warm-6", 6.0)
         assert fresh("new-5", 5.0) == fresh("new-0", 0.0) == warmed > 0
+
+
+@pytest.mark.parametrize("kind", ("frozen", "opponents"))
+def test_a_portable_model_file_validates_like_its_actor_folder(
+    kind: str,
+    actors: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from marl_battlegrounds.portable_models import export_model
+
+    evaluator = import_module("marl_battlegrounds.evaluation.evaluate")
+    for name in ("evaluate", "_verify_evaluation"):
+        short = partial(getattr(evaluator, name), max_steps=2)
+        monkeypatch.setattr(evaluator, name, short)
+    panel = (
+        create_panel(*actors, output_dir=tmp_path / "panel", test_only=True)
+        if kind == "frozen"
+        else create_panel(opponents=("tdm-alpha",), output_dir=tmp_path / "panel")
+    )
+    file = export_model(actors[0], tmp_path / "actor.zip")
+    folder_result, file_result = (
+        validate_checkpoint(
+            source, panel, output_dir=tmp_path / name, seed_pairs=1, num_envs=2
+        )
+        for name, source in (("folder", actors[0]), ("file", file))
+    )
+    # Only the pass folders and the name of the team's loader may differ.
+    assert folder_result.pop("pass_paths") != file_result.pop("pass_paths")
+    folder_basis = folder_result["sampling_evidence"].pop("basis")
+    file_basis = file_result["sampling_evidence"].pop("basis")
+    assert "Portable model file" in file_basis
+    assert "Portable model file" not in folder_basis
+    assert file_result == folder_result
+    assert file_result["complete"] and file_result["games"] == (
+        20 if kind == "frozen" else 10
+    )
+    wrong = tmp_path / "wrong.zip"
+    wrong.write_bytes(b"not a model")
+    with pytest.raises(ValueError):
+        validate_checkpoint(
+            wrong, panel, output_dir=tmp_path / "wrong", seed_pairs=1, num_envs=2
+        )
+
+
+@pytest.mark.parametrize("by", ("path", "relative path", "relative text"))
+def test_a_policy_s_model_file_validates_like_the_system_it_loads(
+    by: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from marl_battlegrounds.portable_models import export_model, load_portable_model
+
+    evaluator = import_module("marl_battlegrounds.evaluation.evaluate")
+    for name in ("evaluate", "_verify_evaluation"):
+        short = partial(getattr(evaluator, name), max_steps=2)
+        monkeypatch.setattr(evaluator, name, short)
+    panel = create_panel(opponents=("tdm-alpha",), output_dir=tmp_path / "panel")
+    file = Path(export_model(policy("tdm-beta"), tmp_path / "beta.zip"))
+    monkeypatch.chdir(tmp_path)
+    relative = Path(file.name)
+    source = {"path": file, "relative path": relative, "relative text": file.name}[by]
+
+    def validate(checkpoint: System | Path | str, folder: str) -> dict[str, Any]:
+        return validate_checkpoint(
+            checkpoint, panel, output_dir=tmp_path / folder, seed_pairs=1, num_envs=2
+        )
+
+    from_file = validate(source, "file")
+    assert validate(source, "file") == from_file  # the saved task is found again
+    from_system = validate(load_portable_model(file), "system")
+    assert from_file.pop("pass_paths") != from_system.pop("pass_paths")
+    assert from_file == from_system
+    assert from_file["complete"] and from_file["games"] == 10
+    assert not {"checkpoint_id", "env_steps"} & from_file.keys()  # no learner's claims
+
+
+def test_only_an_opponents_panel_takes_a_policy_s_model_file(
+    actors: tuple[Path, Path], tmp_path: Path
+) -> None:
+    from marl_battlegrounds.portable_models import export_model
+
+    file = export_model(policy("random"), tmp_path / "random.zip")
+    frozen = create_panel(*actors, output_dir=tmp_path / "panel", test_only=True)
+    out = tmp_path / "out"
+    refused = (
+        lambda: validate_checkpoint(file, frozen, output_dir=out),
+        lambda: run_slot_diagnostic(file, actors[0], output_dir=out),
+        lambda: run_slot_diagnostic(actors[0], file, output_dir=out),
+        lambda: create_panel(actors[0], file, output_dir=out, test_only=True),
+    )
+    for call in refused:
+        with pytest.raises(ValueError, match="holds a Policy, not a saved learner's"):
+            call()
+        assert not out.exists()
 
 
 def test_loaded_actor_contains_only_the_original_actor_tree(

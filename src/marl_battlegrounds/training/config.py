@@ -150,7 +150,9 @@ class TrainConfig:
         to the default PPOConfig() becomes PPOConfig(parameter_sharing="class"),
         one actor per class; any other ppo must set parameter_sharing "class"
         or "none" (one actor per slot), and "all" is refused. Class sharing
-        refuses a curriculum system roster that repeats a class. "tarmac"
+        refuses a curriculum system roster that repeats a class. HAPPO actors
+        cannot be saved as a portable model file, which holds one set of
+        weights; share or load the actor folder instead. "tarmac"
         (TarMAC, Das et al., ICML 2019) is recurrent MAPPO's learner, critic
         and recipe with learned messages between teammates: each actor reads,
         by attention, what its teammates sent at the end of the last tick.

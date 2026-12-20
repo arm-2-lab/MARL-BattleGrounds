@@ -152,7 +152,8 @@ class FakeHub:
 
 
 def _portable(path: str | Path) -> bool:
-    return Path(path).read_bytes().startswith(b"PORTABLE")
+    path = Path(path)
+    return path.is_file() and path.read_bytes().startswith(b"PORTABLE")
 
 
 def _load(path: str | Path) -> tuple[str, Path]:

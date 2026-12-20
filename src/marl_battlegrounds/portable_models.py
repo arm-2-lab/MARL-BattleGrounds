@@ -92,6 +92,13 @@ TARMAC_REFUSAL = (
 )
 """Why export_model refuses a TarMAC actor: format 1 runs each actor alone."""
 
+HAPPO_REFUSAL = (
+    "HAPPO trains one actor per class or slot, and format 1 holds one set of "
+    "weights; share or load the actor folder (load_system, opponent pools, "
+    "tournaments)"
+)
+"""Why export_model refuses a HAPPO actor: format 1 holds one set of weights."""
+
 _PARTS = (
     "model.json",
     "decide.jaxexport",
@@ -1334,6 +1341,8 @@ def _export_builtin(folder: Path, path: Path) -> Path:
     method = _schema_method(details["schemas"])
     if method == "tarmac":
         raise ValueError(f"{folder}: {TARMAC_REFUSAL}")
+    if method == "happo":
+        raise ValueError(f"{folder}: {HAPPO_REFUSAL}")
     sharing = _actor_parameter_sharing(details)
     if sharing != "all":
         raise ValueError(
@@ -1489,8 +1498,8 @@ def export_model(source: Policy | str | Path, path: str | Path) -> Path:
     ----------
     source : Policy, str or Path
         Either a saved built-in actor folder (recurrent or feedforward MAPPO
-        or IPPO, HAPPO, TarMAC, QMIX, PQN-VDN or PQN-IQL) or a JAX ``Policy``:
-        a per-agent function
+        or IPPO, QMIX, PQN-VDN or PQN-IQL) or a JAX ``Policy``: a per-agent
+        function
         ``apply(variables, carry, actor_input, action_mask, key)`` with fixed
         memory shapes. A Policy's ``variables`` and ``initial_carry`` become
         the file's weights and starting memory.
@@ -1511,11 +1520,12 @@ def export_model(source: Policy | str | Path, path: str | Path) -> Path:
         1 has no per-slot or per-class weights), it is a TarMAC actor
         (TARMAC_REFUSAL: "TarMAC actors exchange messages, so they cannot be
         saved as a portable model file yet; share or load the actor folder
-        (load_system, opponent pools, tournaments)"), it is a greedy PPO
-        actor (format 1 PPO models always sample), it was trained with
-        ``PPOConfig.agent_model`` or ``PPOConfig.hypermarl`` (format 1 exports
-        do not carry agent-model encoders or hypernetwork heads), or the Policy
-        runs on the host (for example a language-model team).
+        (load_system, opponent pools, tournaments)"), it is a HAPPO actor
+        (HAPPO_REFUSAL: it holds one set of weights per class or slot), it is
+        a greedy PPO actor (format 1 PPO models always sample), it was trained
+        with ``PPOConfig.agent_model`` or ``PPOConfig.hypermarl`` (format 1
+        exports do not carry agent-model encoders or hypernetwork heads), or
+        the Policy runs on the host (for example a language-model team).
     TypeError
         source is neither a Policy nor a folder path.
     OSError

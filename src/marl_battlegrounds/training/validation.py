@@ -796,7 +796,8 @@ def _artifact(path: str | Path) -> Record:
     An actor export has its own storage identity. Selection joins its original
     learner checkpoint, which the persistence owner verifies in export metadata.
     A portable model file uses its embedded original actor description, after
-    its reader checks every part's SHA-256.
+    its reader checks every part's SHA-256. One that holds a Policy has no such
+    description, so it raises ValueError.
     """
     from marl_battlegrounds.training.checkpoints import artifact_identity
 
@@ -806,7 +807,13 @@ def _artifact(path: str | Path) -> Record:
             _artifact_identity,  # pyright: ignore[reportPrivateUsage]
         )
 
-        identity = _artifact_identity(read_portable_model(path).actor_details)
+        details = read_portable_model(path).actor_details
+        if details.get("kind") != "actor":
+            raise ValueError(
+                f"{path} holds a Policy, not a saved learner's actor; only an "
+                "opponents panel can score it"
+            )
+        identity = _artifact_identity(details)
     else:
         identity = artifact_identity(path)
     return {
@@ -2333,16 +2340,20 @@ def _validate_system_panel(
     """
     import jax
 
+    from marl_battlegrounds._method_loading import load_saved_actor
     from marl_battlegrounds.evaluation.evaluate import evaluate
-    from marl_battlegrounds.training.checkpoints import load_system
 
     _integer(num_envs, "num_envs", minimum=1)
     _integer(chunk_size, "chunk_size", minimum=1)
     check_validation_num_envs(num_envs, backend=jax.default_backend())
     from marl_battlegrounds.evaluation.policy_execution import Policy, System
+    from marl_battlegrounds.portable_models import (
+        is_portable_model_file,
+        read_portable_model,
+    )
 
-    # Keep artifact metadata for saved learners. Built-ins, factories and live
-    # objects use the same registration as ordinary evaluation instead.
+    # Keep artifact metadata for saved learners. Built-ins, factories, live objects
+    # and a Policy's model file use the registration of ordinary evaluation instead.
     live = isinstance(checkpoint, (System, Policy))
     if isinstance(checkpoint, str):
         from marl_battlegrounds._method_loading import (
@@ -2350,14 +2361,20 @@ def _validate_system_panel(
         )
 
         live = _reference_kind(checkpoint) != "artifact"
+    saved = None if live else cast(str | Path, checkpoint)
+    if (
+        saved is not None
+        and is_portable_model_file(saved)
+        and read_portable_model(saved).actor_details.get("kind") != "actor"
+    ):
+        checkpoint, saved = load_saved_actor(saved), None
     identity: Record = {}
     registration = None
-    if live:
+    if saved is None:
         actor, _, registration, _ = _method_snapshot(checkpoint)
     else:
-        saved = cast(str | Path, checkpoint)
         identity = _artifact(saved)
-        actor = load_system(saved)
+        actor = load_saved_actor(saved)
     deployment = None
     bindings: dict[str, Any] | None = None
     if partners is not None:
@@ -3016,33 +3033,27 @@ def _execute_request(request: Mapping[str, Any]) -> Path:
 
     request comes from a persisted task or its CPU worker file. It contains actor
     paths/digests, pass/schedule fields, the task's red_zone_depth (map units),
-    its mode ("task": "tdm" or "ctf") and a task-owned output parent. A slot
-    opponent path may name a portable model file, which loads through
-    portable_models. Panel and Random passes give the depth and mode to
-    evaluate; slot passes build their explicit schedule in that mode at that
-    depth. No learner state is accepted. Evaluation owns scientific resume
-    validation and all writer recovery, including refusing a saved pass
-    recorded under another depth or in another mode.
+    its mode ("task": "tdm" or "ctf") and a task-owned output parent. Either
+    actor path may name a portable model file or an actor folder. Panel and
+    Random passes give the depth and mode to evaluate; slot passes build their
+    explicit schedule in that mode at that depth. No learner state is accepted.
+    Evaluation owns scientific resume validation and all writer recovery,
+    including refusing a saved pass recorded under another depth or in another mode.
     """
+    from marl_battlegrounds._method_loading import load_saved_actor
     from marl_battlegrounds.evaluation.evaluate import evaluate, evaluate_episodes
-    from marl_battlegrounds.training.checkpoints import load_system
 
     actor_identity = _artifact(request["actor"])
     if actor_identity["actor_digest"] != request["actor_digest"]:
         raise ValueError("The evaluated actor differs from the persisted task")
-    actor = load_system(request["actor"])
+    actor = load_saved_actor(request["actor"])
     if request["opponent"] == "random":
         opponent: Any = "random"
     else:
         identity = _artifact(request["opponent"])
         if identity["actor_digest"] != request["opponent_digest"]:
             raise ValueError("The evaluated opponent differs from the persisted task")
-        if Path(request["opponent"]).is_file():
-            from marl_battlegrounds.portable_models import load_portable_model
-
-            opponent = load_portable_model(request["opponent"])
-        else:
-            opponent = load_system(request["opponent"])
+        opponent = load_saved_actor(request["opponent"])
     parent = Path(request["output_parent"])
     run_dir = _saved_run(parent, request["pass_id"])
     reverse = request["kind"] == "slot" and int(request["focal_team"]) == 1
@@ -3416,11 +3427,13 @@ def validate_checkpoint(
     Parameters
     ----------
     checkpoint : System, Policy, str or Path
-        A live method, built-in name, module:function factory, actor export or
-        complete learner checkpoint. Numerical values are frozen for this call;
-        opaque clients remain in this process. Historical panels accept only
-        saved artifacts. Live results identify the exact registered System;
-        they do not claim a training step or built-in learner checkpoint.
+        A live method, built-in name, module:function factory, actor export,
+        complete learner checkpoint or portable model file. Numerical values
+        are frozen for this call; opaque clients remain in this process.
+        Historical panels accept only a saved learner's actor. Live results
+        identify the exact registered System; they do not claim a training step
+        or built-in learner checkpoint. So do results for a portable model file
+        that holds a Policy.
     maps : sequence of int or None, default=None
         Distinct installed map IDs. None uses development maps 42 through 46.
     system_roster, opponent_roster : sequence of class names or None, default=None
@@ -3515,7 +3528,7 @@ def validate_checkpoint(
         red_zone_depth breaks Core's scalar rules (not finite, negative, -0.0,
         or a positive value that is not a normal float32 number) or is wider
         than a validation map; task is unknown, or is not "tdm" with a depth
-        other than 0.0; other
+        other than 0.0; a historical panel is given a Policy's model file; other
         invalid settings; or identities that conflict with the saved task.
         File and method failures keep their own cause.
 
@@ -4525,7 +4538,8 @@ def run_slot_diagnostic(
     Parameters
     ----------
     checkpoint : str or Path
-        The focal final actor (an export or a complete learner checkpoint).
+        The focal final actor: an actor export or complete learner checkpoint
+        folder, or a portable model file.
     opponent : str or Path
         The fixed development-final actor: an actor export or complete learner
         checkpoint folder, or a portable model file (the trainer passes a
@@ -4566,9 +4580,9 @@ def run_slot_diagnostic(
         red_zone_depth breaks Core's scalar rules (not finite, negative, -0.0,
         or a positive value that is not a normal float32 number) or is wider
         than a validation map; task is unknown, or is not "tdm" with a depth
-        other than 0.0; a count is invalid; an actor identity is invalid; or
-        output_dir holds a different task. File and method
-        failures keep their own cause.
+        other than 0.0; a count is invalid; an actor identity is invalid; a model
+        file holds a Policy, not a saved learner's actor; or output_dir holds a
+        different task. File and method failures keep their own cause.
 
     Notes
     -----
