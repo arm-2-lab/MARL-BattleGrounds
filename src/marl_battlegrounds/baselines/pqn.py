@@ -453,14 +453,18 @@ class PQNMetrics(NamedTuple):
     ----------
     loss : Array
         Float32 mean squared TD error over eligible team pairs (PQN-VDN) or
-        owned active slot pairs (PQN-IQL); 0 when none.
+        owned active slot pairs (PQN-IQL); 0 when none. With class or slot
+        parameters, PQN-IQL reports the plain average of its present groups' own
+        means.
     mean_q : Array
         Float32 mean VDN value (PQN-VDN) or per-slot Q value (PQN-IQL) of the
         recorded actions over those pairs.
     mean_target : Array
         Float32 mean lambda-return target over those pairs.
     grad_norm : Array
-        Float32 global gradient norm before clipping; 0 when no step ran.
+        Float32 global gradient norm before clipping; 0 when no step ran. With
+        class or slot parameters, PQN-IQL reports the plain average of its
+        present groups' own norms, because each group is clipped alone.
     used_td_pairs : Array
         Int32 count of eligible adjacent pairs (valid left and right rows).
     used_agent_utilities : Array
@@ -1810,7 +1814,9 @@ def _minibatch_loss(
     over eligible pairs and the mean VDN value and team target. When independent
     is True (PQN-IQL), computes per-slot lambda-return targets from per-slot
     rewards and legal maxima without summing across teammates, and averages the
-    squared error, chosen Q value and target over owned active left-row slots.
+    squared error, chosen Q value and target over owned active left-row slots;
+    with class or slot parameters the loss is instead the sum of each group's
+    own mean squared error, so a group's gradient does not depend on the others.
     Padding is replaced by finite neutral values first; inactive slots add
     nothing. Differentiable in params only; targets carry no gradient. Pure JAX.
     """
@@ -1881,7 +1887,18 @@ def _minibatch_loss(
         )
         slot_chosen = chosen[:-1]
         error = jnp.where(slot_pair, slot_chosen - targets, 0.0)
-        loss = jnp.sum(jnp.square(error)) / slot_denominator
+        squares = jnp.square(error)
+        if groups is None:
+            loss = jnp.sum(squares) / slot_denominator
+        else:
+            # Each group is clipped alone, so it averages over its own slots.
+            owner = groups[:-1]
+            counts = jax.ops.segment_sum(
+                slot_pair.reshape(-1).astype(jnp.int32),
+                owner.reshape(-1),
+                num_segments=5,
+            )
+            loss = jnp.sum(squares / jnp.maximum(counts, 1)[owner])
         mean_q = jnp.sum(jnp.where(slot_pair, slot_chosen, 0.0)) / slot_denominator
         mean_target = jnp.sum(jnp.where(slot_pair, targets, 0.0)) / slot_denominator
         new_stats = updates.get("batch_stats", batch_stats)
@@ -1965,7 +1982,9 @@ def update_pqn(
     owned active left-row slots. There is no target network in either variant.
     With learner_active, only owned slots supply utilities and statistics.
     Class and slot modes normalize each group from its assigned learner rows,
-    clip each group's gradient and use independent RAdam histories. A group
+    clip each group's gradient and use independent RAdam histories. In PQN-IQL
+    each group's loss is the mean over its own slots; PQN-VDN keeps one mean over
+    team pairs, because its teammates share one error. A group
     with no eligible left-row utility keeps all parameters, statistics and
     optimizer leaves. Learning rates use the run-wide optimizer_steps clock;
     local RAdam counts advance only for groups with eligible samples. Shared
@@ -2015,13 +2034,17 @@ def update_pqn(
         (loss, (stats, mean_q, mean_target)), grads = jax.value_and_grad(
             functools.partial(_minibatch_loss, independent=independent), has_aux=True
         )(state.network.params, state.network.batch_stats, batch, pqn)
-        if groups is None:
+        present = (
+            None
+            if groups is None
+            else _actor_group_presence(groups[:-1], owned[:-1] & pair[..., None])
+        )
+        if present is None:
             updates, opt_state = optimizer.update(
                 grads, state.opt_state, state.network.params
             )
             params = optax.apply_updates(state.network.params, updates)
         else:
-            present = _actor_group_presence(groups[:-1], owned[:-1] & pair[..., None])
             params, opt_state = _update_actor_groups(
                 state.network.params, state.opt_state, grads, present, optimizer
             )
@@ -2030,11 +2053,18 @@ def update_pqn(
             opt_state,
             state.optimizer_steps + 1,
         )
+        if present is None or not independent:
+            grad_norm = optax.tree.norm(grads)
+        else:
+            # Average over the groups that learned, each of them clipped alone.
+            num_present = jnp.maximum(jnp.sum(present), 1)
+            loss = loss / num_present
+            grad_norm = jnp.sum(jax.vmap(optax.tree.norm)(grads)) / num_present
         metrics = PQNMetrics(
             loss,
             mean_q,
             mean_target,
-            optax.tree.norm(grads),
+            grad_norm,
             count,
             jnp.sum(owned[:-1] & pair[..., None], dtype=jnp.int32),
             _finite((loss, mean_q, mean_target, grads, candidate)),

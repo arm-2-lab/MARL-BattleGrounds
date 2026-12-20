@@ -2,8 +2,9 @@
 
 Small encoded inputs prove routing, physical actor memory, reset-time class
 changes, unused groups, per-group PPO advantage standardization and loss
-denominators, differentiated contractions and PQN's eligible-only
-normalization. Existing donor and registration tests protect the shared path.
+denominators, PQN-IQL's per-group loss averages beside PQN-VDN's single team
+average, differentiated contractions and PQN's eligible-only normalization.
+Existing donor and registration tests protect the shared path.
 Grouped layers compute all five groups and keep each row's own result, on CPU
 and GPU alike; these checks prove correctness, including bitwise-identical
 grouped dense and PQN normalization forward passes under ``_select_group``, not
@@ -898,3 +899,135 @@ def test_grouped_ppo_per_group_advantage_standardization_and_denominator(
         strict=True,
     ):
         np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-6)
+
+
+def _pqn_group_case(
+    sharing: Literal["all", "class", "none"], *, independent: bool
+) -> tuple[pqn.PQNConfig, pqn.PQNTrainState, pqn.PQNBatch]:
+    config = pqn.PQNConfig(
+        parameter_sharing=sharing,
+        normalization="all_layer_norm",
+        epochs=1,
+        num_minibatches=1,
+    )
+    shape = (4, 2, 5)
+    x = jax.random.normal(jax.random.key(101), (*shape, 4))
+    starts = jnp.zeros(shape[:2], jnp.bool_).at[0].set(True)
+    valid = jnp.ones_like(starts).at[3, 1].set(False)
+    memory = jnp.zeros((2, 5, pqn.PQN_HIDDEN_SIZE))
+    network = pqn.PQNNetwork(normalization="all_layer_norm")
+
+    def initialize(key: Array) -> Tree:
+        return network.init(key, memory, x, starts, valid, jnp.ones(shape, jnp.bool_))
+
+    grouped = sharing != "all"
+    variables: Tree = (
+        jax.vmap(initialize)(jax.random.split(jax.random.key(102), 5))
+        if grouped
+        else initialize(jax.random.key(102))
+    )
+    optimizer = pqn.pqn_optimizer(config, 10)
+    params = variables["params"]
+    state = pqn.PQNTrainState(
+        pqn.PQNInferenceVariables(params, variables.get("batch_stats", {})),
+        jax.vmap(optimizer.init)(params) if grouped else optimizer.init(params),
+        jnp.int32(0),
+    )
+    rewards = jax.random.normal(jax.random.key(103), shape)
+    # Slot groups are derived when the batch names none.
+    classes = jnp.asarray([[0, 0, 0, 1, 3], [1, 0, 0, 0, 3]], jnp.int32)
+    batch = pqn.PQNBatch(
+        x,
+        jnp.ones((*shape, 198), jnp.bool_),
+        jnp.zeros(shape, jnp.int32),
+        rewards if independent else rewards[..., 0],
+        starts,
+        jnp.zeros_like(starts),
+        valid,
+        jnp.ones(shape, jnp.bool_),
+        memory,
+        jnp.broadcast_to(classes, shape) if sharing == "class" else None,
+        # Slot 4 (class 3) is a frozen partner, so its group has no sample.
+        jnp.ones(shape, jnp.bool_).at[..., 4].set(False),
+    )
+    return config, state, batch
+
+
+def _pqn_owners(batch: pqn.PQNBatch) -> Array:
+    if batch.actor_group is not None:
+        return batch.actor_group
+    return jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), batch.active.shape)
+
+
+@pytest.mark.parametrize("sharing", ["class", "none"])
+def test_pqn_iql_groups_learn_as_if_each_trained_alone(
+    sharing: Literal["class", "none"],
+) -> None:
+    config, state, batch = _pqn_group_case(sharing, independent=True)
+
+    update = cast(
+        Callable[..., tuple[pqn.PQNTrainState, pqn.PQNMetrics]],
+        jax.jit(
+            functools.partial(
+                pqn.update_pqn, pqn=config, planned_learning_blocks=10, independent=True
+            )
+        ),
+    )
+    together, metrics = update(state, batch)
+    absent = 3 if sharing == "class" else 4
+    present = [0, 1] if sharing == "class" else [0, 1, 2, 3]
+    alone: dict[int, tuple[pqn.PQNTrainState, pqn.PQNMetrics]] = {}
+    for group in present:
+        mine = cast(Array, batch.learner_active) & (_pqn_owners(batch) == group)
+        alone[group] = update(state, batch._replace(learner_active=mine))
+        for got, expected in zip(
+            jax.tree.leaves(_select_group(together.network.params, group)),
+            jax.tree.leaves(_select_group(alone[group][0].network.params, group)),
+            strict=True,
+        ):
+            np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-7)
+    _equal_tree(
+        _select_group((state.network.params, state.opt_state), absent),
+        _select_group((together.network.params, together.opt_state), absent),
+    )
+    for name in ("loss", "grad_norm"):
+        own = [float(getattr(alone[group][1], name)) for group in present]
+        assert min(own) > 0.0
+        np.testing.assert_allclose(getattr(metrics, name), np.mean(own), rtol=1e-5)
+
+
+@pytest.mark.parametrize("sharing", ["class", "none"])
+@pytest.mark.parametrize("independent", [False, True])
+def test_pqn_groups_with_equal_weights_add_up_to_the_shared_gradient(
+    sharing: Literal["class", "none"], independent: bool
+) -> None:
+    config, state, batch = _pqn_group_case("all", independent=independent)
+    grouped_config, _, grouped_batch = _pqn_group_case(sharing, independent=independent)
+    loss = functools.partial(pqn._minibatch_loss, independent=independent)
+    shared_params = state.network.params
+    (shared_loss, _), shared = jax.value_and_grad(loss, has_aux=True)(
+        shared_params, {}, batch, config
+    )
+
+    def repeat(value: Array) -> Array:
+        return jnp.broadcast_to(value, (5, *value.shape))
+
+    (grouped_loss, _), grouped = jax.value_and_grad(loss, has_aux=True)(
+        jax.tree.map(repeat, shared_params), {}, grouped_batch, grouped_config
+    )
+    weights = jnp.ones(5)
+    if independent:
+        # An IQL group holding n of the N samples has the weight n / N.
+        owners = _pqn_owners(grouped_batch)
+        pair = batch.valid[:-1] & batch.valid[1:]
+        used = np.asarray(cast(Array, batch.learner_active)[:-1] & pair[..., None])
+        counts = np.bincount(np.asarray(owners[:-1])[used], minlength=5)
+        weights = jnp.asarray(counts / counts.sum(), jnp.float32)
+    else:
+        np.testing.assert_allclose(grouped_loss, shared_loss, rtol=1e-5)
+    for got, expected in zip(
+        jax.tree.leaves(grouped), jax.tree.leaves(shared), strict=True
+    ):
+        np.testing.assert_allclose(
+            jnp.tensordot(weights, got, axes=1), expected, rtol=2e-4, atol=1e-6
+        )

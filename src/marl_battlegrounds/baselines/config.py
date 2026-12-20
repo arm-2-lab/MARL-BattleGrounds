@@ -975,6 +975,9 @@ class PQNConfig:
         Share actor weights across everyone, within each class, or not between
         physical slots. Grouped modes have five parameter groups. Memory stays
         separate per physical actor. Class changes at resets select new weights.
+        In grouped modes each PQN-IQL group averages the loss over its own
+        samples, so its step does not depend on how many samples the others
+        have. PQN-VDN averages one shared team error over all games.
     reward_scale : float, default=1.0
         Positive finite multiplier the learner applies to every team reward
         (task, custom and shaping parts together) before its lambda-return
