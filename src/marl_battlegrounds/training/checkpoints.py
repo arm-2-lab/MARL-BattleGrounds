@@ -2163,7 +2163,7 @@ def _actor_template(
             jax.random.key(0),
         ).actor_params
         if agent_model is not None:
-            template = join_variables(template, model_spec(config, agent_model)[0])
+            template = join_variables(template, model_spec(agent_model)[0])
     width = ACTOR_FEATURE_SIZES[actor_input_schema]
     if width == ACTOR_FEATURE_SIZE:
         return template

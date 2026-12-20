@@ -207,15 +207,17 @@ def check_ppo_method_settings(method: str, config: PPOConfig) -> None:
         method is unknown; a method other than "tarmac" has messages other
         than "attention" or message_rounds other than 1; "tarmac" has
         parameter_sharing other than "all" (the paper and recurrent MAPPO's
-        recipe share one network, and no proof covers grouped attention); or an IPPO
+        recipe share one network, and no proof covers grouped attention); an IPPO
         method ("ippo", "ff_ippo") has agent_specific_state True (its critic already
-        reads only the actor's own view and has no physical state to join). HAPPO's
+        reads only the actor's own view and has no physical state to join); "happo" has
+        an agent_model (the model needs one shared actor, and HAPPO trains one per
+        group); or a method other than "mappo" and "ippo" has HyperMARL on. HAPPO's
         sharing rule stays with TrainConfig, which also picks HAPPO's default sharing.
 
     Notes
     -----
     Host-only; the owner of this rule for live settings. TrainConfig,
-    initialize_ppo, update_ppo and make_ppo_system call it; saved
+    initialize_ppo, update_ppo, make_ppo_system and make_model_ppo_system call it; saved
     descriptions apply the same rule when they are read and written
     (training.checkpoints and training._checkpoint_metadata).
     """
@@ -243,6 +245,11 @@ def check_ppo_method_settings(method: str, config: PPOConfig) -> None:
         and method not in ("mappo", "ippo")
     ):
         raise ValueError('HyperMARL requires recurrent "mappo" or "ippo"')
+    if method == "happo" and config.agent_model is not None:
+        raise ValueError(
+            "HAPPO takes no agent_model: the model needs one shared actor, and HAPPO "
+            "trains one per group"
+        )
 
 
 def tarmac_name(messages: str) -> str:
@@ -736,7 +743,7 @@ class PPOConfig:
                 )
             if isinstance(self.agent_model, POAMConfig):
                 validate_poam_config(self.agent_model)
-            if not self.agent_model.grouped and self.parameter_sharing != "all":
+            if self.parameter_sharing != "all":
                 raise ValueError(
                     f'{type(self.agent_model).__name__} needs parameter_sharing "all"'
                 )

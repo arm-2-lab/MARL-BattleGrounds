@@ -1123,7 +1123,7 @@ def _check_ppo_rivals(config: TrainConfig) -> None:
     ------
     ValueError
         Any optional rival setting is paired with an incompatible method, task,
-        batch size, rollout length, parameter sharing mode, or ``initial_actor``.
+        batch size, rollout length, or ``initial_actor``.
     """
     ppo = config.ppo
     if ppo.agent_model is not None:
@@ -1131,12 +1131,14 @@ def _check_ppo_rivals(config: TrainConfig) -> None:
             raise ValueError("ppo.agent_model needs a PPO-family method")
         if config.task != "tdm":
             raise ValueError('ppo.agent_model needs task "tdm"')
-        if config.num_envs % ppo.minibatches:
+        from marl_battlegrounds.baselines.agent_models.hosts import make_agent_model
+
+        own = make_agent_model(ppo.agent_model).minibatches(ppo.minibatches)
+        if config.num_envs % ppo.minibatches or config.num_envs % own:
             raise ValueError(
-                "ppo.agent_model needs num_envs divisible by ppo.minibatches"
+                "ppo.agent_model needs num_envs divisible by ppo.minibatches "
+                f"({ppo.minibatches}) and by the model's own minibatches ({own})"
             )
-        if not ppo.agent_model.grouped and ppo.parameter_sharing != "all":
-            raise ValueError('this ppo.agent_model needs ppo.parameter_sharing "all"')
         if ppo.agent_model.lookahead >= ppo.rollout_length:
             raise ValueError(
                 f"ppo.agent_model looks {ppo.agent_model.lookahead} steps ahead, "

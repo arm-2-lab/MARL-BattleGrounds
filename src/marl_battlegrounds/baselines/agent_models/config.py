@@ -105,7 +105,6 @@ class POAMConfig:
         "n_ed_hidden_layers",
     )
     lookahead: ClassVar[int] = 0
-    grouped: ClassVar[bool] = False
 
     def __post_init__(self) -> None:
         """Validate all POAM configuration fields on construction."""
@@ -179,7 +178,6 @@ class MIXConfig:
     model_hidden_size: int = 128
     embedding_size: int = 20
     acting: ClassVar[tuple[str, ...]] = ("model_hidden_size", "embedding_size")
-    grouped: ClassVar[bool] = False
 
     def __post_init__(self) -> None:
         """Validate all MIX configuration fields on construction."""
@@ -663,7 +661,8 @@ def read_agent_model(data: object) -> AgentModelConfig | None:
     Raises
     ------
     ValueError
-        ``data`` is malformed, names an unknown method, supplies invalid field
+        ``data`` is malformed, has a key other than ``method`` and
+        ``settings``, names an unknown method, supplies invalid field
         types/keys, or fails configuration validation.
     """
     if data is None:
@@ -673,6 +672,11 @@ def read_agent_model(data: object) -> AgentModelConfig | None:
     if not isinstance(data, Mapping):
         raise ValueError("agent_model must be a mapping or None.")
     mapping = cast(Mapping[str, object], data)
+    if unknown := set(mapping) - {"method", "settings"}:
+        raise ValueError(
+            'agent_model has only "method" and "settings", '
+            f"got also {sorted(map(str, unknown))}."
+        )
     method = mapping.get("method")
     settings = mapping.get("settings")
     if not isinstance(method, str) or method not in AGENT_MODELS:
@@ -754,8 +758,12 @@ def read_hypermarl_config(data: object) -> HyperMARLConfig | None:
         dims = cast(list[int], raw["hypernet_hidden_dims"])
         raw["hypernet_hidden_dims"] = tuple(dims)
     if "strip_slices" in raw and isinstance(raw["strip_slices"], list):
-        slices = cast(list[list[int]], raw["strip_slices"])
-        raw["strip_slices"] = tuple((int(pair[0]), int(pair[1])) for pair in slices)
+        # The validator judges every entry, so nothing is rounded or dropped here.
+        slices = cast(list[object], raw["strip_slices"])
+        raw["strip_slices"] = tuple(
+            tuple(cast(list[object], pair)) if isinstance(pair, list) else pair
+            for pair in slices
+        )
     try:
         cfg = HyperMARLConfig(**raw)
     except TypeError as exc:

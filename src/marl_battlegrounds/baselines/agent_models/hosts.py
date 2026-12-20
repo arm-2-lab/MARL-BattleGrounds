@@ -16,13 +16,13 @@ loss, on whole game sequences from the rollout, with the single shared
 ``build_agent_model_optimizer`` optimizer. Its targets are the other agents'
 observations and actions, which no actor reads.
 
-A model follows its host's parameter sharing: one model for a shared host, and
-one per actor group (class or slot) for a grouped host when a method supports
-grouping.
+One model serves all five agents, so its host's actor must share one set of
+weights too: ``PPOConfig`` refuses class or slot actors with an agent model.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -69,6 +69,7 @@ from marl_battlegrounds.baselines.config import (
     _PARAMETER_SHARING,  # pyright: ignore[reportPrivateUsage]
     TARMAC_MESSAGES,
     PPOConfig,
+    check_ppo_method_settings,
     is_recurrent_method,
     validate_ppo_method,
 )
@@ -285,12 +286,6 @@ def join_variables(host: Tree, encoder: Tree) -> Tree:
     return {**host, MODEL_KEY: encoder}
 
 
-def _take_slots(value: Array, slots: Array, axis: int) -> Array:
-    """Gather ``slots`` (int32 with ``axis + 1`` axes) along ``axis`` of ``value``."""
-    index = slots.reshape(*slots.shape, *(1,) * (value.ndim - slots.ndim))
-    return jnp.take_along_axis(value, index, axis=axis)
-
-
 def encode(
     model: AgentModel,
     encoder: Tree,
@@ -298,65 +293,35 @@ def encode(
     features: Array,
     resets: Array,
     valid: Array,
-    groups: Array | None,
 ) -> tuple[Tree, Array]:
-    """Run a model's encoder for five agents a game, one encoder per actor group.
+    """Run a model's encoder for five agents a game.
 
     Parameters
     ----------
     model : AgentModel
         The method's frozen object.
     encoder : Tree
-        Encoder weights, with a leading axis of five for a grouped host.
+        Encoder weights, shared by the five agents.
     memory : Tree
         Encoder memory before the sequence, leaves ``(E, 5, ...)``.
     features, resets, valid : Array
         Float32 ``(T, E, 5, F)`` own inputs, and bool ``(T, E, 5)`` episode
         starts and real steps.
-    groups : Array or None
-        Int32 ``(T, E, 5)`` group IDs of a grouped host, or None for a shared
-        host.
 
     Returns
     -------
     tuple[Tree, Array]
         Final encoder memory and float32 ``(T, E, 5, K)`` outputs.
     """
-    if groups is None:
-        return model.encode(encoder, memory, features, resets, valid)
-    slots = jnp.argsort(groups, axis=-1)
-    places = jnp.argsort(slots, axis=-1)
-
-    def into_groups(value: Array) -> Array:
-        """Reorder a per-agent array into group order."""
-        return _take_slots(value, slots, 2)
-
-    def first(leaf: Array) -> Array:
-        """Reorder one initial memory leaf into group order."""
-        return _take_slots(leaf, slots[0], 1)
-
-    def last(leaf: Array) -> Array:
-        """Reorder one final memory leaf back into physical slot order."""
-        return _take_slots(leaf, places[-1], 1)
-
-    memory, outputs = jax.vmap(model.encode, in_axes=(0, 1, 2, 2, 2), out_axes=(1, 2))(
-        encoder,
-        jax.tree.map(first, memory),
-        into_groups(features),
-        into_groups(resets),
-        into_groups(valid),
-    )
-    return jax.tree.map(last, memory), _take_slots(outputs, places, 2)
+    return model.encode(encoder, memory, features, resets, valid)
 
 
 def _actor_view(
-    inputs: SystemInput, spawn_frame_index: int, sharing_index: int
-) -> tuple[Array, ActionMask, Array | None, Array | None, Array]:
-    """Return features ``(B, 5, F)``, masks, groups, mirror flag, and class IDs."""
+    inputs: SystemInput, spawn_frame_index: int
+) -> tuple[Array, ActionMask, Array | None, Array]:
+    """Return features ``(B, 5, F)``, masks, mirror flag, and class IDs."""
     actors, mask = inputs.actors, inputs.action_mask
     class_ids = _actor_groups(actors, "class")
-    sharing = _PARAMETER_SHARING[sharing_index]
-    groups = None if sharing == "all" else _actor_groups(actors, sharing)
     flag: Array | None = None
     spawn_frame = SPAWN_FRAMES[spawn_frame_index]
     if spawn_frame != "world":
@@ -364,7 +329,7 @@ def _actor_view(
         actors, mask = mirror_team_view(
             actors, mask, flag, obstacle_partners=team_obstacle_partners(actors)
         )
-    return encode_actor_inputs(actors), mask, groups, flag, class_ids
+    return encode_actor_inputs(actors), mask, flag, class_ids
 
 
 @functools.cache
@@ -382,8 +347,9 @@ def _model_apply(
     """Cache a PPO System hook with an agent model for one set of acting settings.
 
     Every setting is a numeric keyword default of the hook, because a System's
-    recorded identity digests those defaults. The hook captures no weights or
-    live inputs.
+    recorded identity digests those defaults. ``parameter_sharing_index`` is
+    always the shared choice and is kept only for that identity. The hook
+    captures no weights or live inputs.
     """
 
     def apply(
@@ -406,9 +372,7 @@ def _model_apply(
         host, encoder = split_variables(variables)
         model = _acting_model(model_settings)
         hypermarl = decode_hypermarl_acting_settings(hypermarl_config)
-        features, mask, groups, flag, class_ids = _actor_view(
-            inputs, spawn_frame_index, parameter_sharing_index
-        )
+        features, mask, flag, class_ids = _actor_view(inputs, spawn_frame_index)
         shape = inputs.active_mask.shape
         valid = jnp.broadcast_to(inputs.valid[:, None], shape)
         starts = jnp.broadcast_to(inputs.episode_start[:, None], shape)
@@ -419,7 +383,6 @@ def _model_apply(
             features[None] * input_scale,
             starts[None],
             valid[None],
-            None if groups is None else groups[None],
         )
         output = _drawn(model, output, _lane_noise(keys, model.joined_sizes))
         senders = tarmac_sender_mask(inputs) if tarmac_actor else None
@@ -430,7 +393,6 @@ def _model_apply(
             starts,
             valid,
             output,
-            groups=groups,
             senders=senders,
             recurrent=recurrent_actor,
             input_scale=input_scale,
@@ -474,7 +436,6 @@ def _actor_outputs(
     valid: Array,
     output: Array,
     *,
-    groups: Array | None,
     senders: Array | None,
     recurrent: bool,
     input_scale: float,
@@ -488,7 +449,6 @@ def _actor_outputs(
         logits = FeedForwardActor(input_scale=input_scale).apply(
             host,
             features,
-            actor_group=groups,
             joined=_model_blocks(output[0], gated),
         )
         return memory, cast(Array, logits)
@@ -519,7 +479,6 @@ def _actor_outputs(
             features[None],
             starts[None],
             valid[None],
-            actor_group=None if groups is None else groups[None],
             joined=joined,
             class_ids=None if class_ids is None else class_ids[None],
         ),
@@ -560,8 +519,8 @@ def make_model_ppo_system(
         Host actor variables with encoder weights stored under ``MODEL_KEY``
         (see ``join_variables``). No critic, decoder, or optimizer is used.
     config : PPOConfig
-        Run's PPO settings (input scale, spawn frame, parameter sharing,
-        TarMAC messages, optional HyperMARL settings).
+        Run's PPO settings (input scale, spawn frame, TarMAC messages,
+        optional HyperMARL settings). ``parameter_sharing`` must be "all".
     agent_model : AgentModelConfig
         Validated POAM or MIX settings.
     method : str, default="mappo"
@@ -581,9 +540,13 @@ def make_model_ppo_system(
     Raises
     ------
     ValueError
-        ``method`` is unknown.
+        ``method`` is unknown or cannot use ``config``'s settings, or
+        ``config`` does not share one set of actor weights.
     """
     method = validate_ppo_method(method)
+    # PPOConfig owns the rule that an agent model needs shared actor weights.
+    config = dataclasses.replace(config, agent_model=agent_model)
+    check_ppo_method_settings(method, config)
     recurrent = is_recurrent_method(method)
     settings = _acting_settings(agent_model)
     hypermarl_settings = encode_hypermarl_acting_settings(config.hypermarl)
@@ -695,7 +658,6 @@ def init_model(
     key: Array,
     model: AgentModel,
     *,
-    grouped: bool,
     budget: Array | int = 0,
     feature_size: int = ACTOR_FEATURE_SIZE,
 ) -> tuple[Tree, ModelTrainState]:
@@ -707,8 +669,6 @@ def init_model(
         Fresh PRNG key.
     model : AgentModel
         Frozen agent-modeling method.
-    grouped : bool
-        When True, initialize five independent models along a leading axis.
     budget : Array or int, default=0
         Declared update count stored in ``ModelTrainState.budget``.
     feature_size : int, default=ACTOR_FEATURE_SIZE
@@ -720,18 +680,8 @@ def init_model(
     tuple[Tree, ModelTrainState]
         ``(encoder_params, model_train_state)``.
     """
-
-    def one(subkey: Array) -> ModelParams:
-        """Initialize one model's starting weights."""
-        return model.init(subkey, feature_size)
-
-    params = (
-        jax.vmap(one)(jax.random.split(key, MAX_AGENTS_PER_TEAM))
-        if grouped
-        else one(key)
-    )
-    optimizer = _optimizer(model)
-    opt_state = jax.vmap(optimizer.init)(params) if grouped else optimizer.init(params)
+    params = model.init(key, feature_size)
+    opt_state = _optimizer(model).init(params)
     return params.encoder, ModelTrainState(params.decoder, opt_state, jnp.int32(budget))
 
 
@@ -743,18 +693,12 @@ def joined_sizes(agent_model: AgentModelConfig | None) -> JoinedSizes | None:
 
 
 @functools.lru_cache(maxsize=16)
-def model_spec(
-    ppo: PPOConfig, agent_model: AgentModelConfig
-) -> tuple[Tree, ModelTrainState]:
+def model_spec(agent_model: AgentModelConfig) -> tuple[Tree, ModelTrainState]:
     """Return shapes and dtypes of a model's encoder weights and training state."""
     return cast(
         tuple[Tree, ModelTrainState],
         jax.eval_shape(
-            functools.partial(
-                init_model,
-                model=make_agent_model(agent_model),
-                grouped=ppo.parameter_sharing != "all",
-            ),
+            functools.partial(init_model, model=make_agent_model(agent_model)),
             jax.random.key(0),
         ),
     )
@@ -840,20 +784,15 @@ def _table_partners(observation: Observation) -> Array:
 
 def _team_view(
     observations: Observations, config: PPOConfig
-) -> tuple[ActorInput, Array | None, Array | None]:
+) -> tuple[ActorInput, Array | None]:
     """Build Team A's permitted views in its spawn frame from compact observations."""
     expand = jax.vmap(jax.vmap(build_team_actor_input, in_axes=(0, None)), (0, None))
     actors = expand(observations, 0)
-    groups = (
-        None
-        if config.parameter_sharing == "all"
-        else _actor_groups(actors, config.parameter_sharing)
-    )
     if config.spawn_frame == "world":
-        return actors, groups, None
+        return actors, None
     flag = spawn_frame_flag(actors, config.spawn_frame)
     partners = team_obstacle_partners(actors)
-    return mirror_actor_input(actors, flag, obstacle_partners=partners), groups, flag
+    return mirror_actor_input(actors, flag, obstacle_partners=partners), flag
 
 
 def model_rows(
@@ -861,7 +800,7 @@ def model_rows(
     config: PPOConfig,
     lookahead: int = 0,
     progress: Array | float = 0.0,
-) -> tuple[ModelRows, Array | None]:
+) -> ModelRows:
     """Expand compact rollout rows into ``ModelRows`` in Team A's spawn frame.
 
     Parameters
@@ -869,7 +808,7 @@ def model_rows(
     batch : ModelBatch
         Compact rows of shape ``(T + K, B)``.
     config : PPOConfig
-        Run's spawn frame, input scale, and parameter sharing.
+        Run's spawn frame and input scale.
     lookahead : int, default=0
         Number of trailing future-only steps ``K`` reserved for target
         construction.
@@ -878,13 +817,12 @@ def model_rows(
 
     Returns
     -------
-    tuple[ModelRows, Array or None]
-        Expanded ``ModelRows`` and optional grouped-host int32 ``(T, B, 5)``
-        group IDs.
+    ModelRows
+        Expanded rows, the last ``K`` of them usable only as targets.
     """
     length, games = batch.valid.shape
     steps = length - lookahead
-    actors, groups, flag = _team_view(batch.observations, config)
+    actors, flag = _team_view(batch.observations, config)
     observation = batch.observations.observation
     actions = encode_actions(batch.actions)
     if flag is not None:
@@ -904,69 +842,23 @@ def model_rows(
 
     own = jnp.eye(MAX_AGENTS_PER_TEAM, MAX_AGENT_SLOTS, dtype=bool)
     features = encode_actor_inputs(jax.tree.map(trained, actors)) * config.input_scale
-    return (
-        ModelRows(
-            batch.memory,
-            features,
-            trained(jnp.broadcast_to(batch.episode_start[..., None], team)),
-            trained(jnp.broadcast_to(batch.valid[..., None], team)),
-            trained(
-                batch.valid[..., None]
-                & batch.owned
-                & present[..., :MAX_AGENTS_PER_TEAM]
-            ),
-            encode_observation_target(observation),
-            actions,
-            present[..., None, :] & ~own,
-            present,
-            batch.rewards,
-            batch.ended,
-            batch.valid,
-            jnp.asarray(progress, jnp.float32),
+    return ModelRows(
+        batch.memory,
+        features,
+        trained(jnp.broadcast_to(batch.episode_start[..., None], team)),
+        trained(jnp.broadcast_to(batch.valid[..., None], team)),
+        trained(
+            batch.valid[..., None] & batch.owned & present[..., :MAX_AGENTS_PER_TEAM]
         ),
-        None if groups is None else trained(groups),
+        encode_observation_target(observation),
+        actions,
+        present[..., None, :] & ~own,
+        present,
+        batch.rewards,
+        batch.ended,
+        batch.valid,
+        jnp.asarray(progress, jnp.float32),
     )
-
-
-def _group_rows(rows: ModelRows, groups: Array) -> ModelRows:
-    """Reorder per-agent fields of ``rows`` onto a leading axis of five actor groups."""
-    slots = jnp.argsort(groups, axis=-1)
-
-    def split(value: Array, index: Array, axis: int) -> Array:
-        """Move ``axis`` to axis 0 in group order with singleton slot axis."""
-        taken = jnp.moveaxis(_take_slots(value, index, axis), axis, 0)
-        return jnp.expand_dims(taken, axis + 1)
-
-    def sequence(value: Array) -> Array:
-        """Reorder a ``(T, E, 5, ...)`` sequence by group."""
-        return split(value, slots, 2)
-
-    def memory(leaf: Array) -> Array:
-        """Reorder an initial memory leaf ``(E, 5, ...)`` by group."""
-        return split(leaf, slots[0], 1)
-
-    extra = rows.modeled.shape[0] - slots.shape[0]
-    whole = jnp.concatenate(
-        (slots, jnp.broadcast_to(slots[-1:], (extra, *slots.shape[1:])))
-    )
-
-    def target(value: Array) -> Array:
-        """Reorder a per-agent target array through the look-ahead window."""
-        return split(value, whole, 2)
-
-    return rows._replace(
-        memory=jax.tree.map(memory, rows.memory),
-        features=sequence(rows.features),
-        resets=sequence(rows.resets),
-        valid=sequence(rows.valid),
-        samples=sequence(rows.samples),
-        modeled=target(rows.modeled),
-        rewards=target(rows.rewards),
-    )
-
-
-_GROUP_AXES = ModelRows(0, 0, 0, 0, 0, None, None, 0, None, 0, None, None, None)  # pyright: ignore[reportArgumentType]
-"""Leading group-axis mapping for ``jax.vmap(model.loss, ...)``."""
 
 
 def _window(tail: Tree, batch: Tree) -> Tree:
@@ -987,7 +879,6 @@ def _next_tail(
     encoder: Tree,
     batch: Tree,
     everything: ModelRows,
-    groups: Array | None,
 ) -> Tree:
     """Keep a rollout's last ``K`` rows with encoder memory immediately before them."""
     steps = model.lookahead
@@ -1006,7 +897,6 @@ def _next_tail(
         everything.features[steps:],
         everything.resets[steps:],
         everything.valid[steps:],
-        None if groups is None else groups[steps:],
     )
     return kept._replace(memory=memory)
 
@@ -1021,7 +911,7 @@ def update_model(
     *,
     progress: Array,
     values: Callable[[Array], Array],
-    rows: Callable[[Tree, int, Array], tuple[ModelRows, Array | None]] | None = None,
+    rows: Callable[[Tree, int, Array], ModelRows] | None = None,
 ) -> tuple[Tree, ModelTrainState, dict[str, Array]]:
     """Train an agent model on one rollout with its own optimizer and epoch count.
 
@@ -1040,7 +930,7 @@ def update_model(
         Fresh PRNG key for preparation, epoch game shuffling, and loss draws.
     config : PPOConfig
         Host PPO settings supplying ``epochs``, ``minibatches``,
-        ``spawn_frame``, ``input_scale``, and ``parameter_sharing``.
+        ``spawn_frame`` and ``input_scale``.
     progress : Array
         Float32 scalar training progress in ``[0, 1]``.
     values : Callable[[Array], Array]
@@ -1048,7 +938,7 @@ def update_model(
         values ``(T, B, A)``.
     rows : Callable or None, default=None
         Optional row builder mapping ``(window, lookahead, progress)`` to
-        ``(ModelRows, groups)``. When None, uses MARL-BGs' ``model_rows``.
+        ``ModelRows``. When None, uses MARL-BGs' ``model_rows``.
 
     Returns
     -------
@@ -1073,28 +963,17 @@ def update_model(
     window = _window(state.tail, batch)
     key, prepare_key = jax.random.split(key)
 
-    def loss(
-        params: ModelParams, rows: ModelRows, groups: Array | None, loss_key: Array
-    ) -> Tree:
-        """Compute one model's loss, or the sum of five grouped models' losses."""
-        if groups is None:
-            return model.loss(params, rows, loss_key)
-        vals, parts = jax.vmap(model.loss, in_axes=(0, _GROUP_AXES, 0))(
-            params, _group_rows(rows, groups), jax.random.split(loss_key, 5)
-        )
-        return jnp.sum(vals), jax.tree.map(jnp.mean, parts)
-
-    everything, all_groups = (
+    everything = (
         model_rows(window, config, model.lookahead, progress)
         if rows is None
         else rows(window, model.lookahead, progress)
     )
     whole = minibatches == 1
 
-    def rows_of(selected: Array) -> tuple[ModelRows, Array | None]:
-        """Gather rows and groups for the selected game indices."""
+    def rows_of(selected: Array) -> ModelRows:
+        """Gather the rows of the selected game indices."""
         if whole:
-            return everything, all_groups
+            return everything
 
         def pick(value: Array) -> Array:
             """Select games along axis 1 of a ``(T, B, ...)`` array."""
@@ -1105,20 +984,15 @@ def update_model(
             return jnp.take(leaf, selected, axis=0)
 
         rows = jax.tree.map(pick, everything._replace(memory=(), progress=None))
-        rows = rows._replace(
+        return rows._replace(
             memory=jax.tree.map(pick_memory, everything.memory),
             progress=everything.progress,
         )
-        return rows, None if all_groups is None else pick(all_groups)
-
-    def prepared_rows(selected: Array) -> ModelRows:
-        """Return ``ModelRows`` for ``selected`` games."""
-        return rows_of(selected)[0]
 
     prepared = model.prepare(
         PrepareInputs(
             ModelParams(encoder, state.decoder),
-            prepared_rows,
+            rows_of,
             jnp.arange(games).reshape(minibatches, -1),
             values,
             batch.ended,
@@ -1133,7 +1007,7 @@ def update_model(
     ) -> tuple[tuple[ModelParams, Tree], dict[str, Array]]:
         """Apply one clipped-Adam update on the selected minibatch of games."""
         selected, loss_key = picked
-        rows, groups = rows_of(selected)
+        rows = rows_of(selected)
 
         def pick(value: Array) -> Array:
             """Select games along axis 1 of a prepared target array."""
@@ -1141,35 +1015,20 @@ def update_model(
 
         rows = rows._replace(prepared=jax.tree.map(pick, prepared))
         params, opt_state = carry
-        (value, parts), gradient = jax.value_and_grad(loss, has_aux=True)(
-            params, rows, groups, loss_key
+        (value, parts), gradient = jax.value_and_grad(model.loss, has_aux=True)(
+            params, rows, loss_key
         )
 
-        def apply(gradient: Tree, opt_state: Tree, params: Tree) -> tuple[Tree, Tree]:
-            """Take one optimizer step."""
-            updates, opt_state = optimizer.update(gradient, opt_state, params)
-            return optax.apply_updates(params, updates), opt_state
-
-        if groups is None:
-            updated = apply(gradient, opt_state, params)
-            present = jnp.any(rows.samples)
-        else:
-            updated = jax.vmap(apply)(gradient, opt_state, params)
-            present = jnp.any(
-                _group_rows(rows, groups).samples.reshape(MAX_AGENTS_PER_TEAM, -1),
-                axis=1,
-            )
+        updates, opt_state = optimizer.update(gradient, opt_state, params)
+        updated = (optax.apply_updates(params, updates), opt_state)
+        present = jnp.any(rows.samples)
 
         def choose(new: Array, old: Array) -> Array:
             """Keep an update only when the model received at least one sample."""
-            shape = (-1, *(1,) * (new.ndim - 1))
-            return jnp.where(
-                present.reshape(shape) if present.ndim else present, new, old
-            )
+            return jnp.where(present, new, old)
 
         kept = jax.tree.map(choose, updated, carry)
-        mean = value if groups is None else value / MAX_AGENTS_PER_TEAM
-        return _untrained(model, progress, kept, carry), {"loss": mean, **parts}
+        return _untrained(model, progress, kept, carry), {"loss": value, **parts}
 
     def epoch(
         carry: tuple[ModelParams, Tree], epoch_key: Array
@@ -1193,7 +1052,7 @@ def update_model(
             params.decoder,
             opt_state,
             state.budget,
-            _next_tail(model, encoder, batch, everything, all_groups),
+            _next_tail(model, encoder, batch, everything),
         ),
         metrics,
     )
@@ -1292,7 +1151,7 @@ def final_model_output(
         return value[None]
 
     final = jax.tree.map(time_axis, rollout.final_observations)
-    actors, groups, _ = _team_view(final, config)
+    actors, _ = _team_view(final, config)
     live = jnp.ones(actors.observation.self_features.shape[:-1], bool)
     _, outputs = encode(
         model,
@@ -1301,7 +1160,6 @@ def final_model_output(
         encode_actor_inputs(actors) * config.input_scale,
         jnp.zeros_like(live),
         live,
-        groups,
     )
     outputs = _drawn(model, outputs, _batch_noise(key, outputs, model.joined_sizes))
     if model.joined_sizes.gated:

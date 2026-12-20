@@ -727,7 +727,6 @@ default="mappo"
         encoder, model_state = init_model(
             jax.random.fold_in(root, AGENT_MODEL_INITIALIZATION_TAG),
             make_agent_model(ppo.agent_model),
-            grouped=ppo.parameter_sharing != "all",
             budget=schedule.arrays.total_rounds,
         )
         actor_variables = join_variables(actor_variables, encoder)
@@ -1731,7 +1730,7 @@ default="mappo"
     if ppo.agent_model is not None:
         encoder = split_variables(history.current_variables)[1]
         numerical = (numerical, (encoder, state.model_state))
-        encoder_spec, model_state = model_spec(ppo, ppo.agent_model)
+        encoder_spec, model_state = model_spec(ppo.agent_model)
         tail = jax.eval_shape(
             partial(
                 init_tail,

@@ -34,6 +34,12 @@ NAHT PPO hosts:
 11. SM-POAM inside a whole PPO update: value clipping centered on the rollout's
     raw values in every minibatch, with a radius scaled by the running value
     deviation, and padding rows that change no learned parameter.
+12. Refusals before any work: settings a host method cannot play in
+    ``make_model_ppo_system`` (grouped actor weights included), and saved
+    agent-model and HyperMARL blocks with unknown keys or malformed
+    ``strip_slices`` entries. HAPPO refuses an agent model at every entry, and
+    ``TrainConfig`` refuses games that do not divide among the model's own
+    minibatches (MIX takes half of PPO's).
 """
 
 from __future__ import annotations
@@ -64,7 +70,11 @@ from marl_battlegrounds.baselines.agent_models.hosts import (
     make_model_ppo_system,
     split_variables,
 )
-from marl_battlegrounds.baselines.config import PPOConfig, saved_settings
+from marl_battlegrounds.baselines.config import (
+    PPOConfig,
+    check_ppo_method_settings,
+    saved_settings,
+)
 from marl_battlegrounds.baselines.inputs import (
     ACTOR_FEATURE_SIZE,
     OBSERVATION_TARGET_SIZE,
@@ -959,9 +969,7 @@ def test_hosts_update_model_custom_rows_and_sizes() -> None:
         ),
         sizes=sizes,
     )
-    enc, state = init_model(
-        jax.random.key(41), model, grouped=False, budget=4, feature_size=feat_w
-    )
+    enc, state = init_model(jax.random.key(41), model, budget=4, feature_size=feat_w)
     t_len, games = 6, 2
     tail_k = model.lookahead
     assert tail_k == 2
@@ -998,7 +1006,7 @@ def test_hosts_update_model_custom_rows_and_sizes() -> None:
         window: _CustomBatch,
         lookahead: int,
         progress: jax.Array,
-    ) -> tuple[ModelRows, jax.Array | None]:
+    ) -> ModelRows:
         length, num_g = window.valid.shape
         steps = length - lookahead
         team_shape = (length, num_g, sizes.team_agents)
@@ -1006,23 +1014,20 @@ def test_hosts_update_model_custom_rows_and_sizes() -> None:
         start = jnp.broadcast_to(window.episode_start[..., None], team_shape)
         valid = jnp.broadcast_to(window.valid[..., None], team_shape)
         samples = valid & window.alive[..., : sizes.team_agents]
-        return (
-            ModelRows(
-                window.memory,
-                window.features[:steps],
-                start[:steps],
-                valid[:steps],
-                samples[:steps],
-                window.observations,
-                window.actions,
-                window.alive[..., None, :] & ~own,
-                window.alive,
-                window.rewards,
-                window.ended,
-                window.valid,
-                jnp.asarray(progress, jnp.float32),
-            ),
-            None,
+        return ModelRows(
+            window.memory,
+            window.features[:steps],
+            start[:steps],
+            valid[:steps],
+            samples[:steps],
+            window.observations,
+            window.actions,
+            window.alive[..., None, :] & ~own,
+            window.alive,
+            window.rewards,
+            window.ended,
+            window.valid,
+            jnp.asarray(progress, jnp.float32),
         )
 
     cfg = PPOConfig(epochs=1, minibatches=2)
@@ -1510,9 +1515,7 @@ def test_hypermarl_played_logits_match_training_at_non_unit_scale() -> None:
             ppo=cfg,
             method="ippo",
         )
-        collected, rollout = collect_training_rollout(
-            collection, state.carry, length=8
-        )
+        collected, rollout = collect_training_rollout(collection, state.carry, length=8)
         _, result = update_learner(state, collected, rollout, ppo=cfg, method="ippo")
         approx_kl = abs(float(np.asarray(result.metrics.approx_kl).ravel()[0]))
         clip_frac = float(np.asarray(result.metrics.policy_clip_fraction).ravel()[0])
@@ -1541,9 +1544,7 @@ def test_hypermarl_played_logits_match_training_at_non_unit_scale() -> None:
             ppo=cfg_unit,
             method="ippo",
         )
-        _, rollout_unit = collect_training_rollout(
-            col_unit, state.carry, length=8
-        )
+        _, rollout_unit = collect_training_rollout(col_unit, state.carry, length=8)
         lp_scaled = np.asarray(
             rollout.transitions.learning_outputs.log_prob, dtype=np.float32
         )
@@ -1551,3 +1552,150 @@ def test_hypermarl_played_logits_match_training_at_non_unit_scale() -> None:
             rollout_unit.transitions.learning_outputs.log_prob, dtype=np.float32
         )
         assert float(np.max(np.abs(lp_scaled - lp_unit))) > 1e-3, with_poam
+
+
+@pytest.mark.parametrize("model", [POAMConfig(), MIXConfig()])
+@pytest.mark.parametrize(
+    ("method", "settings", "message"),
+    [
+        ("ippo", {"parameter_sharing": "class"}, 'parameter_sharing "all"'),
+        ("ff_mappo", {"parameter_sharing": "none"}, 'parameter_sharing "all"'),
+        *(
+            (
+                method,
+                {"hypermarl": HyperMARLConfig(enabled=True)},
+                "HyperMARL (requires|bypasses)",
+            )
+            for method in ("ff_ippo", "ff_mappo", "happo", "tarmac")
+        ),
+        ("mappo", {"messages": "mean"}, "Only TarMAC has a messages setting"),
+        ("ippo", {"message_rounds": 2}, "Only TarMAC has message rounds"),
+        ("ippo", {"agent_specific_state": True}, "has a local critic"),
+        ("happo", {}, "HAPPO takes no agent_model"),
+        (
+            "happo",
+            {"hypermarl": HyperMARLConfig(enabled=False)},
+            "HAPPO takes no agent_model",
+        ),
+    ],
+)
+def test_model_system_refuses_settings_its_host_cannot_play(
+    model: POAMConfig | MIXConfig,
+    method: str,
+    settings: dict[str, Any],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        make_model_ppo_system(
+            {}, config=PPOConfig(**settings), agent_model=model, method=method
+        )
+
+
+@pytest.mark.parametrize("model", [POAMConfig(), MIXConfig()])
+def test_happo_refuses_an_agent_model_at_every_entry(
+    model: POAMConfig | MIXConfig,
+) -> None:
+    config = PPOConfig(agent_model=model)
+    entries = (
+        lambda: check_ppo_method_settings("happo", config),
+        lambda: TrainConfig(method="happo", ppo=config),
+        lambda: initialize_ppo(jax.random.key(0), config, method="happo"),
+        lambda: make_model_ppo_system(
+            {}, config=PPOConfig(), agent_model=model, method="happo"
+        ),
+    )
+    for entry in entries:
+        with pytest.raises(ValueError, match="HAPPO takes no agent_model"):
+            entry()
+    check_ppo_method_settings("happo", PPOConfig(parameter_sharing="class"))
+
+
+@pytest.mark.parametrize(
+    ("model", "games", "minibatches", "fits"),
+    [
+        (MIXConfig(), 14, 7, False),  # MIX learns from 3 minibatches of games
+        (MIXConfig(), 18, 9, False),  # from 4
+        (MIXConfig(), 42, 7, True),
+        (MIXConfig(), 16, 8, True),
+        (MIXConfig(), 2, 2, True),
+        (POAMConfig(), 14, 7, True),
+        (POAMConfig(), 18, 9, True),
+        (POAMConfig(), 10, 4, False),
+    ],
+)
+def test_train_config_refuses_games_the_model_s_minibatches_cannot_share(
+    model: POAMConfig | MIXConfig, games: int, minibatches: int, fits: bool
+) -> None:
+    ppo = PPOConfig(agent_model=model, minibatches=minibatches, groups=1)
+    steps = games * ppo.rollout_length
+
+    def build() -> TrainConfig:
+        return TrainConfig(ppo=ppo, num_envs=games, total_env_steps=steps)
+
+    if fits:
+        assert build().num_envs == games
+        return
+    with pytest.raises(ValueError, match="num_envs divisible by ppo"):
+        build()
+
+
+@pytest.mark.parametrize("method", ["ippo", "mappo"])
+def test_mix_system_refuses_hypermarl_on_a_recurrent_host(method: str) -> None:
+    config = PPOConfig(hypermarl=HyperMARLConfig(enabled=True))
+    with pytest.raises(ValueError, match="HyperMARL bypasses"):
+        make_model_ppo_system({}, config=config, agent_model=MIXConfig(), method=method)
+
+
+def test_model_system_keeps_every_playable_choice_and_its_recorded_settings() -> None:
+    hyper = HyperMARLConfig(enabled=True, hypernet_hidden_dims=(16,))
+    for method, settings in (
+        ("mappo", {"hypermarl": hyper}),
+        ("ippo", {"hypermarl": hyper}),
+        ("ff_ippo", {"hypermarl": HyperMARLConfig(enabled=False)}),
+        ("tarmac", {"messages": "mean", "message_rounds": 2}),
+    ):
+        system = make_model_ppo_system(
+            {},
+            config=PPOConfig(**cast(Any, settings)),
+            agent_model=POAMConfig(),
+            method=method,
+        )
+        # A saved System's identity digests these defaults, names included.
+        defaults = cast(dict[str, Any], cast(Any, system.apply).__kwdefaults__)
+        assert list(defaults) == [
+            "recurrent_actor",
+            "tarmac_actor",
+            "input_scale",
+            "spawn_frame_index",
+            "parameter_sharing_index",
+            "tarmac_messages_index",
+            "greedy_eval",
+            "hypermarl_config",
+            "model_settings",
+        ]
+        assert defaults["parameter_sharing_index"] == 0
+
+
+def test_saved_agent_model_blocks_refuse_unknown_and_malformed_entries() -> None:
+    from marl_battlegrounds.baselines.agent_models.config import (
+        read_agent_model,
+        read_hypermarl_config,
+    )
+    from marl_battlegrounds.baselines.config import saved_settings
+
+    good = [[6, 12], [1475, 1480]]
+    read = read_hypermarl_config({"enabled": True, "strip_slices": good})
+    assert read is not None and read.strip_slices == ((6, 12), (1475, 1480))
+    for entry in ([1.5, 3], [True, 3], [1, 2, 3], [1], [], [3, 3], ["1", 2], 7, "12"):
+        with pytest.raises(ValueError, match="strip_slices entry must"):
+            read_hypermarl_config({"enabled": True, "strip_slices": [[6, 12], entry]})
+
+    for model in (POAMConfig(), MIXConfig()):
+        block = cast(
+            dict[str, Any], saved_settings(PPOConfig(agent_model=model))["agent_model"]
+        )
+        assert read_agent_model(block) == model
+        extras: tuple[dict[Any, Any], ...] = ({"setting": {}}, {1: 2})
+        for extra in extras:
+            with pytest.raises(ValueError, match='only "method" and "settings"'):
+                read_agent_model({**block, **extra})
