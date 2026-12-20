@@ -1127,9 +1127,7 @@ def test_generated_mlp_tanh_activation_and_invalid_refusal() -> None:
     h = jnp.tanh(
         jnp.einsum("tbmf,mfo->tbmo", feats, w0.reshape((2, 3, 5))) + b0[None, None]
     )
-    want_tanh = (
-        jnp.einsum("tbmf,mfo->tbmo", h, w1.reshape((2, 5, 2))) + b1[None, None]
-    )
+    want_tanh = jnp.einsum("tbmf,mfo->tbmo", h, w1.reshape((2, 5, 2))) + b1[None, None]
     np.testing.assert_allclose(
         np.asarray(got_tanh), np.asarray(want_tanh), atol=1e-6, rtol=0.0
     )
