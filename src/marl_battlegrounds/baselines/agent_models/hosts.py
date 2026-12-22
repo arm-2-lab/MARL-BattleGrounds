@@ -880,7 +880,12 @@ def _next_tail(
     batch: Tree,
     everything: ModelRows,
 ) -> Tree:
-    """Keep a rollout's last ``K`` rows with encoder memory immediately before them."""
+    """Keep a rollout's last ``K`` rows with encoder memory immediately before them.
+
+    ``everything`` holds the window's rows without its last ``K``. Its last ``T - K``
+    rows are the batch's own first ``T - K`` whether or not the window began with kept
+    rows, so the first update may start from an empty tail.
+    """
     steps = model.lookahead
     if not steps:
         return ()
@@ -890,13 +895,14 @@ def _next_tail(
         return leaf[-steps:]
 
     kept = jax.tree.map(last, batch._replace(memory=()))
+    first = everything.features.shape[0] - (batch.valid.shape[0] - steps)
     memory, _ = encode(
         model,
         encoder,
         batch.memory,
-        everything.features[steps:],
-        everything.resets[steps:],
-        everything.valid[steps:],
+        everything.features[first:],
+        everything.resets[first:],
+        everything.valid[first:],
     )
     return kept._replace(memory=memory)
 
@@ -969,6 +975,7 @@ def update_model(
         else rows(window, model.lookahead, progress)
     )
     whole = minibatches == 1
+    trained = everything.features.shape[0]
 
     def rows_of(selected: Array) -> ModelRows:
         """Gather the rows of the selected game indices."""
@@ -995,8 +1002,8 @@ def update_model(
             rows_of,
             jnp.arange(games).reshape(minibatches, -1),
             values,
-            batch.ended,
-            batch.valid,
+            everything.ended[:trained],
+            everything.real[:trained],
             progress,
         ),
         prepare_key,

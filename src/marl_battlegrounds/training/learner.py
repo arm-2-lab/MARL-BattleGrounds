@@ -110,6 +110,9 @@ from marl_battlegrounds.training.collection import (
     init_training_collection,
     learner_memory,
 )
+from marl_battlegrounds.training.config import (
+    _check_happo_rosters,  # pyright: ignore[reportPrivateUsage]
+)
 from marl_battlegrounds.training.curriculum import TrainingSchedule
 from marl_battlegrounds.training.opponents import (
     SnapshotEvent,
@@ -662,7 +665,9 @@ default="mappo"
     ------
     TypeError, ValueError
         Setup types, batch divisibility, counter capacity, verified content or
-        the existing collection/shaping input contracts are invalid.
+        the existing collection/shaping input contracts are invalid, or method is
+        "happo" with parameter_sharing "class" and one of the schedule's "system"
+        rosters repeats a class, whose second agent would never train.
 
     Notes
     -----
@@ -678,6 +683,7 @@ default="mappo"
         raise TypeError("Learner seed must be a Python integer")
     games = schedule.num_envs
     method = validate_ppo_method(method)
+    _check_happo_rosters(method, ppo, schedule.curriculum)
     validate_ppo_batch_size(games, ppo, method=method)
     updates = (
         int(schedule.arrays.total_rounds) + ppo.rollout_length - 1

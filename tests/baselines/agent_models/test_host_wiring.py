@@ -27,6 +27,8 @@ NAHT PPO hosts:
    all four rivals.
 9. Custom ``GameSizes``, ``feature_size``, and ``rows`` row-builder hooks on
    ``hosts.make_agent_model``, ``hosts.init_model``, and ``hosts.update_model``.
+   A look-ahead model keeps the right encoder memory whether or not its first update
+   has kept rows, and ``prepare`` gets masks of the steps its rows hold.
 10. Played logits matching training-network logits at non-unit
     ``capability_scale`` for both ``HyperMARL`` (``ppo.py``) and
     ``HyperMARL+POAM`` (``hosts.py``), plus saved-block/digest invariance at
@@ -47,7 +49,7 @@ from __future__ import annotations
 import ast
 from dataclasses import fields
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -63,12 +65,22 @@ from marl_battlegrounds.baselines.agent_models import (
     make_frozen_dense_hypernetwork_params,
 )
 from marl_battlegrounds.baselines.agent_models.hosts import (
+    encode,
     final_model_output,
+    init_model,
     is_greedy_model_ppo_system,
     is_model_ppo_system,
     joined_sizes,
+    make_agent_model,
     make_model_ppo_system,
     split_variables,
+    update_model,
+)
+from marl_battlegrounds.baselines.agent_models.interface import (
+    GameSizes,
+    ModelRows,
+    PrepareInputs,
+    Tree,
 )
 from marl_battlegrounds.baselines.config import (
     PPOConfig,
@@ -933,32 +945,53 @@ def test_mirror_symmetry_and_execution_negative_controls() -> None:
         )
 
 
+class _CustomBatch(NamedTuple):
+    features: jax.Array
+    observations: jax.Array
+    actions: jax.Array
+    alive: jax.Array
+    episode_start: jax.Array
+    rewards: jax.Array
+    ended: jax.Array
+    valid: jax.Array
+    memory: Tree = ()
+
+
+_CUSTOM_SIZES = GameSizes(slots=6, actions=5, observation=10, team_agents=4)
+
+
+def _custom_rows(
+    window: _CustomBatch,
+    lookahead: int,
+    progress: jax.Array,
+) -> ModelRows:
+    length, num_g = window.valid.shape
+    steps = length - lookahead
+    team_shape = (length, num_g, _CUSTOM_SIZES.team_agents)
+    own = jnp.eye(_CUSTOM_SIZES.team_agents, _CUSTOM_SIZES.slots, dtype=jnp.bool_)
+    start = jnp.broadcast_to(window.episode_start[..., None], team_shape)
+    valid = jnp.broadcast_to(window.valid[..., None], team_shape)
+    samples = valid & window.alive[..., : _CUSTOM_SIZES.team_agents]
+    return ModelRows(
+        window.memory,
+        window.features[:steps],
+        start[:steps],
+        valid[:steps],
+        samples[:steps],
+        window.observations,
+        window.actions,
+        window.alive[..., None, :] & ~own,
+        window.alive,
+        window.rewards,
+        window.ended,
+        window.valid,
+        jnp.asarray(progress, jnp.float32),
+    )
+
+
 def test_hosts_update_model_custom_rows_and_sizes() -> None:
-    from typing import NamedTuple
 
-    from marl_battlegrounds.baselines.agent_models.hosts import (
-        init_model,
-        make_agent_model,
-        update_model,
-    )
-    from marl_battlegrounds.baselines.agent_models.interface import (
-        GameSizes,
-        ModelRows,
-        Tree,
-    )
-
-    class _CustomBatch(NamedTuple):
-        features: jax.Array
-        observations: jax.Array
-        actions: jax.Array
-        alive: jax.Array
-        episode_start: jax.Array
-        rewards: jax.Array
-        ended: jax.Array
-        valid: jax.Array
-        memory: Tree = ()
-
-    sizes = GameSizes(slots=6, actions=5, observation=10, team_agents=4)
+    sizes = _CUSTOM_SIZES
     feat_w = sizes.observation + sizes.actions
     model = make_agent_model(
         MIXConfig(
@@ -1002,34 +1035,6 @@ def test_hosts_update_model_custom_rows_and_sizes() -> None:
         model.initial_memory((games, sizes.team_agents)),
     )
 
-    def _build_rows(
-        window: _CustomBatch,
-        lookahead: int,
-        progress: jax.Array,
-    ) -> ModelRows:
-        length, num_g = window.valid.shape
-        steps = length - lookahead
-        team_shape = (length, num_g, sizes.team_agents)
-        own = jnp.eye(sizes.team_agents, sizes.slots, dtype=jnp.bool_)
-        start = jnp.broadcast_to(window.episode_start[..., None], team_shape)
-        valid = jnp.broadcast_to(window.valid[..., None], team_shape)
-        samples = valid & window.alive[..., : sizes.team_agents]
-        return ModelRows(
-            window.memory,
-            window.features[:steps],
-            start[:steps],
-            valid[:steps],
-            samples[:steps],
-            window.observations,
-            window.actions,
-            window.alive[..., None, :] & ~own,
-            window.alive,
-            window.rewards,
-            window.ended,
-            window.valid,
-            jnp.asarray(progress, jnp.float32),
-        )
-
     cfg = PPOConfig(epochs=1, minibatches=2)
     next_enc, next_state, metrics = update_model(
         model,
@@ -1040,11 +1045,100 @@ def test_hosts_update_model_custom_rows_and_sizes() -> None:
         cfg,
         progress=jnp.float32(0.5),
         values=lambda x: jnp.zeros(x.shape[:-1], jnp.float32),
-        rows=_build_rows,
+        rows=_custom_rows,
     )
     assert all(bool(jnp.all(jnp.isfinite(v))) for v in jax.tree.leaves(next_enc))
     assert all(bool(jnp.all(jnp.isfinite(v))) for v in metrics.values())
     assert next_state.tail.valid.shape == (tail_k, games)
+
+
+@pytest.mark.parametrize("kept_rows", [False, True])
+def test_a_look_ahead_model_may_start_with_or_without_kept_rows(
+    kept_rows: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sizes = _CUSTOM_SIZES
+    model = make_agent_model(
+        MIXConfig(
+            model_hidden_size=16, embedding_size=8, state_horizon=2, reward_horizon=2
+        ),
+        sizes=sizes,
+    )
+    width = sizes.observation + sizes.actions
+    encoder, state = init_model(jax.random.key(0), model, budget=4, feature_size=width)
+    steps, games, ahead = 7, 2, model.lookahead
+    ended = jnp.zeros((steps + ahead, games), bool).at[(1, 4, 6), (0, 1, 0)].set(True)
+    start = jnp.concatenate((jnp.ones((1, games), bool), ended[:-1]))
+    keys = jax.random.split(jax.random.key(1), 4)
+    length = (steps + ahead, games)
+    everything = _CustomBatch(
+        jax.random.normal(keys[0], (*length, sizes.team_agents, width)),
+        jax.random.normal(keys[1], (*length, sizes.slots, sizes.observation)),
+        jax.random.randint(keys[2], (*length, sizes.slots), 0, sizes.actions),
+        jnp.ones((*length, sizes.slots), bool),
+        start,
+        jax.random.normal(keys[3], (*length, sizes.team_agents)),
+        ended,
+        jnp.ones(length, bool).at[5, 1].set(False),
+    )
+
+    def part(first: int, last: int) -> _CustomBatch:
+        def started(leaf: jax.Array) -> jax.Array:
+            # Memory that is not zero shows where the encoding started.
+            return leaf + first + 1.0
+
+        def cut(leaf: jax.Array) -> jax.Array:
+            return leaf[first:last]
+
+        memory = model.initial_memory((games, sizes.team_agents))
+        rows = jax.tree.map(cut, everything._replace(memory=None))
+        return rows._replace(memory=jax.tree.map(started, memory))
+
+    batch = part(ahead, ahead + steps)
+    window = batch
+    if kept_rows:
+        state = state._replace(tail=part(0, ahead))
+        window = part(0, ahead + steps)
+
+    seen: list[PrepareInputs] = []
+
+    def prepare(_: object, inputs: PrepareInputs, key: jax.Array) -> Tree:
+        del key
+        seen.append(inputs)
+        return ()
+
+    monkeypatch.setattr(type(model), "prepare", prepare)
+    _, state, _ = update_model(
+        model,
+        encoder,
+        state,
+        batch,
+        jax.random.key(2),
+        PPOConfig(epochs=1, minibatches=2),
+        progress=jnp.float32(0.5),
+        values=lambda x: jnp.zeros(x.shape[:-1], jnp.float32),
+        rows=_custom_rows,
+    )
+
+    # The kept memory is the encoder's, over this batch's rows before the kept ones.
+    team = (steps - ahead, games, sizes.team_agents)
+    want, _ = encode(
+        model,
+        encoder,
+        batch.memory,
+        batch.features[:-ahead],
+        jnp.broadcast_to(batch.episode_start[:-ahead, :, None], team),
+        jnp.broadcast_to(batch.valid[:-ahead, :, None], team),
+    )
+    jax.tree.map(np.testing.assert_array_equal, state.tail.memory, want)
+    np.testing.assert_array_equal(state.tail.features, batch.features[-ahead:])
+
+    # The preparation hook gets masks of the very steps its rows hold.
+    (inputs,) = seen
+    rows = inputs.rows(jnp.arange(games))
+    trained = window.valid.shape[0] - ahead
+    assert rows.features.shape[0] == trained
+    np.testing.assert_array_equal(inputs.ended, window.ended[:trained])
+    np.testing.assert_array_equal(inputs.valid, window.valid[:trained])
 
 
 def test_sm_poam_uses_1x_unshaped_team_targets_and_decouples_value_coefficient() -> (

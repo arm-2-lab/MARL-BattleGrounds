@@ -649,25 +649,34 @@ class PQNNetwork(nn.Module):
             x = jnp.where(row[..., None], features, 0.0).reshape(-1, features.shape[-1])
             eligible = row if normalization_mask is None else row & normalization_mask
             weights = eligible.reshape(-1).astype(jnp.float32)
-            counts = jax.ops.segment_sum(weights, groups, num_segments=5)
+            # Row g marks group g's eligible rows. A segment sum would do the same work,
+            # but a GPU adds its rows in no fixed order, so equal runs could differ.
+            members = jax.nn.one_hot(groups, 5, axis=0, dtype=jnp.float32) * weights
+            counts = jnp.sum(members, axis=1, keepdims=True)
+            highest = jax.lax.Precision.HIGHEST
 
             def normalize_group(value: Array, index: int) -> Array:
                 """Use only eligible assigned rows for one group's BatchNorm moments."""
                 name = f"BatchNorm_{index}"
                 mean, variance = statistics[name]["mean"], statistics[name]["var"]
                 if train:
-                    total = jnp.maximum(counts[:, None], 1.0)
+                    total = jnp.maximum(counts, 1.0)
                     selected = jnp.where(weights[:, None] > 0, value, 0.0)
+                    # HIGHEST: a GPU's default 32-bit matmul may round its inputs to
+                    # about three digits, which swamps a small spread.
                     current_mean = (
-                        jax.ops.segment_sum(selected, groups, num_segments=5) / total
+                        jnp.matmul(members, selected, precision=highest) / total
                     )
-                    current_variance = jnp.maximum(
-                        jax.ops.segment_sum(selected * selected, groups, num_segments=5)
+                    # A second pass over the differences: E[x^2] - E[x]^2 loses the
+                    # variance of a feature whose mean is much larger than its spread.
+                    centered = selected - jnp.matmul(
+                        members.T, current_mean, precision=highest
+                    )
+                    current_variance = (
+                        jnp.matmul(members, centered * centered, precision=highest)
                         / total
-                        - current_mean * current_mean,
-                        0.0,
                     )
-                    present = counts[:, None] > 0
+                    present = counts > 0
                     next_mean = jnp.where(
                         present,
                         _BATCH_NORM_MOMENTUM * mean

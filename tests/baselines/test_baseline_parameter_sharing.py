@@ -1,9 +1,11 @@
 """Check grouped actor models against independent original-network applications.
 
 Small encoded inputs prove routing, physical actor memory, reset-time class
-changes, unused groups, per-group PPO advantage standardization and loss
-denominators, PQN-IQL's per-group loss averages beside PQN-VDN's single team
-average, differentiated contractions and PQN's eligible-only normalization.
+changes, unused groups, QMIX's hard target copy for every group, per-group PPO
+advantage standardization and loss denominators, PQN-IQL's per-group loss averages
+beside PQN-VDN's single team average, differentiated contractions and PQN's
+eligible-only normalization, whose group sums have a fixed order and keep a small
+spread around a large mean, at full float32 precision on every device.
 Existing donor and registration tests protect the shared path.
 Grouped layers compute all five groups and keep each row's own result, on CPU
 and GPU alike; these checks prove correctness, including bitwise-identical
@@ -22,6 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax import Array
+from jax.extend.core import Jaxpr, subjaxprs
 from tests.baselines.test_baseline_inputs import _two_lane_reset
 
 from marl_battlegrounds.baselines import ppo, pqn, qmix
@@ -234,6 +237,87 @@ def test_pqn_grouped_batchnorm_uses_only_assigned_eligible_rows(
             jax.tree.leaves(got), jax.tree.leaves(target), strict=True
         ):
             np.testing.assert_allclose(left, right, atol=2e-6, rtol=3e-5)
+
+
+def test_pqn_grouped_batchnorm_sums_in_a_fixed_order_and_keeps_small_spreads(
+    model: tuple[str, Any, Tree, int],
+) -> None:
+    family, network, variables, width = model
+    if family != "pqn":
+        pytest.skip("PQN owns BatchNorm")
+    spread = jax.random.normal(jax.random.key(83), (6, 2, 5, 4))
+    x = 3000.0 + spread
+    groups = jnp.broadcast_to(
+        jnp.asarray([[0, 0, 1, 2, 4], [2, 1, 1, 0, 0]], jnp.int32), (6, 2, 5)
+    )
+    flags = jnp.zeros((6, 2), jnp.bool_)
+    eligible = (groups != 4).at[:, 0, 1].set(False)
+    # A padding row's junk must reach neither pass of the moments.
+    x = jnp.where(eligible[..., None], x, jnp.nan)
+
+    def run(features: Array) -> Tree:
+        return network.apply(
+            variables,
+            jnp.zeros((2, 5, width), jnp.float32),
+            features,
+            flags,
+            ~flags,
+            eligible,
+            actor_group=groups,
+            normalization_mask=eligible,
+            train=True,
+            mutable=["batch_stats"],
+        )[1]["batch_stats"]["BatchNorm_0"]
+
+    updated = run(x)
+    before = variables["batch_stats"]["BatchNorm_0"]
+    kept = pqn._BATCH_NORM_MOMENTUM
+    for group in range(5):
+        rows = np.asarray(x, np.float64)[np.asarray(eligible & (groups == group))]
+        moments = {"mean": rows.mean(0), "var": rows.var(0)} if len(rows) else {}
+        for name, old in before.items():
+            want = np.asarray(old[group], np.float64)
+            if moments:
+                want = kept * want + (1.0 - kept) * moments[name]
+            np.testing.assert_allclose(updated[name][group], want, rtol=2e-5)
+
+    # A scatter adds rows in no fixed order on a GPU, so equal runs could differ.
+    assert "scatter" not in jax.jit(run).lower(x).as_text()
+
+    # A GPU's default matmul may also shorten its inputs, so each group sum asks for
+    # full precision; so do the sums that their gradient adds.
+    def total(features: Array) -> Array:
+        return network.apply(
+            variables,
+            jnp.zeros((2, 5, width), jnp.float32),
+            features,
+            flags,
+            ~flags,
+            eligible,
+            actor_group=groups,
+            normalization_mask=eligible,
+            train=True,
+            mutable=["batch_stats"],
+        )[0][1].sum()
+
+    def sums(jaxpr: Jaxpr) -> list[Any]:
+        found = [
+            equation.params["precision"]
+            for equation in jaxpr.eqns
+            if equation.primitive.name == "dot_general"
+            and {(5, 60), (60, 5)}
+            & {cast(Any, value.aval).shape for value in equation.invars}
+        ]
+        for inner in subjaxprs(jaxpr):
+            found.extend(sums(inner))
+        return found
+
+    highest = (jax.lax.Precision.HIGHEST,) * 2
+    programs = (jax.make_jaxpr(run)(x), jax.make_jaxpr(jax.grad(total))(x))
+    for program, least in zip(programs, (3, 6), strict=True):
+        found = sums(program.jaxpr)
+        assert len(found) >= least
+        assert all(precision == highest for precision in found)
 
 
 @pytest.mark.parametrize("sharing", ("class", "none"))
@@ -515,6 +599,10 @@ def test_grouped_updates_skip_complete_absent_states_and_start_fresh_groups(
         state, _ = compiled(state, batch)
     before_parts = _actor_parts(initial, family)
     after_parts = _actor_parts(state, family)
+    if family == "qmix":
+        # The last step was a copy step: it reaches the absent groups' targets too.
+        _equal_tree(state.target_q, state.online_q)
+        before_parts = (*before_parts[:2], initial.online_q)
     for group in (1, 2, 3, 4):
         _equal_tree(
             _select_group(before_parts, group), _select_group(after_parts, group)

@@ -1523,10 +1523,11 @@ def update_qmix(
     update each actor group and the mixer separately, using the same joint
     loss. No mode clips gradients; metrics.grad_norm is the raw global norm of
     the joint gradients, computed inside this compiled step. A group with no
-    eligible left-row utility keeps its parameters, complete optimizer state
-    and target exactly. A hard copy uses the run-wide step count before the
-    step (copies at 0, 200, 400, ...); the soft rule blends with tau after
-    every step. Pure JAX; wrap in jit with a fixed config.
+    eligible left-row utility keeps its parameters and complete optimizer
+    state exactly, and the soft rule leaves its target alone. A hard copy uses
+    the run-wide step count before the step (copies at 0, 200, 400, ...) and
+    copies every group, absent ones included; the soft rule blends with tau
+    after every step. Pure JAX; wrap in jit with a fixed config.
     """
     m, _ = _check_batch(batch)
     valid = batch.valid
@@ -1653,11 +1654,14 @@ def update_qmix(
             target_mixer = optax.incremental_update(
                 online_mixer, train_state.target_mixer, config.tau
             )
-        if present is not None:
+        # A soft update moves a target only when its group trained. A hard update copies
+        # every group on its clock: an absent group's online weights may have moved
+        # since the last copy, and the next chance is a whole period away.
+        if present is not None and not config.hard_update:
             target_present = present
 
             def keep_absent(new: Array, old: Array) -> Array:
-                """Keep an absent actor group's target on the shared target clock."""
+                """Keep the target of a group with no eligible row in this batch."""
                 return jnp.where(
                     target_present.reshape((5,) + (1,) * (new.ndim - 1)), new, old
                 )

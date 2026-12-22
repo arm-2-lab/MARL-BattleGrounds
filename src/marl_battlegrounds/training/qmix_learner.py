@@ -1503,11 +1503,8 @@ def validate_qmix_learner(
     the clock at its round count. A child reads its declared future rule from
     collection.schedule.continuation['learner']; inherited slots keep the
     verified parent rates. With hard updates, targets must equal the
-    online networks at count 0 and when a block's last step was a copy step.
-    Grouped actor targets are checked for groups whose local optimizer count
-    proves they were present at every step, or have never updated. Other groups
-    may retain an older target because absent groups do not move. The mixer
-    keeps its exact global-clock check.
+    online networks at count 0 and when a block's last step was a copy step,
+    for every actor group, present in that step's batch or not.
     Because a block takes epochs steps, the second case needs a copy step to
     land at the end of a block; with the defaults (4 epochs, period 200) it
     never does, so after the first block wrong targets pass this check. The
@@ -1650,27 +1647,10 @@ def validate_qmix_learner(
         qmix.hard_update and (updates - 1) % qmix.update_period == 0
     )
     if copied:
-        pairs = (
-            (numerical.target_q, numerical.online_q),
-            (numerical.target_mixer, numerical.online_mixer),
-        )
-        for index, (target, online) in enumerate(pairs):
-            copied_groups = None
-            if qmix.parameter_sharing != "all" and index == 0:
-                count = next(
-                    leaf
-                    for leaf in jax.tree.leaves(state.opt_state[0])
-                    if jnp.issubdtype(leaf.dtype, jnp.integer)
-                )
-                local_counts = np.asarray(count)
-                copied_groups = (local_counts == updates) | (local_counts == 0)
-            for a, b in zip(
-                jax.tree.leaves(target), jax.tree.leaves(online), strict=True
-            ):
-                left, right = np.asarray(a), np.asarray(b)
-                if copied_groups is not None:
-                    left, right = left[copied_groups], right[copied_groups]
-                if not np.array_equal(left, right):
-                    raise ValueError(
-                        "QMIX targets differ from online at a copy boundary"
-                    )
+        targets = (numerical.target_q, numerical.target_mixer)
+        online = (numerical.online_q, numerical.online_mixer)
+        for left, right in zip(
+            jax.tree.leaves(targets), jax.tree.leaves(online), strict=True
+        ):
+            if not np.array_equal(np.asarray(left), np.asarray(right)):
+                raise ValueError("QMIX targets differ from online at a copy boundary")

@@ -160,7 +160,8 @@ class PrepareInputs(NamedTuple):
         Maps ``(T, B, A, K)`` joined inputs to the host critic's ``(T, B, A)``
         values before this update.
     ended, valid : Array
-        Bool ``(T, B)`` episode-end and real-step masks.
+        Bool ``(T, B)`` episode-end and real-step masks of the same training steps as
+        ``rows``, its ``K`` look-ahead steps excluded.
     progress : Array
         Float32 scalar training progress in ``[0, 1]``.
     """

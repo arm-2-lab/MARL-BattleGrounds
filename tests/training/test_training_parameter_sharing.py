@@ -5,7 +5,10 @@ Every built-in method must update its owned actor groups, retain absent local
 optimizer counts, pass saved-boundary validation and run a mixed current/history
 collection, mapping its past-copy lanes with vmap. The history assignment is a
 numerical test fixture; it does not claim an episode reset or a new sampling
-rule. These checks prove integration, not learned behavior or GPU speed.
+rule. ``init_learner`` refuses HAPPO with one actor per class when a later stage's
+roster repeats a class, before any allocation; one actor per slot, a roster without
+repeats and every other method are accepted. These checks prove integration, not
+learned behavior or GPU speed.
 """
 
 # pyright: reportPrivateUsage=false
@@ -45,6 +48,52 @@ def _row(tree: Tree, lane: int) -> Tree:
         return value[lane : lane + 1]
 
     return jax.tree.map(take, tree)
+
+
+@pytest.mark.parametrize(
+    ("method", "sharing", "second", "accepted"),
+    [
+        ("happo", "class", "mage", False),
+        ("happo", "class", "rogue", True),
+        ("happo", "none", "mage", True),
+        ("mappo", "class", "mage", True),
+    ],
+)
+def test_init_learner_refuses_happo_class_groups_for_a_repeated_class(
+    prepared: PreparedTrainingContent,
+    method: str,
+    sharing: str,
+    second: str,
+    accepted: bool,
+) -> None:
+    def stage(*system: str) -> dict[str, Any]:
+        rosters = {"system": list(system), "opponent": ["warrior"]}
+        return {"share": 0.5, "maps": [0], "rosters": rosters}
+
+    initialize = partial(
+        learner.init_learner,
+        schedule=make_training_schedule(
+            total_env_steps=40,
+            num_envs=2,
+            curriculum=[stage("mage", "priest"), stage("mage", second)],
+        ),
+        ppo=ppo.PPOConfig(
+            rollout_length=2,
+            epochs=1,
+            minibatches=1,
+            groups=1,
+            parameter_sharing=sharing,
+        ),
+        method=method,
+        prepared=prepared,
+        metrics="none",
+    )
+    if accepted:
+        _, state = initialize()
+        assert int(state.completed_updates) == 0
+    else:
+        with pytest.raises(ValueError, match="repeats a class"):
+            initialize()
 
 
 @pytest.mark.parametrize(

@@ -1193,8 +1193,8 @@ def _check_happo_rosters(method: str, ppo: PPOConfig, curriculum: object) -> Non
 
     Notes
     -----
-    TrainConfig checks its own curriculum; extend_training checks a
-    changes.curriculum the same way. No I/O.
+    TrainConfig checks its own curriculum, ``init_learner`` its schedule's, and
+    extend_training a changes.curriculum. No I/O.
     """
     if (
         method != "happo"

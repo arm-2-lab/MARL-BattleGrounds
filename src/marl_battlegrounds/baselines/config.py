@@ -810,8 +810,9 @@ class QMIXConfig:
     hard_update : bool, default=True
         Python bool choosing the target-network rule. True copies the online
         networks when the optimizer count before a step is a multiple of
-        update_period (counts 0, 200, 400 and so on). False blends the online
-        networks into the targets with weight tau after every step.
+        update_period (counts 0, 200, 400 and so on), for every actor group. False
+        blends the online networks into the targets with weight tau after every
+        step; with grouped parameter_sharing, only for the groups in that batch.
     update_period : int, default=200
         Optimizer steps between hard target copies. Kept and checked even when
         hard_update is False.

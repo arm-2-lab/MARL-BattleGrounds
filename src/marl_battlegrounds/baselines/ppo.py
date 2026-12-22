@@ -5099,7 +5099,10 @@ default="mappo"
     method "happo" keeps every input and the critic update of MAPPO and
     replaces the joint actor step with HAPPO's sequence (``_sequential_update``):
     one random group order per update, each group trained alone and weighted
-    by the earlier groups' probability ratios. Its advantages are standardized
+    by the earlier groups' probability ratios. With parameter_sharing "class" a
+    team must hold each class at most once: a class trains on one row per game, so
+    a second agent of it would never train, and traced arrays cannot be refused
+    here (``init_learner`` refuses such rosters). Its advantages are standardized
     once, over every actor's eligible rows of the whole batch, before the group
     passes, as HARL's per-agent mode (state_type "FP") does, adding HARL's 1e-5
     to the standard deviation; so each class keeps the relative size of its
