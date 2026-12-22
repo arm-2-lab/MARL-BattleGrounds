@@ -350,33 +350,29 @@ def _insert_rollout(
     """Append the real prefix of one collected block, one round at a time.
 
     rollout has static capacity T and a dynamic real prefix
-    ``rollout.real_steps``. Round t is added only when ``t < real_steps``, so
-    padding rows are never stored and the final successor observation is not a
-    row. Each add writes one row per game at the ring index and advances it.
-    Pure JAX; the caller keeps the input replay for rollback.
+    ``rollout.real_steps``. One loop adds rounds 0 to ``real_steps - 1`` in
+    order, so padding rows are never stored and the final successor observation
+    is not a row. The count is bounded to [0, T] here because the boundary
+    check that rejects a count outside it runs after this insert. Each add
+    writes one row per game at the ring index and advances it. The compiled
+    program holds one add for any T. Pure JAX; the caller keeps the input
+    replay for rollback.
     """
-    buffer = _replay_buffer(qmix, rollout.transitions.valid.shape[1])
+    capacity, num_envs = rollout.transitions.valid.shape[:2]
+    buffer = _replay_buffer(qmix, num_envs)
     rows = _replay_rows(rollout.transitions)
-    for index in range(rollout.transitions.valid.shape[0]):
 
-        def one(value: Array, step: int = index) -> Array:
-            """Select round `step` as a (B, 1, ...) Flashbax batch."""
+    def add(step: Array, state: ReplayState) -> ReplayState:
+        """Write round ``step``'s row for every game and advance the index."""
+
+        def one(value: Array) -> Array:
+            """Select round ``step`` as a (B, 1, ...) Flashbax batch."""
             return value[step][:, None]
 
-        row = cast(QMIXReplayRow, jax.tree.map(one, rows))
+        return cast(ReplayState, buffer.add(state, jax.tree.map(one, rows)))
 
-        def add(state: ReplayState, values: QMIXReplayRow = row) -> ReplayState:
-            """Write this round's row for every game and advance the index."""
-            return cast(ReplayState, buffer.add(state, values))
-
-        def keep(state: ReplayState) -> ReplayState:
-            """Leave the replay unchanged for a padding round."""
-            return state
-
-        replay = cast(
-            ReplayState, jax.lax.cond(index < rollout.real_steps, add, keep, replay)
-        )
-    return replay
+    rounds = jnp.minimum(rollout.real_steps, capacity)
+    return cast(ReplayState, jax.lax.fori_loop(0, rounds, add, replay))
 
 
 def _replay_ready(replay: ReplayState, qmix: QMIXConfig) -> Array:

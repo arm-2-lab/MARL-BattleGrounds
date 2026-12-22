@@ -10,7 +10,9 @@ Replay rows keep only Team A's five observer rows and 5x5 permissions, the
 team mean task reward and the shaping reward separately. The default layout is
 29,688 bytes per game row with a strong int32 write index. Guarded insertion
 stores exactly the real prefix of each block (never padding), in order, across
-block seams and ring wrap; readiness starts at the minimum. Samples are
+block seams and ring wrap; a count of zero or below stores nothing, and a count
+past the block's length stores the whole block once. Readiness starts at the
+minimum. Samples are
 consecutive stored rows in time order, drawn with replacement; the newest row
 of a game is only ever the last row of a sequence; episodes join only after an
 ended row. The same key gives the same sample after a device round trip.
@@ -350,6 +352,16 @@ def test_insertion_stores_exactly_the_real_prefix_in_order(blocks: _Blocks) -> N
             else:
                 assert ids[t] == ids[t - 1] and steps[t] == steps[t - 1] + 1
         assert ended.any()
+
+
+def test_insertion_bounds_the_real_count_to_the_block(blocks: _Blocks) -> None:
+    start, block = blocks.replays[1], blocks.rollouts[1]
+    assert int(block.real_steps) == block.transitions.valid.shape[0] == 4
+    for count in (0, -1):
+        _equal(_insert(start, block._replace(real_steps=jnp.int32(count))), start)
+    # The boundary check rejects a count past the block only after insertion.
+    past = _insert(start, block._replace(real_steps=jnp.int32(7)))
+    _equal(past, _insert(start, block))
 
 
 def test_task_and_shaping_rewards_are_stored_separately(blocks: _Blocks) -> None:
