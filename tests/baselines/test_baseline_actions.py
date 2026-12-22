@@ -5,7 +5,8 @@ independent keyed batches, probability/entropy gradients and public action
 acceptance. The greedy choice is the most likely legal index, ties go to the
 lowest index, and it stays legal when one head's choice restricts another's.
 The spawn-frame mirror is checked exactly: MOVE_MIRROR negates the
-x of Core's unit directions and is an involution, mirror_action_indices is the
+x of Core's unit directions and is an involution, mirror_move returns a move
+outside 0..8 unchanged from either side, mirror_action_indices is the
 index form of the move-mask permutation over all 198 categories, and log
 probabilities and entropy are invariant under a simultaneous permutation of
 logits, mask and index. Scalar/odd batches are correctness checks, not GPU
@@ -274,6 +275,11 @@ def test_move_mirror_negates_x_of_core_directions_and_is_an_involution() -> None
     )
     np.testing.assert_array_equal(mirror_move(moves, jnp.zeros(9, jnp.bool_)), moves)
     assert mirror_move(moves, jnp.ones(9, jnp.bool_)).dtype == jnp.int32
+    for dtype, unknown in ((jnp.int32, (-1, -9, 9, 100)), (jnp.uint8, (9, 17, 255))):
+        wrong = jnp.asarray(unknown, dtype)
+        for right_side in (False, True):
+            kept = mirror_move(wrong, jnp.full(wrong.shape, right_side))
+            np.testing.assert_array_equal(kept, wrong)
     with pytest.raises(TypeError):
         mirror_move(moves.astype(jnp.float32), jnp.ones(9, jnp.bool_))
     with pytest.raises(TypeError):

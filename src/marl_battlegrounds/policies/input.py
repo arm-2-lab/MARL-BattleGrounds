@@ -650,6 +650,9 @@ def mirror_team_view(
 
     Notes
     -----
+    An unused roster slot has map width 0 but keeps the game's obstacle rows, so its
+    flag should be False: reflected about width 0, those rows mean nothing.
+
     Single owner of base ``Observation`` centerline reflection (called by
     ``mirror_actor_input`` and ``mirror_team_view``, reusing ``_reflect_rows``,
     ``_reflect_obstacles``, ``_mirror_previous_actions``, and
@@ -704,7 +707,8 @@ def mirror_move(move: Array, flag: Array) -> Array:
         Integer move categories 0..8 with any shape L.
     flag : Array
         Boolean array of shape L, or broadcastable to it. True rows are mapped
-        through MOVE_MIRROR; False rows are returned unchanged.
+        through MOVE_MIRROR; False rows are returned unchanged. A move outside 0..8
+        is returned unchanged in both, so the game refuses it on either side.
 
     Returns
     -------
@@ -721,7 +725,8 @@ def mirror_move(move: Array, flag: Array) -> Array:
         raise TypeError("Move categories must be an integer array.")
     if flag.dtype != jnp.bool_:
         raise TypeError("The mirror flag must be a Boolean array.")
-    return jnp.where(flag, MOVE_MIRROR[move].astype(move.dtype), move)
+    known = (move >= 0) & (move < MOVE_MIRROR.shape[0])
+    return jnp.where(flag & known, MOVE_MIRROR[move].astype(move.dtype), move)
 
 
 __all__ = (

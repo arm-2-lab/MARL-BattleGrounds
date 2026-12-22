@@ -360,9 +360,9 @@ def team_obstacle_partners(actors: ActorInput) -> Array:
     Array
         Boolean array of the actors' leading shape plus (32,): the result of
         obstacle_mirror_partners for slot 0's table and map width, repeated over
-        the five slots. Pass it to mirror_team_view as obstacle_partners; the
-        output equals the per-row computation and the 32 x 32 row comparison
-        runs once per game instead of once per actor.
+        the five slots. Pass it to mirror_team_view as obstacle_partners; for
+        every slot in use the output equals the per-row computation, and the
+        32 x 32 row comparison runs once per game instead of once per actor.
 
     Raises
     ------
@@ -399,12 +399,14 @@ def _compact_obstacle_partners(observations: Observations) -> Array:  # pyright:
     -------
     Array
         Boolean array of shape L + (32,): obstacle_mirror_partners for the
-        first roster row's table and map width. Core gives every roster row
-        of a game, padded rows included, the same obstacle table and width,
-        and build_team_actor_input copies them unchanged, so the result equals
-        team_obstacle_partners of either team's expanded actors at any slot,
-        bit for bit. A learner can then match partners once per stored game
-        and step and pass them to every minibatch that picks those rows.
+        first roster row's table and map width. Core gives every roster row of
+        a game the same obstacle table, and every row in use the same width; an
+        unused row's width is 0. The first row is always in use, because a team
+        has at least one active agent and fills its slots from 0.
+        build_team_actor_input copies both unchanged, so the result equals
+        team_obstacle_partners of either team's expanded actors, bit for bit. A
+        learner can then match partners once per stored game and step and pass
+        them to every minibatch that picks those rows.
 
     Notes
     -----
@@ -962,7 +964,8 @@ def _scaled_observation(observation: Observation) -> Observation:
     row (map size, tick limit, score threshold, shield and wave settings), never from
     data. Flags, one-hots, class IDs, obstacle types and objective rows (zero in Team
     Deathmatch) are unchanged. Every result lies in [0, 1], except an obstacle's angle,
-    which lies in [-1, 1].
+    which lies in [-1, 1]. Only the row after a game's last tick can hold a score above
+    the threshold, and so a result above 1; no agent acts on that row.
     """
     context, lifecycle = observation.context_features, observation.spawn_lifecycle
     width = context[..., CONTEXT_FEATURE_MAP_WIDTH]

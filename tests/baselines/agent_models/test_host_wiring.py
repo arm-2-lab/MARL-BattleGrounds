@@ -42,6 +42,9 @@ NAHT PPO hosts:
     ``strip_slices`` entries. HAPPO refuses an agent model at every entry, and
     ``TrainConfig`` refuses games that do not divide among the model's own
     minibatches (MIX takes half of PPO's).
+13. Large numbers in unused slots and in the rows after a game's end: equal PPO
+    updates (local critic, central critic, feed-forward and TarMAC) and equal agent
+    model updates (POAM and MIX).
 """
 
 from __future__ import annotations
@@ -73,6 +76,7 @@ from marl_battlegrounds.baselines.agent_models.hosts import (
     joined_sizes,
     make_agent_model,
     make_model_ppo_system,
+    model_batch,
     split_variables,
     update_model,
 )
@@ -109,6 +113,7 @@ from marl_battlegrounds.baselines.ppo import (
     make_ppo_system,
     update_ppo,
 )
+from marl_battlegrounds.core.types import MAX_AGENT_SLOTS, MAX_AGENTS_PER_TEAM
 from marl_battlegrounds.evaluation._recording.sampling_evidence import (
     method_sampling_fact,
 )
@@ -1410,6 +1415,142 @@ def test_padding_rows_change_nothing_sm_poam_learns(
             shaped_reward_coef=0.3,
         )
         np.testing.assert_allclose(shaped[0][:5, :1], cut, rtol=1e-5, atol=1e-6)
+
+
+def _junk_in_unused_rows(
+    leaf: jax.Array, slots: jax.Array, rows: jax.Array
+) -> jax.Array:
+    keep = rows[..., None] & slots
+    keep = keep.reshape(*keep.shape, *(1,) * (leaf.ndim - keep.ndim))
+    floating = jnp.issubdtype(leaf.dtype, jnp.floating)
+    return jnp.where(keep, leaf, 50.0) if floating else leaf
+
+
+def _two_agents_a_team_and_one_ended_game(
+    batch: Any,  # noqa: ANN401
+) -> tuple[Any, Any, jax.Array, jax.Array]:
+    # The same batch twice: as collected, and with 50.0 in every unused observation.
+    used = jnp.arange(MAX_AGENT_SLOTS) % MAX_AGENTS_PER_TEAM < 2
+    real = jnp.ones(batch.valid.shape, bool).at[5:, 0].set(False)
+    allowed = batch.observations.source_availability & used[:, None] & used
+    clean = batch._replace(
+        observations=batch.observations._replace(source_availability=allowed),
+        valid=batch.valid & real,
+        ended=jnp.zeros_like(batch.ended).at[4, 0].set(True),
+        active=batch.active & used[: batch.active.shape[-1]],
+        alive=batch.alive & used[: batch.alive.shape[-1]],
+    )
+
+    def seen(leaf: jax.Array) -> jax.Array:
+        return _junk_in_unused_rows(leaf, used, real)
+
+    observed = jax.tree.map(seen, clean.observations.observation)
+    moved = clean._replace(
+        observations=clean.observations._replace(observation=observed)
+    )
+    return clean, moved, used[:MAX_AGENTS_PER_TEAM], real
+
+
+@pytest.mark.parametrize("method", ["ippo", "mappo", "ff_ippo", "tarmac"])
+def test_unused_slots_and_rows_after_a_game_change_no_ppo_update(method: str) -> None:
+    cfg = _small_ppo()
+    collector, learner = init_learner(
+        schedule=_tiny_schedule(),
+        seed=7,
+        prepared=_prepared_tdm(),
+        ppo=cfg,
+        method=method,
+    )
+    _, rollout = collect_training_rollout(collector, learner.carry, length=8)
+    batch, _ = build_ppo_batch(learner, rollout, ppo=cfg, method=method)
+    clean, moved, learning, real = _two_agents_a_team_and_one_ended_game(batch)
+    if clean.sender_mask is not None:
+        senders = clean.sender_mask & learning
+        clean, moved = (rows._replace(sender_mask=senders) for rows in (clean, moved))
+
+    def stored(leaf: jax.Array) -> jax.Array:
+        return _junk_in_unused_rows(leaf, learning, real)
+
+    def remembered(leaf: jax.Array) -> jax.Array:
+        return _junk_in_unused_rows(leaf, learning, jnp.ones_like(real[0]))
+
+    moved = moved._replace(
+        old_log_prob=stored(clean.old_log_prob),
+        old_values=stored(clean.old_values),
+        rewards=stored(clean.rewards),
+        final_values=remembered(clean.final_values),
+        actor_memory=jax.tree.map(remembered, clean.actor_memory),
+        critic_memory=jax.tree.map(remembered, clean.critic_memory),
+    )
+    state = initialize_ppo(jax.random.key(7), cfg, method=method)
+    first, second = (
+        update_ppo(state, rows, jax.random.key(3), cfg, method=method)
+        for rows in (clean, moved)
+    )
+    for a, b in zip(jax.tree.leaves(first), jax.tree.leaves(second), strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    assert np.all(np.asarray(first[1].actor_samples) > 0)
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        POAMConfig(ed_hidden_dim=16, embed_dim=8),
+        MIXConfig(
+            model_hidden_size=16, embedding_size=8, state_horizon=2, reward_horizon=2
+        ),
+    ],
+)
+def test_unused_slots_and_rows_after_a_game_change_no_agent_model_update(
+    choice: POAMConfig | MIXConfig,
+) -> None:
+    cfg = _small_ppo(
+        agent_model=choice, critic_use_uncontrolled=isinstance(choice, POAMConfig)
+    )
+    collector, learner = init_learner(
+        schedule=_tiny_schedule(),
+        seed=7,
+        prepared=_prepared_tdm(),
+        ppo=cfg,
+        method="ippo",
+    )
+    _, rollout = collect_training_rollout(collector, learner.carry, length=8)
+    clean, moved, learning, real = _two_agents_a_team_and_one_ended_game(
+        model_batch(rollout)
+    )
+
+    def remembered(leaf: jax.Array) -> jax.Array:
+        return _junk_in_unused_rows(leaf, learning, jnp.ones_like(real[0]))
+
+    moved = moved._replace(
+        rewards=_junk_in_unused_rows(clean.rewards, learning, real),
+        memory=jax.tree.map(remembered, clean.memory),
+    )
+    model = make_agent_model(choice)
+    encoder, state = init_model(
+        jax.random.key(0), model, budget=4, feature_size=ACTOR_FEATURE_SIZE
+    )
+    # Memory kept for the next rollout is compared in used slots only.
+    results = [
+        update_model(
+            model,
+            encoder,
+            state._replace(tail=()),
+            rows,
+            jax.random.key(2),
+            cfg,
+            progress=jnp.float32(0.5),
+            values=lambda joined: jnp.sum(joined, axis=-1),
+        )
+        for rows in (clean, moved)
+    ]
+    (first, kept, parts), (second, also, others) = results
+    learned = (first, kept._replace(tail=()), parts)
+    again = (second, also._replace(tail=()), others)
+    for a, b in zip(jax.tree.leaves(learned), jax.tree.leaves(again), strict=True):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    moves = zip(jax.tree.leaves(encoder), jax.tree.leaves(first), strict=True)
+    assert any(not np.array_equal(a, b) for a, b in moves)
 
 
 def test_continuation_schedule_accepts_ppo_overrides_for_all_naht_rivals() -> None:

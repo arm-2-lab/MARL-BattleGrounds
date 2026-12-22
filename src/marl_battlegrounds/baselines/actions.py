@@ -135,7 +135,9 @@ def mirror_action_indices(indices: Array, flag: Array) -> Array:
     Parameters
     ----------
     indices : Array
-        Int32 categorical indices 0..197 with any shape L.
+        Int32 categorical indices 0..197 with any shape L, as sampling or a
+        greedy choice returns them. The range is not checked: a flagged index
+        outside it gives a wrong index, not an error.
     flag : Array
         Boolean array of shape L, or broadcastable to it. True rows are mapped;
         False rows are returned unchanged.
