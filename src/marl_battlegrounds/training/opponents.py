@@ -667,7 +667,7 @@ def assign_opponents(
                     index = jax.random.randint(
                         slot_key, (), 0, jnp.maximum(jnp.sum(history.eligible), 1)
                     )
-                    slot = eligible[index]
+                    slot = eligible[index].astype(jnp.int32)
                 else:
                     slot = jax.random.categorical(slot_key, jnp.log(weights)).astype(
                         jnp.int32

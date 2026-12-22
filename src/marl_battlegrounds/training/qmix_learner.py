@@ -1058,8 +1058,8 @@ def _step_counts(
 
 
 def _epoch_sum(value: Array) -> Array:
-    """Sum one per-epoch count over the leading epoch axis."""
-    return jnp.sum(value, axis=0)
+    """Sum one per-epoch int32 count over the leading epoch axis, kept int32."""
+    return jnp.sum(value, axis=0, dtype=jnp.int32)
 
 
 def _absent_counts(bank: int, opponent_rows: int) -> QMIXSampledCounts:

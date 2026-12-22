@@ -8,7 +8,8 @@ length-one calls only for frozen-copy lanes (past copies and the permanent
 pin, through vmap or lax.map, including a partly filled last group), no
 current-weight call when every lane is frozen, shared result normalization,
 selected memory resets,
-stochastic initialization limits and untrained MAPPO on public inputs. These
+stochastic initialization limits and untrained MAPPO on public inputs. Uniform
+and weighted draws keep int32 assignments with JAX's x64 mode on. These
 tests do not train a learner or establish GPU cost or learned competence.
 """
 
@@ -320,6 +321,24 @@ def test_pinned_share_contract_rejects_bool_range_and_nonpython_values(
             jax.random.split(jax.random.key(2), 4),
             pinned_share=cast(Any, share),
         )
+
+
+@pytest.mark.parametrize("weighted", (False, True))
+def test_draws_keep_int32_assignments_with_x64_on(weighted: bool) -> None:
+    weights = jnp.linspace(1.0, 2.0, 21, dtype=jnp.float32) if weighted else None
+    with jax.enable_x64(True):
+        drawn = assign_opponents(
+            _bank(),
+            jnp.ones(4, jnp.bool_),
+            jax.random.split(jax.random.key(5), 4),
+            past_share=1.0,
+            past_weights=weights,
+        )
+    assert drawn.lane_snapshot.dtype == jnp.int32
+    assert not bool(drawn.error)
+    assert np.all(
+        (np.asarray(drawn.lane_snapshot) >= 0) & (np.asarray(drawn.lane_snapshot) < 3)
+    )
 
 
 def test_one_reset_key_or_mask_cannot_change_other_assignments_or_streams() -> None:
