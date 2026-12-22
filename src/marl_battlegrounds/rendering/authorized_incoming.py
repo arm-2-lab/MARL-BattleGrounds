@@ -26,6 +26,7 @@ from marl_battlegrounds.evaluation._replays.pov import (
     ActorPovAdjacentTransitionSliceV1,
     ActorPovAdjacentTransitionSliceV2,
     ActorPovAdjacentTransitionSliceV3,
+    ActorPovAdjacentTransitionSliceV4,
     ActorPovAxisMapping,
     ActorPovAxisMappingV1,
     ActorPovAxisMappingV2,
@@ -2981,7 +2982,7 @@ def build_live_no_shared_obs_incoming_summary_v1(
     Parameters
     ----------
     source : ActorPovAdjacentTransitionSlice
-        Exact ActorPovAdjacentTransitionSliceV1, V2 or V3 carrier with a
+        Exact ActorPovAdjacentTransitionSliceV1, V2, V3 or V4 carrier with a
         coherent start frame, recipient transition and successor frame. Its full
         Python payload is revalidated.
     public_catalog : StaticMechanicsCatalogV1
@@ -3013,6 +3014,7 @@ def build_live_no_shared_obs_incoming_summary_v1(
         type(source) is not ActorPovAdjacentTransitionSliceV1
         and type(source) is not ActorPovAdjacentTransitionSliceV2
         and type(source) is not ActorPovAdjacentTransitionSliceV3
+        and type(source) is not ActorPovAdjacentTransitionSliceV4
     ):
         raise TypeError(
             "NoSharedObs live incoming requires an exact adjacent POV slice."

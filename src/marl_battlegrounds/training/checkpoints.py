@@ -2354,7 +2354,9 @@ def export_system(
         A capture origin records capture_id, update_index, the content binding
         and sampled exploration (epsilon, or None for PPO). It does not claim a
         complete learner checkpoint exists. QMIX and PQN-VDN also need a
-        nonnegative integer optimizer_steps. Extra facts are retained.
+        nonnegative integer optimizer_steps. Extra facts are retained; the
+        trainer adds "task" for a mode other than Team Deathmatch, which
+        export_model copies into a portable file.
     input_scale : float, default=1.0
         Finite positive factor applied before the actor's first Dense layer.
         Use the originating learner config's value. It is part of
@@ -2629,6 +2631,7 @@ def export_actor(
             "dependencies": metadata.get("dependencies"),
             "attempt_id": metadata.get("attempt_id"),
             "initial_actor": metadata.get("initial_actor"),
+            **({"task": task} if (task := metadata["config"].get("task")) else {}),
             "opponent_members": metadata.get("used_opponent_members", []),
             "partner_members": metadata.get("used_partner_members", []),
             "pinned_opponent": (

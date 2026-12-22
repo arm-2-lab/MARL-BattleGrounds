@@ -3576,7 +3576,8 @@ def _checked_export_provenance(
 
     saved is an existing export's description metadata; requested is the current
     boundary or capture declaration. Compare scientific facts exactly. Ignore
-    only display names and use the existing member-binding checker for relocated
+    only display names, and a "task" that an export saved before actors recorded
+    it does not have. Use the existing member-binding checker for relocated
     identical opponent and partner inputs. Return the original saved metadata;
     export_system still verifies all actor bytes and inference settings. Raise
     ValueError if any other fact differs. No files change here.
@@ -3589,6 +3590,8 @@ def _checked_export_provenance(
     expected = dict(requested)
     previous.pop("display_name", None)
     expected.pop("display_name", None)
+    if "task" not in previous:
+        expected.pop("task", None)
     for key in ("opponent_members", "partner_members"):
         old_members = cast(list[dict[str, Any]], previous.get(key, []))
         new_members = cast(list[dict[str, Any]], expected.get(key, []))
@@ -4564,6 +4567,7 @@ class _Run:
                 else {"optimizer_steps": self.host["completed_updates"]}
             ),
             "initial_actor": self.metadata.get("initial_actor"),
+            **({} if self.config.task == "tdm" else {"task": self.config.task}),
             **(
                 {"opponent_members": used}
                 if (used := self._used_opponent_members())
@@ -4674,6 +4678,7 @@ class _Run:
                 "epsilon": epsilon,
             },
             "initial_actor": self.metadata.get("initial_actor"),
+            **({} if self.config.task == "tdm" else {"task": self.config.task}),
             **(
                 {"opponent_members": used}
                 if (used := self._used_opponent_members())

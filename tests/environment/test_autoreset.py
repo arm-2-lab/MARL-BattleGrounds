@@ -2,7 +2,9 @@
 
 CPU cases compare with explicit reset calls, including scalar/native key layouts,
 permission restrictions, recurrent memory and checked lifecycle failures. These
-checks do not qualify GPU speed or add new simulator rules.
+checks do not qualify GPU speed or add new simulator rules. The wrapper offers
+every public name of its base environment and reports the base's task and its
+training-facts choice, in both tasks.
 """
 
 from dataclasses import FrozenInstanceError
@@ -15,6 +17,7 @@ import pytest
 from jax import Array
 from tests.helpers.evaluation_fixtures import evaluation_env_config
 
+from marl_battlegrounds._task_settings import TaskName
 from marl_battlegrounds.autoreset import AutoReset
 from marl_battlegrounds.core import env as core
 from marl_battlegrounds.core.types import Action, DoneFlags
@@ -343,6 +346,22 @@ def test_forwarded_raw_helpers_keep_base_behavior() -> None:
     _equal(wrapper.reset_done(key, state), wrapper.env.reset_done(key, state))
     team = ActorAction(*(jnp.zeros(5, jnp.int32) for _ in range(3)))
     _equal(wrapper.join_actions(team, team), wrapper.env.join_actions(team, team))
+
+
+@pytest.mark.parametrize("facts", [False, True])
+@pytest.mark.parametrize("task", ["tdm", "ctf"])
+def test_the_wrapper_offers_every_public_name_of_its_base(
+    task: TaskName, facts: bool
+) -> None:
+    public = {name for name in dir(Environment) if not name.startswith("_")}
+    assert public <= set(dir(AutoReset)), public - set(dir(AutoReset))
+    env = make(task, map_id=0, num_envs=2, metrics="none", training_facts=facts)
+    wrapper = AutoReset(env)
+    assert wrapper.task == wrapper.env.task == task
+    assert wrapper.training_facts is wrapper.env.training_facts is facts
+    _, state = wrapper.reset(jax.random.key(5))
+    _, _, _, _, info = wrapper.step(jax.random.key(6), state, _idle(2))
+    assert (info.training_facts is not None) is wrapper.training_facts
 
 
 class _HostMemory:

@@ -2,9 +2,11 @@
 
 Real actor files from PPO, QMIX and PQN carry their existing content identities.
 Tests reject replacements, missing catalog rows and changed provenance; old
-missing exports stay unavailable. Relocated and parent-owned captures remain
-usable. Public train/extend setup restores real learners but stops before an
-update, isolating recovery scan counts from later saves or evaluation work.
+missing exports stay unavailable. An export saved without its game mode is
+reused, and one that names another mode is refused. Relocated and parent-owned
+captures remain usable. Public train/extend setup restores real learners but
+stops before an update, isolating recovery scan counts from later saves or
+evaluation work.
 A run stopped after a past-copy export and before its next save resumes:
 the export from the abandoned updates (changed here, as a GPU replay's
 rounding would change it) moves under attempts/ with an event, the replay
@@ -397,6 +399,14 @@ def test_relocated_capture_retry_keeps_checked_original_provenance() -> None:
     before = copy.deepcopy(saved)
     assert _checked_export_provenance(saved, requested) == before
     assert saved == before
+    # An actor saved before actors named their mode is reused as it is; one that
+    # names another mode is refused.
+    named: dict[str, object] = {**requested, "task": "ctf"}
+    assert _checked_export_provenance(saved, named) == before
+    with pytest.raises(ValueError, match="provenance differs"):
+        _checked_export_provenance({**saved, "task": "other"}, named)
+    with pytest.raises(ValueError, match="provenance differs"):
+        _checked_export_provenance({**saved, "task": "ctf"}, requested)
     requested["capture_origin"]["capture_id"] = 3
     with pytest.raises(ValueError, match="provenance differs"):
         _checked_export_provenance(saved, requested)

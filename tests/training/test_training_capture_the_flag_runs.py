@@ -17,9 +17,17 @@ play Capture the Flag (task "ctf", depth 0.0, winning score 3 in the saved
 pass) and pass the resume checks; its saved status records the mode and the
 winning score of its training games and of validation, 3 each, and the live
 progress line says so ("Need 3 Captures to Win | Validation Still Needs 3").
+A saved actor names its mode when it is not Team Deathmatch: the final actor, a
+past copy and an actor taken from a learner checkpoint all record task "ctf", and
+a portable file made from each says game_mode "ctf". A Team Deathmatch actor
+records no task and its file says "tdm". A MAPPO or QMIX actor saved before
+actors named their mode still exports as "ctf", and a run whose actors have no
+task yet still resumes past them.
 """
 
+import hashlib
 import json
+import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -28,8 +36,8 @@ from typing import Any
 import pytest
 
 from marl_battlegrounds.baselines.config import PPOConfig, PQNConfig, QMIXConfig
-from marl_battlegrounds.portable_models import export_model
-from marl_battlegrounds.training import _run_io, runner
+from marl_battlegrounds.portable_models import export_model, read_portable_model
+from marl_battlegrounds.training import _run_io, checkpoints, runner
 
 _SETTINGS: dict[str, tuple[dict[str, Any], int]] = {
     "mappo": ({"ppo": PPOConfig(rollout_length=2, epochs=1)}, 64),
@@ -102,6 +110,12 @@ def _modes(root: Path) -> set[tuple[str, int, int]]:
     }
 
 
+def _mode_names(actor: str | Path, file: Path) -> tuple[str | None, str]:
+    saved = json.loads((Path(actor) / "actor_details.json").read_text())
+    model = read_portable_model(export_model(actor, file)).model
+    return saved["metadata"].get("task"), model["game_mode"]
+
+
 @pytest.fixture(scope="module")
 def resumed_run(
     tmp_path_factory: pytest.TempPathFactory,
@@ -148,11 +162,49 @@ def test_an_actor_continues_training_in_the_other_mode_both_ways(
     team_deathmatch = runner.train(back, output_dir=tmp_path / "tdm")
     assert _modes(tmp_path / "tdm") == {("tdm", 2, 2)}
     source = str(team_deathmatch.final_actor)
+    assert _mode_names(source, tmp_path / "named.zip") == (None, "tdm")
     if method == "mappo":
         source = str(export_model(source, tmp_path / "tdm-actor.zip"))
     forward = replace(_config(method), initial_actor=source)
     runner.train(forward, output_dir=tmp_path / "ctf")
     assert _modes(tmp_path / "ctf") == {("ctf", 2, 3)}
+
+
+@pytest.mark.parametrize("method", ["mappo", "qmix", "pqn_vdn"])
+def test_saved_actors_and_their_portable_files_name_capture_the_flag(
+    method: str,
+    resumed_run: Callable[[str], tuple[Path, runner.TrainResult]],
+    tmp_path: Path,
+) -> None:
+    root, result = resumed_run(method)
+    final = Path(str(result.final_actor))
+    assert _mode_names(final, tmp_path / "final.zip") == ("ctf", "ctf")
+    learner = sorted((root / "checkpoints").iterdir())[-1]
+    copied = checkpoints.export_actor(learner, output_dir=tmp_path / "copied")
+    assert _mode_names(copied, tmp_path / "copied.zip") == ("ctf", "ctf")
+    earlier = tmp_path / "earlier"
+    shutil.copytree(final, earlier)
+    details = json.loads((earlier / "actor_details.json").read_text())
+    del details["metadata"]["task"], details["checkpoint_id"]
+    body = checkpoints._json_bytes(details)  # pyright: ignore[reportPrivateUsage]
+    details["checkpoint_id"] = hashlib.sha256(body).hexdigest()
+    (earlier / "actor_details.json").write_text(json.dumps(details))
+    if method != "pqn_vdn":
+        assert _mode_names(earlier, tmp_path / "earlier.zip") == (None, "ctf")
+
+
+def test_a_past_copy_names_capture_the_flag(tmp_path: Path) -> None:
+    config = replace(
+        _config("mappo"),
+        ppo=PPOConfig(rollout_length=100, epochs=1),
+        total_env_steps=1200,
+        keep_past=1,
+        past_capture_interval=1200,
+        checkpoint_interval_updates=3,
+    )
+    runner.train(config, output_dir=tmp_path / "run")
+    (past,) = (tmp_path / "run" / "past_copies").iterdir()
+    assert _mode_names(past, tmp_path / "past.zip") == ("ctf", "ctf")
 
 
 def test_capture_the_flag_random_checks_play_the_mode_and_resume(

@@ -26,7 +26,9 @@ Oracle View and in every Agent POV, and names the capturer only where the view
 saw the carrier. The frames,
 objective rows and flag facts are hand-set, as in
 tests/rendering/test_capture_the_flag_presentation.py, until Core scores Capture
-the Flag (his C1.3 and C1.4). Host only, on CPU.
+the Flag (his C1.3 and C1.4). Host only, on CPU. The live NoSharedObs views read
+context V5 exactly: every frame and every tick of the story gives the same slice
+as the shared Agent POV builder, with the context unchanged.
 """
 
 import json
@@ -45,12 +47,17 @@ from tests.rendering.test_capture_the_flag_presentation import (
 )
 
 from marl_battlegrounds.core.env import reset, step
+from marl_battlegrounds.evaluation._metrics.metrics import EvaluationTransitionViewV1
 from marl_battlegrounds.evaluation._recording.capture import (
     capture_evaluation_transition_unit,
     capture_initial_evaluation_frame,
 )
 from marl_battlegrounds.evaluation._recording.recording_context import (
     build_recording_context,
+)
+from marl_battlegrounds.evaluation._replays.pov import (
+    build_actor_pov_adjacent_transition_slice_v1,
+    build_actor_pov_current_slice_v1,
 )
 from marl_battlegrounds.evaluation._replays.replay_v5 import (
     ReplayArtifactV5,
@@ -76,6 +83,10 @@ from marl_battlegrounds.viewer.champion_streaks import (
     recent_falls_v1,
 )
 from marl_battlegrounds.viewer.match_summary import build_match_summary_v1
+from marl_battlegrounds.viewer.no_shared_visual import (
+    build_live_no_shared_obs_visual_adjacent_slice_v1,
+    build_live_no_shared_obs_visual_current_slice_v1,
+)
 from marl_battlegrounds.viewer.presentation_protocol import (
     ReplayNoSharedObsAuthorizedPresentationFrameV1,
     ReplayOracleAuthorizedPresentationFrameV1,
@@ -616,3 +627,44 @@ def test_the_rune_scrubber_marks_every_capture_and_names_only_a_seen_capturer(
             if tick["captures"]
         }
         assert captures == {6: [(1, capturer if seen else None)]}, recipient
+
+
+def test_live_no_shared_views_read_capture_the_flag_contexts_exactly(
+    story: dict[str, tuple[EvaluationEpisodeContextV5, ReplayArtifactV5]],
+) -> None:
+    context, replay = story["no_shared_obs"]
+    active = [row.global_slot for row in context.roster if row.configured_active]
+    for slot in active:
+        first = build_live_no_shared_obs_visual_current_slice_v1(
+            context, replay.frames[0], global_slot=slot
+        )
+        assert first == build_actor_pov_current_slice_v1(
+            context, replay.frames[0], global_slot=slot
+        )
+        assert first.axis_mapping.source_context_schema_version == 5
+        for index, transition in enumerate(replay.transitions):
+            view = EvaluationTransitionViewV1(
+                context=context,
+                start_frame=replay.frames[index],
+                transition=transition,
+                successor_frame=replay.frames[index + 1],
+            )
+            assert build_live_no_shared_obs_visual_current_slice_v1(
+                context,
+                replay.frames[index + 1],
+                global_slot=slot,
+                incoming_transition_view=view,
+            ) == build_actor_pov_current_slice_v1(
+                context,
+                replay.frames[index + 1],
+                global_slot=slot,
+                incoming_transition_view=view,
+            )
+            assert build_live_no_shared_obs_visual_adjacent_slice_v1(
+                view, global_slot=slot
+            ) == build_actor_pov_adjacent_transition_slice_v1(view, global_slot=slot)
+    shared_context, shared_replay = story["shared_obs"]
+    with pytest.raises(ValueError, match="actor projection"):
+        build_live_no_shared_obs_visual_current_slice_v1(
+            shared_context, shared_replay.frames[0], global_slot=active[0]
+        )

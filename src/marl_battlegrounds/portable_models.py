@@ -133,8 +133,10 @@ class PortableModel:
         Lowercase hex SHA-256 of the whole file.
     model : dict[str, Any]
         Parsed ``model.json``. Keys include ``format``, ``format_version``,
-        ``game_mode``, ``method``, ``display_name``, ``training_step`` (int, or
-        None for a file made from a Policy), ``checkpoint_id``,
+        ``game_mode`` (the mode the model was trained in, ``"tdm"`` or
+        ``"ctf"``; always ``"tdm"`` for a file made from a Policy), ``method``,
+        ``display_name``, ``training_step`` (int, or None for a file made from a
+        Policy), ``checkpoint_id``,
         ``inference_digest``, ``actor_digest``, ``inputs``, ``memory``,
         ``weights``, ``outputs``, ``platforms`` and ``parts`` (part name to
         SHA-256).
@@ -1229,13 +1231,18 @@ def _write(path: Path, model: dict[str, Any], parts: dict[str, bytes]) -> Path:
     return path
 
 
-def _base_model(display_name: str) -> dict[str, Any]:
-    """Return the model.json fields every portable file shares."""
+def _base_model(display_name: str, game_mode: str = "tdm") -> dict[str, Any]:
+    """Return the model.json fields every portable file shares.
+
+    game_mode names the mode the model was trained in ("tdm" or "ctf"). It is a
+    label: every mode shares one input layout, so the program does not depend on
+    it. A file made from a Policy keeps "tdm", because a Policy names no mode.
+    """
     actor_rows, mask_rows, _, _ = _input_rows()
     return {
         "format": PORTABLE_MODEL_FORMAT,
         "format_version": PORTABLE_MODEL_FORMAT_VERSION,
-        "game_mode": "tdm",
+        "game_mode": game_mode,
         "display_name": display_name,
         "jax_version": jax.__version__,
         "threefry_partitionable": bool(
@@ -1398,10 +1405,14 @@ def _export_builtin(folder: Path, path: Path) -> Path:
         exported = _export_program(decide, actor, memory, _NUM_ACTIONS)
         _BUILTIN_PROGRAMS[program_key] = bytes(exported.serialize())
     metadata = details.get("metadata", {})
+    # Only actors of other modes name their task. A PPO or QMIX actor saved
+    # before they did still shows its mode by its training-state version.
+    other_mode = details["schemas"].get("training_state", 2) > 2
+    game_mode = metadata.get("task", "ctf" if other_mode else "tdm")
     display = metadata.get("display_name") or method
     raw = _shareable_description((folder / "actor_details.json").read_bytes())
     model = {
-        **_base_model(_public(str(display))),
+        **_base_model(_public(str(display)), game_mode),
         "method": method,
         "training_step": metadata.get("env_steps"),
         "checkpoint_id": json.loads(raw)["checkpoint_id"],

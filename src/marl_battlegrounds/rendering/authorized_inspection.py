@@ -36,6 +36,7 @@ from marl_battlegrounds.evaluation._replays.pov import (
     ActorPovCurrentSliceV1,
     ActorPovCurrentSliceV2,
     ActorPovCurrentSliceV3,
+    ActorPovCurrentSliceV4,
     ActorPovTransitionV1,
     validate_actor_pov_replay_content,
 )
@@ -1884,6 +1885,7 @@ def _validate_no_shared_current(
         type(source) is ActorPovCurrentSliceV1
         or type(source) is ActorPovCurrentSliceV2
         or type(source) is ActorPovCurrentSliceV3
+        or type(source) is ActorPovCurrentSliceV4
     ):
         validated = type(source).model_validate(source.model_dump(mode="python"))
         frame = validated.frame
@@ -2528,8 +2530,9 @@ def build_live_no_shared_obs_draft_inspection_v1(
 
     Parameters
     ----------
-    source : ActorPovCurrentSliceV1, ActorPovCurrentSliceV2 or ActorPovCurrentSliceV3
-        Exact recipient current slice, revalidated on entry.
+    source : ActorPovCurrentSlice
+        Exact recipient current slice (ActorPovCurrentSliceV1, V2, V3 or V4),
+        revalidated on entry.
     current : NoSharedObsAuthorizedScenePartsV1
         Matching authorized recipient scene and current decision mask.
     draft_move_action : int
@@ -2560,8 +2563,9 @@ def build_live_no_shared_obs_draft_inspection_v1(
         type(source) is not ActorPovCurrentSliceV1
         and type(source) is not ActorPovCurrentSliceV2
         and type(source) is not ActorPovCurrentSliceV3
+        and type(source) is not ActorPovCurrentSliceV4
     ):
-        raise TypeError("source must be the exact ActorPovCurrentSliceV1 root.")
+        raise TypeError("source must be an exact Agent POV current slice.")
     axis_mapping, mask, actor = _validate_no_shared_current(source, current)
     decision_mask = _pov_decision_mask(
         owner=actor,

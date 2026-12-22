@@ -54,6 +54,7 @@ _ACTOR_KEYS = set(
         "dependencies",
         "attempt_id",
         "initial_actor",
+        "task",
         "pinned_opponent",
         "opponent_members",
         "partner_members",

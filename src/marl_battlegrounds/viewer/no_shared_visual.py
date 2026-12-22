@@ -1,9 +1,9 @@
 """Build actor-safe live views and adapt historical NoSharedObs replays.
 
-Relative-input contexts keep their exact relative flags and self index: context
-V4 (current, 20 context columns with the Red Zone depth) and context V3. Older
-Context V2 uses a visual-only compatibility route; its output must not be
-advertised as an exact policy input export. The presentation builders call these
+Relative-input contexts keep their exact relative flags and self index: context V5
+(Capture the Flag), context V4 (20 context columns with the Red Zone depth) and
+context V3. Older Context V2 uses a visual-only compatibility route; its output must
+not be advertised as an exact policy input export. The presentation builders call these
 helpers with validated frames. They return in-memory projections without writing
 artifacts or advancing the simulator.
 """
@@ -41,6 +41,8 @@ _VISUAL_PROJECTION_V1 = VersionedIdentityV1(
     identifier=NO_SHARED_OBS_ACTOR_PROJECTION_ID,
     version=1,
 )
+# Contexts whose actor projection already holds the exact relative policy input.
+_EXACT_CONTEXT_VERSIONS = (3, 4, 5)
 
 
 def _visual_context_v1(
@@ -48,14 +50,17 @@ def _visual_context_v1(
 ) -> EvaluationEpisodeContext:
     """Keep relative actor inputs exact and adapt only historical V2 visual identity.
 
-    Contexts V3 and V4 (and projection version 1) are returned unchanged. Reject
+    Contexts V3, V4 and V5 (and projection version 1) are returned unchanged. Reject
     other execution modes or unknown actor projections. This compatibility
     view does not change saved context bytes or claim exact historical input export.
     """
     evaluation_context_type(context)
     if context.execution_information_mode != "no_shared_obs":
         raise ValueError("NoSharedObs visual slices require no_shared_obs execution")
-    if context.schema_version in (3, 4) or context.actor_projection.version == 1:
+    if (
+        context.schema_version in _EXACT_CONTEXT_VERSIONS
+        or context.actor_projection.version == 1
+    ):
         return context
     if (
         context.actor_projection.version != 1
@@ -89,8 +94,8 @@ def build_live_no_shared_obs_visual_current_slice_v1(
     -------
     ActorPovCurrentSlice
         Current actor-safe frame and any authorized incoming transition. Contexts
-        V3 and V4 use their exact relative projection (POV V2 and POV V3 slices);
-        older contexts use visual compatibility.
+        V3, V4 and V5 use their exact relative projection (POV V2, V3 and V4
+        slices); older contexts use visual compatibility.
 
     Raises
     ------
@@ -102,7 +107,7 @@ def build_live_no_shared_obs_visual_current_slice_v1(
     No replay or simulator data is modified. This helper delegates actor authorization
     to the shared POV projection authority.
     """
-    if context.schema_version in (3, 4):
+    if context.schema_version in _EXACT_CONTEXT_VERSIONS:
         return build_actor_pov_current_slice_v1(
             context,
             frame,
@@ -145,9 +150,9 @@ def build_live_no_shared_obs_visual_adjacent_slice_v1(
     Returns
     -------
     ActorPovAdjacentTransitionSlice
-        Actor-safe start, action/effect evidence, and successor. Contexts V3 and V4
-        preserve their exact relative projection; historical contexts use the visual
-        compatibility route.
+        Actor-safe start, action/effect evidence, and successor. Contexts V3, V4 and
+        V5 preserve their exact relative projection; historical contexts use the
+        visual compatibility route.
 
     Raises
     ------
@@ -158,7 +163,7 @@ def build_live_no_shared_obs_visual_adjacent_slice_v1(
     """
     if type(view) is not EvaluationTransitionViewV1:
         raise TypeError("visual transition requires exact EvaluationTransitionViewV1")
-    if view.context.schema_version in (3, 4):
+    if view.context.schema_version in _EXACT_CONTEXT_VERSIONS:
         return build_actor_pov_adjacent_transition_slice_v1(
             view, global_slot=global_slot
         )

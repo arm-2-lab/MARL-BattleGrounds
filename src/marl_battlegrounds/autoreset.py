@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
+from marl_battlegrounds._task_settings import TaskName
 from marl_battlegrounds.core.types import (
     Action,
     ActionMask,
@@ -148,6 +149,16 @@ class AutoReset:
     def metrics(self) -> MetricMode:
         """Return the base default metric mode: priority, full or none."""
         return self.env.metrics
+
+    @property
+    def training_facts(self) -> bool:
+        """Whether steps return selected privileged facts for training feedback."""
+        return self.env.training_facts
+
+    @property
+    def task(self) -> TaskName:
+        """Return the base environment's task name, fixed by make: "tdm" or "ctf"."""
+        return self.env.task
 
     @property
     def full_metrics_episodes(self) -> tuple[int, ...]:

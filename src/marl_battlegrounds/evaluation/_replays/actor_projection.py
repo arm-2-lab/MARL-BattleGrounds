@@ -4,8 +4,9 @@ These host boundaries use immutable episode context and captured base rows.
 Historical V2 class maps and V1 shared banks keep their declared projection.
 Relative-input contexts supply relative class rows and redacted V2 banks:
 context V3 with projections NoSharedObs V3 / SharedObs V2 (frame V2, 19
-context columns), and the current context V4 with NoSharedObs V4 / SharedObs V3
-(frame V3, 20 context columns; column 19 is the Red Zone depth). The projection
+context columns), and contexts V4 (frame V3) and V5 (Capture the Flag, frame V4)
+with NoSharedObs V4 / SharedObs V3 (20 context columns; column 19 is the Red Zone
+depth). The projection
 version follows the context version, also at Red Zone depth 0.
 Numerical policy/JAX imports stay local until reconstruction is requested.
 """
@@ -27,6 +28,7 @@ from marl_battlegrounds.evaluation.models import (
     EvaluationFrameV1,
     EvaluationFrameV2,
     EvaluationFrameV3,
+    EvaluationFrameV4,
     VersionedIdentityV1,
     evaluation_context_type,
     evaluation_frame_type_for_context,
@@ -417,7 +419,7 @@ def reconstruct_class_ids_by_agent_by_team_v3(
     Raises
     ------
     TypeError
-        Context is not exact V3 or V4.
+        Context is not exact V3, V4 or V5.
     ValueError
         The projection does not match the declared information mode.
 
@@ -452,7 +454,7 @@ def reconstruct_actor_class_ids_by_team_v3(
     Raises
     ------
     TypeError
-        Context is not exact V3 or V4.
+        Context is not exact V3, V4 or V5.
     ValueError
         The projection or slot is invalid.
 
@@ -469,7 +471,7 @@ def reconstruct_actor_class_ids_by_team_v3(
 
 def reconstruct_shared_obs_sensor_source_bank_v2(
     context: EvaluationEpisodeContext,
-    frame: EvaluationFrameV2 | EvaluationFrameV3,
+    frame: EvaluationFrameV2 | EvaluationFrameV3 | EvaluationFrameV4,
     selected_global_slot: int,
 ) -> SharedObsSensorSourceBankV2:
     """Restore one relative-input actor's permitted five-source sensor bank.
@@ -478,13 +480,13 @@ def reconstruct_shared_obs_sensor_source_bank_v2(
     ----------
     context : EvaluationEpisodeContext
         Exact EvaluationEpisodeContextV3 declaring SharedObs V2, or exact
-        EvaluationEpisodeContextV4 declaring SharedObs V3.
-    frame : EvaluationFrameV2 | EvaluationFrameV3
+        EvaluationEpisodeContextV4 or V5 (Capture the Flag) declaring SharedObs V3.
+    frame : EvaluationFrameV2 | EvaluationFrameV3 | EvaluationFrameV4
         The frame version that pairs with the context (frame V2 for context V3,
-        frame V3 for context V4) for the same episode, with a recorded boolean
-        (10, 10) recipient/source availability matrix. The bank holds unit,
-        objective and visibility rows only, so the extra context column of
-        frame V3 does not change it.
+        frame V3 for context V4, frame V4 for context V5) for the same episode,
+        with a recorded boolean (10, 10) recipient/source availability matrix.
+        The bank holds unit, objective and visibility rows only, so the extra
+        context column of frames V3 and V4 does not change it.
     selected_global_slot : int
         Exact Python int in 0..9 selecting the recipient.
 
@@ -498,7 +500,7 @@ def reconstruct_shared_obs_sensor_source_bank_v2(
     Raises
     ------
     TypeError
-        Context is not exact V3 or V4.
+        Context is not exact V3, V4 or V5.
     ValueError
         Projection, mode, frame version or join, slot or availability is
         invalid, including self, inactive or opposing sources declared as

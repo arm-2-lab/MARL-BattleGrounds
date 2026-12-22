@@ -37,15 +37,19 @@ from marl_battlegrounds.evaluation._recording.validation import (
 )
 from marl_battlegrounds.evaluation._replays.pov import (
     ACTOR_POV_ARTIFACT_SCHEMA_ID,
+    ActorPovReplayArtifact,
     ActorPovReplayArtifactV1,
     ActorPovReplayArtifactV2,
     ActorPovReplayArtifactV3,
+    ActorPovReplayArtifactV4,
     validate_actor_pov_replay_against_replay_v1,
     validate_actor_pov_replay_against_replay_v2,
     validate_actor_pov_replay_against_replay_v3,
+    validate_actor_pov_replay_against_replay_v4,
     validate_actor_pov_replay_artifact_v1,
     validate_actor_pov_replay_artifact_v2,
     validate_actor_pov_replay_artifact_v3,
+    validate_actor_pov_replay_artifact_v4,
 )
 from marl_battlegrounds.evaluation._replays.replay import (
     METRIC_REPORT_ARTIFACT_SCHEMA_ID,
@@ -1249,16 +1253,18 @@ def _load_actor_pov_bytes(
     *,
     path: Path,
     max_json_depth: int,
-    pov_version: Literal[1, 2, 3],
-) -> ActorPovReplayArtifactV1 | ActorPovReplayArtifactV2 | ActorPovReplayArtifactV3:
-    """Admit exact canonical POV bytes of the declared pov_version (1, 2 or 3).
+    pov_version: Literal[1, 2, 3, 4],
+) -> ActorPovReplayArtifact:
+    """Admit exact canonical POV bytes of the declared pov_version (1 to 4).
 
     Check JSON/schema, complete standalone POV validity, and canonical byte equality.
     Bytes of any other POV version fail with unsupported_schema_version. The
     separate source-replay join is optional at the public load boundary.
     """
     model = (
-        ActorPovReplayArtifactV3
+        ActorPovReplayArtifactV4
+        if pov_version == 4
+        else ActorPovReplayArtifactV3
         if pov_version == 3
         else ActorPovReplayArtifactV2
         if pov_version == 2
@@ -1273,7 +1279,9 @@ def _load_actor_pov_bytes(
     )
     try:
         artifact = model.model_validate_json(payload)
-        if type(artifact) is ActorPovReplayArtifactV3:
+        if type(artifact) is ActorPovReplayArtifactV4:
+            validate_actor_pov_replay_artifact_v4(artifact)
+        elif type(artifact) is ActorPovReplayArtifactV3:
             validate_actor_pov_replay_artifact_v3(artifact)
         elif type(artifact) is ActorPovReplayArtifactV2:
             validate_actor_pov_replay_artifact_v2(artifact)
@@ -2232,15 +2240,19 @@ def save_replay(
 def _load_actor_pov_replay_artifact(
     path: str | os.PathLike[str],
     *,
-    source_replay: ReplayArtifactV1 | ReplayArtifactV3 | ReplayArtifactV4 | None,
-    pov_version: Literal[1, 2, 3],
+    source_replay: ReplayArtifactV1
+    | ReplayArtifactV3
+    | ReplayArtifactV4
+    | ReplayArtifactV5
+    | None,
+    pov_version: Literal[1, 2, 3, 4],
     max_file_size_bytes: int = DEFAULT_MAX_REPLAY_FILE_SIZE_BYTES_V1,
     max_json_depth: int = DEFAULT_MAX_REPLAY_JSON_DEPTH_V1,
-) -> ActorPovReplayArtifactV1 | ActorPovReplayArtifactV2 | ActorPovReplayArtifactV3:
+) -> ActorPovReplayArtifact:
     """Read a bounded canonical POV file and optionally join supplied source evidence.
 
-    pov_version selects the only accepted POV version (1, 2 or 3); a supplied
-    source replay must be its paired version (replay V1, V3 or V4). Validate
+    pov_version selects the only accepted POV version (1 to 4); a supplied
+    source replay must be its paired version (replay V1, V3, V4 or V5). Validate
     suffix and positive limits, then wrap byte/model/source-join errors as
     ReplayLoadError. No source replay is discovered from paths or downloaded.
     """
@@ -3163,21 +3175,23 @@ def _save_companion_payload(
 
 
 def _save_actor_pov_replay_artifact(
-    artifact: ActorPovReplayArtifactV1
-    | ActorPovReplayArtifactV2
-    | ActorPovReplayArtifactV3,
-    source_replay: ReplayArtifactV1 | ReplayArtifactV3 | ReplayArtifactV4,
+    artifact: ActorPovReplayArtifact,
+    source_replay: ReplayArtifactV1
+    | ReplayArtifactV3
+    | ReplayArtifactV4
+    | ReplayArtifactV5,
     path: str | os.PathLike[str],
     *,
-    pov_version: Literal[1, 2, 3],
+    pov_version: Literal[1, 2, 3, 4],
     max_file_size_bytes: int = DEFAULT_MAX_REPLAY_FILE_SIZE_BYTES_V1,
 ) -> SavedCompanionArtifactV1:
     """Validate the selected POV version and its source, then publish canonical bytes.
 
-    pov_version selects the only accepted pair: 3 for POV V3 with replay V4, 2 for
-    POV V2 with replay V3, or 1 for historical POV V1 with replay V1. Require a
-    valid .pov suffix, positive byte cap, and absent destination. Wrap source
-    mismatch as invalid_argument and leave source artifacts unchanged.
+    pov_version selects the only accepted pair: 4 for POV V4 with replay V5, 3 for
+    POV V3 with replay V4, 2 for POV V2 with replay V3, or 1 for historical POV V1
+    with replay V1. Require a valid .pov suffix, positive byte cap, and absent
+    destination. Wrap source mismatch as invalid_argument and leave source
+    artifacts unchanged.
     """
     try:
         pov_path = _coerce_path(path)
@@ -3878,20 +3892,28 @@ def save_scenario_evaluation_record_v5(
 
 
 def _validate_actor_pov_source_join(
-    artifact: ActorPovReplayArtifactV1
-    | ActorPovReplayArtifactV2
-    | ActorPovReplayArtifactV3,
-    replay: ReplayArtifactV1 | ReplayArtifactV3 | ReplayArtifactV4,
+    artifact: ActorPovReplayArtifact,
+    replay: ReplayArtifactV1 | ReplayArtifactV3 | ReplayArtifactV4 | ReplayArtifactV5,
     *,
-    pov_version: Literal[1, 2, 3],
+    pov_version: Literal[1, 2, 3, 4],
 ) -> None:
     """Require the supported POV/source version pair and validate every source join.
 
-    pov_version 3 means exact POV V3 with replay V4, 2 means exact POV V2 with
-    replay V3, and 1 means exact POV V1 with replay V1. Raise ValueError for
-    other pairings or projection/content disagreement.
+    pov_version 4 means exact POV V4 with replay V5, 3 means exact POV V3 with
+    replay V4, 2 means exact POV V2 with replay V3, and 1 means exact POV V1 with
+    replay V1. Raise ValueError for other pairings or projection/content
+    disagreement.
     """
-    if pov_version == 3:
+    if pov_version == 4:
+        if (
+            type(artifact) is not ActorPovReplayArtifactV4
+            or type(replay) is not ReplayArtifactV5
+        ):
+            raise ValueError(
+                "Capture the Flag POV evidence requires POV V4 and replay V5"
+            )
+        validate_actor_pov_replay_against_replay_v4(artifact, replay)
+    elif pov_version == 3:
         if (
             type(artifact) is not ActorPovReplayArtifactV3
             or type(replay) is not ReplayArtifactV4
@@ -4200,6 +4222,104 @@ def save_actor_pov_replay_artifact_v3(
     )
 
 
+def load_actor_pov_replay_artifact_v4(
+    path: str | os.PathLike[str],
+    *,
+    source_replay: ReplayArtifactV5 | None = None,
+    max_file_size_bytes: int = DEFAULT_MAX_REPLAY_FILE_SIZE_BYTES_V1,
+    max_json_depth: int = DEFAULT_MAX_REPLAY_JSON_DEPTH_V1,
+) -> ActorPovReplayArtifactV4:
+    """Load canonical actor-view artifact V4 with an optional source check.
+
+    Parameters
+    ----------
+    path : str | os.PathLike[str]
+        Existing regular file with a nonempty .marlbg-pov.json stem.
+    source_replay : ReplayArtifactV5 | None
+        Optional exact ReplayArtifactV5; defaults to None. If supplied,
+        every projected source join is checked.
+    max_file_size_bytes : int
+        Exact positive per-file byte cap; defaults to 1 GiB (1024**3).
+    max_json_depth : int
+        Exact positive nesting cap; defaults to 128.
+
+    Returns
+    -------
+    ActorPovReplayArtifactV4
+        Exact ActorPovReplayArtifactV4 after standalone structure/content validation.
+
+    Raises
+    ------
+    ReplayLoadError
+        Unsafe path, size/depth limit, invalid/noncanonical content,
+        wrong version (POV V1, V2 or V3 bytes are refused), or mismatched
+        optional source.
+
+    Notes
+    -----
+    POV V4 is the actor view of a Capture the Flag game, exported from replay V5;
+    its frames keep the layout of POV V3's. Standalone loading supports sharing
+    only the actor view. Without source_replay it cannot prove equality to
+    unavailable source evidence. No file is written.
+    """
+    return cast(
+        ActorPovReplayArtifactV4,
+        _load_actor_pov_replay_artifact(
+            path,
+            source_replay=source_replay,
+            pov_version=4,
+            max_file_size_bytes=max_file_size_bytes,
+            max_json_depth=max_json_depth,
+        ),
+    )
+
+
+def save_actor_pov_replay_artifact_v4(
+    artifact: ActorPovReplayArtifactV4,
+    source_replay: ReplayArtifactV5,
+    path: str | os.PathLike[str],
+    *,
+    max_file_size_bytes: int = DEFAULT_MAX_REPLAY_FILE_SIZE_BYTES_V1,
+) -> SavedCompanionArtifactV1:
+    """Check a POV V4 artifact against its source and publish it without overwrite.
+
+    Parameters
+    ----------
+    artifact : ActorPovReplayArtifactV4
+        Exact ActorPovReplayArtifactV4.
+    source_replay : ReplayArtifactV5
+        Exact ReplayArtifactV5 from which this view was projected.
+    path : str | os.PathLike[str]
+        Absent .marlbg-pov.json path in an existing secure parent.
+    max_file_size_bytes : int
+        Exact positive byte cap; defaults to 1 GiB.
+
+    Returns
+    -------
+    SavedCompanionArtifactV1
+        SavedCompanionArtifactV1 with path and canonical byte length.
+
+    Raises
+    ------
+    ReplaySaveError
+        Invalid arguments/source join (including a POV V3 artifact or a replay
+        V4 source), unsafe path, size limit, existing target, or atomic
+        publication failure.
+
+    Notes
+    -----
+    Publishes only the actor-view bytes after checking their source. The full
+    privileged replay is not embedded or copied to the destination.
+    """
+    return _save_actor_pov_replay_artifact(
+        artifact,
+        source_replay,
+        path,
+        pov_version=4,
+        max_file_size_bytes=max_file_size_bytes,
+    )
+
+
 __all__ = [
     "ACTOR_POV_FILE_SUFFIX_V1",
     "DEFAULT_MAX_REPLAY_FILE_SIZE_BYTES_V1",
@@ -4229,6 +4349,7 @@ __all__ = [
     "load_actor_pov_replay_artifact_v1",
     "load_actor_pov_replay_artifact_v2",
     "load_actor_pov_replay_artifact_v3",
+    "load_actor_pov_replay_artifact_v4",
     "load_replay",
     "load_replay_artifact_v1",
     "load_replay_bundle_v1",
@@ -4245,6 +4366,7 @@ __all__ = [
     "save_actor_pov_replay_artifact_v1",
     "save_actor_pov_replay_artifact_v2",
     "save_actor_pov_replay_artifact_v3",
+    "save_actor_pov_replay_artifact_v4",
     "save_replay",
     "save_replay_bundle_v1",
     "save_scenario_evaluation_record_v1",

@@ -15,7 +15,9 @@ at its own home), scores 1 to 0 and ends the game as terminated; the saved
 replay holds both events. A flag dropped by a dying carrier is not built here
 (it needs a kill); Core's rule tests and the replay story cover it. A Manual
 player whose champion is dead from the first tick still gets an Agent POV, and
-it shows both flags at their homes.
+it shows both flags at their homes. A NoSharedObs game (two Manual teams) shows
+its Agent POV at the reset and after a played tick, with both flags at their
+homes in each.
 """
 
 # pyright: reportPrivateUsage=false
@@ -27,6 +29,7 @@ from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 
 import jax.numpy as jnp
 import pytest
@@ -62,6 +65,7 @@ from marl_battlegrounds.evaluation.replay_io import (
 )
 from marl_battlegrounds.evaluation.runtime_provenance import capture_runtime_provenance
 from marl_battlegrounds.viewer.presentation_protocol import (
+    NoSharedObsAuthorizedCurrentEndpointV1,
     PresentationApiErrorV1,
     SharedObsAuthorizedCurrentEndpointV1,
 )
@@ -83,7 +87,12 @@ def _starting_from(
     )
 
 
-def _session(setup: BattleSetup, *, recorded: bool = False) -> DebuggerSession:
+def _session(
+    setup: BattleSetup,
+    *,
+    recorded: bool = False,
+    mode: Literal["shared_obs", "no_shared_obs"] = "shared_obs",
+) -> DebuggerSession:
     resolved = resolve_controllers(setup)
     launch = debugger_test_launch_specification(setup.seed)
     if recorded:
@@ -101,7 +110,7 @@ def _session(setup: BattleSetup, *, recorded: bool = False) -> DebuggerSession:
         verbose_logging=False,
         team_a_controller=resolved.controllers[0],
         team_b_controller=resolved.controllers[1],
-        execution_information_mode="shared_obs",
+        execution_information_mode=mode,
         systems=resolved.systems,
         borrow_systems=True,
         manual_slots=resolved.manual_slots,
@@ -282,3 +291,32 @@ def test_a_dead_manual_players_agent_pov_shows_both_flags() -> None:
             assert flag.position == flag.home_position == pytest.approx(tuple(home))
     finally:
         service.close()
+
+
+def test_a_no_shared_obs_game_shows_its_agent_pov_before_and_after_a_tick() -> None:
+    setup = prepare_battle_setup(task="ctf", map_id=0, team_b="manual")
+    homes = setup.scenario.build_scenario()[0].capture_the_flag_flag_home_positions
+    session = _session(setup, mode="no_shared_obs")
+    service = DebuggerService(
+        session, view_mode="pov", preset="analysis", include_stress=False
+    )
+    worker = SystemWorker(caller_thread=True)
+    try:
+        for tick in range(2):
+            result = service.current_presentation()
+            assert result.outcome == "response", tick
+            payload = result.payload
+            assert not isinstance(payload, PresentationApiErrorV1), (tick, payload)
+            endpoint = payload.current_endpoint
+            assert isinstance(endpoint, NoSharedObsAuthorizedCurrentEndpointV1)
+            flags = endpoint.parts.scene.capture_the_flag
+            assert flags is not None
+            for flag, home in zip(flags.flags, homes.tolist(), strict=True):
+                assert flag.state == "home"
+                assert flag.position == pytest.approx(tuple(home))
+            if tick == 0:
+                _play(service, worker, 1)
+                assert int(service.session.state.step_count) == 1
+    finally:
+        service.close()
+        worker.close()
