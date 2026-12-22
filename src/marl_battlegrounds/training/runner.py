@@ -5697,7 +5697,8 @@ class _Run:
         collection-plus-update wall time in seconds. Returns the JSON-ready row
         for training_updates.jsonl: the shared counters, the exact QMIX totals,
         task and shaping reward means, replay_rows_per_lane (rows stored per
-        game, at most buffer_size), td_pairs_per_transition (used TD pairs per
+        game since the run began or last changed its reward, at most
+        buffer_size), td_pairs_per_transition (used TD pairs per
         real transition; repeats count again), loss, mean_q and mean_target
         (averages over the block's optimizer steps; None for a warmup block),
         grad_norm_mean, grad_norm_max and grad_norm_nonfinite (the raw,
@@ -5715,6 +5716,7 @@ class _Run:
         summary, metrics = result.summary, result.metrics
         learned = bool(result.performed)
         rounds = self.host["env_steps"] // self.config.num_envs
+        reset = None if self.continuation is None else self.continuation.reward_reset
 
         def mean(values: object) -> float | None:
             """Average one per-epoch metric over this block's optimizer steps."""
@@ -5746,7 +5748,10 @@ class _Run:
             else None,
             "shaping_mean": float(summary.shaping_reward_sum)
             / int(summary.real_transitions),
-            "replay_rows_per_lane": min(rounds, self.qmix.buffer_size),
+            # A continued run that changed its reward began again with no rows.
+            "replay_rows_per_lane": min(
+                rounds - (0 if reset is None else reset.rounds), self.qmix.buffer_size
+            ),
             "td_pairs_per_transition": self.host["used_td_pairs"]
             / self.host["env_steps"],
             "loss": mean(metrics.loss),

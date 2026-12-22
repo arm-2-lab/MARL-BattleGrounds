@@ -13,12 +13,13 @@ the chosen index always possible. A System hook's code is part of every saved
 System's recorded identity, so each step is a separate copy of its hook's body:
 with nothing handed, every step gives exactly its hook's actions, next memory and
 learning outputs, for both teams. Every System the PPO, QMIX and PQN-VDN
-factories build carries its own step through the oracle marker (the
-historical schema-1 and grouped PQN-VDN hooks carry none, so the oracle refuses
-them), and the marked step reproduces the System's own call. A greedy PPO System
-(recurrent, per-class, TarMAC and feedforward) hands exactly its sampled twin's
-distribution, plays that distribution's most likely legal action whatever its
-keys, and has its own registration ID; schema 1 refuses greedy play.
+factories build carries its own step through the oracle marker, PQN-VDN's with
+one network per class or per agent under each normalization included (the
+historical schema-1 hook carries none, so the oracle refuses it), and the marked
+step reproduces the System's own call. A greedy PPO System (recurrent, per-class,
+TarMAC and feedforward) hands exactly its sampled twin's distribution, plays that
+distribution's most likely legal action whatever its keys, and has its own
+registration ID; schema 1 refuses greedy play.
 """
 
 import functools
@@ -316,6 +317,24 @@ def test_every_step_with_nothing_handed_is_its_frozen_hook(
             np.testing.assert_array_equal(left, right, err_msg=name)
 
 
+def _grouped_pqn_system(sharing: str, normalization: str) -> System:
+    state = pqn.initialize_pqn(
+        jax.random.key(6),
+        pqn=replace(
+            pqn.DEFAULT_PQN_CONFIG,
+            parameter_sharing=sharing,
+            normalization=normalization,
+        ),
+        planned_learning_blocks=10,
+    )
+    return pqn.make_pqn_system(
+        state.network,
+        epsilon=0.3,
+        normalization=normalization,
+        parameter_sharing=sharing,
+    )
+
+
 def _marked_systems() -> dict[str, tuple[System, Tree]]:
     q_state = qmix.initialize_qmix(jax.random.key(5))
     pqn_state = pqn.initialize_pqn(jax.random.key(6), planned_learning_blocks=10)
@@ -325,7 +344,16 @@ def _marked_systems() -> dict[str, tuple[System, Tree]]:
         planned_learning_blocks=10,
     )
     recurrent = _memory()
+    grouped_pqn = {
+        f"pqn_vdn_{sharing}_{normalization}": (
+            _grouped_pqn_system(sharing, normalization),
+            jnp.zeros((GAMES, 5, 512), jnp.float32),
+        )
+        for sharing in ("class", "none")
+        for normalization in pqn.PQN_NORMALIZATIONS
+    }
     return {
+        **grouped_pqn,
         "mappo_world": (
             make_ppo_system(_ppo_params("mappo"), spawn_frame="world"),
             recurrent,
@@ -416,6 +444,13 @@ def test_every_marked_system_reaches_its_own_step(
             strict=True,
         ):
             np.testing.assert_array_equal(left, right, err_msg=name)
+        assert jax.tree.structure(result.learning_outputs) == jax.tree.structure(
+            output.learning_outputs
+        ), name
+        chosen = jnp.take_along_axis(
+            result.probabilities, result.indices[..., None], -1
+        )
+        assert (chosen > 0).all(), name
 
 
 GREEDY_TWINS = {
@@ -463,13 +498,4 @@ def test_a_greedy_system_plays_its_twins_most_likely_legal_action(
 def test_historical_and_unbuilt_hooks_carry_no_step() -> None:
     schema_1 = make_ppo_system(_ppo_params("mappo"), actor_input_schema=1)
     assert oracle_step(schema_1.apply) is None
-    grouped_pqn = pqn.make_pqn_system(
-        pqn.initialize_pqn(
-            jax.random.key(6),
-            pqn=replace(pqn.DEFAULT_PQN_CONFIG, parameter_sharing="class"),
-            planned_learning_blocks=10,
-        ).network,
-        parameter_sharing="class",
-    )
-    assert oracle_step(grouped_pqn.apply) is None
     assert oracle_step(lambda: None) is None

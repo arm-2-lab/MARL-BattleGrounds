@@ -641,6 +641,8 @@ def test_changed_reward_child_refill_resume_and_learning(
         for line in (child.run_dir / "training_updates.jsonl").read_text().splitlines()
     ]
     assert rows and all(row["custom_reward_mean"] == 7.0 for row in rows)
+    if method == "qmix":
+        assert [row["replay_rows_per_lane"] for row in rows] == [1]
     assert all(row["shaping_mean"] == 0.0 for row in rows)
     before_resume = ends[child.run_dir]
     resumed = train(resume_from=child.final_checkpoint)
@@ -658,5 +660,11 @@ def test_changed_reward_child_refill_resume_and_learning(
         equal(next_boundary.recent, before_resume.recent)
     assert grandchild.completed_updates > child.completed_updates
     grandchild_end = ends[grandchild.run_dir]
+    if method == "qmix":
+        log = (grandchild.run_dir / "training_updates.jsonl").read_text()
+        last = json.loads(log.splitlines()[-1])
+        assert last["replay_rows_per_lane"] == 4
+        assert int(grandchild_end.replay.current_index) == 4
+        assert not bool(grandchild_end.replay.is_full)
     train(resume_from=grandchild.final_checkpoint)
     equal(ends[grandchild.run_dir], grandchild_end)

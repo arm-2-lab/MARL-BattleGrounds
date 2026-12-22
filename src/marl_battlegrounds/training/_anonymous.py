@@ -806,14 +806,22 @@ def _learner(details: Record) -> None:
         )
     hook = collection.get("actor_variables_at_step")
     if hook is not None:
-        fields = {"kind", "version", "eps_min", "eps_decay", "num_envs"}
-        hook = _keys(hook, fields, fields, "origin.collection.actor_variables_at_step")
-        _scalars(hook, set(), "origin.collection.actor_variables_at_step")
-        if hook["kind"] != "qmix_epsilon" or hook["version"] != 1:
-            raise ValueError(
-                "Anonymous export cannot classify "
-                "origin.collection.actor_variables_at_step"
-            )
+        path = "origin.collection.actor_variables_at_step"
+        # One of QMIX's two exploration rules: a continued run may set its own.
+        continued = _object(hook, path).get("kind") == "qmix_continuation_epsilon"
+        fields = {"kind", "version", "num_envs"} | (
+            {"rule"} if continued else {"eps_min", "eps_decay"}
+        )
+        hook = _keys(hook, fields, fields, path)
+        _scalars(hook, {"rule"}, path)
+        if continued:
+            fields = {"start", "value", "end", "duration"}
+            rule = _keys(hook["rule"], fields, fields, path + ".rule")
+            _numeric_tree(list(rule.values()), path + ".rule")
+        elif hook["kind"] != "qmix_epsilon":
+            raise ValueError(f"Anonymous export cannot classify {path}")
+        if hook["version"] != 1:
+            raise ValueError(f"Anonymous export cannot classify {path}")
     # schedule consists of the existing rounding owner's numeric report and one
     # fixed rule string. Unknown nested fields must not carry private metadata.
     schedule = _object(collection.get("schedule", {}), "origin.collection.schedule")

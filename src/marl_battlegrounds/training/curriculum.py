@@ -300,6 +300,11 @@ def make_training_schedule(
         through 95% thresholds, dropping the 100% capture that no later game can
         play. False keeps the 5% through 100% thresholds unchanged. Use True
         only together with a positive pinned opponent share in collection.
+        train() passes True for such a run and then replaces these thresholds
+        with its own capture targets (TrainConfig.history_capture_env_steps or
+        past_capture_interval; 5% through 100% by default), because it freezes
+        the first-update opponent separately. So only a caller that collects with
+        this schedule directly sees the round 1 capture.
     task : str, default="tdm"
         The run's mode name, one of TASK_NAMES. Every stage without its own
         score_threshold uses the mode's winning score from

@@ -1310,6 +1310,68 @@ def _schema_1_pqn_actor_apply(
     return apply
 
 
+def _grouped_pqn_step(
+    variables: PQNActorVariables,
+    memory: Array,
+    inputs: SystemInput,
+    keys: Array,
+    *,
+    input_scale: float,
+    spawn_frame_index: int,
+    parameter_sharing_index: int,
+    normalization_index: int,
+) -> _ActorStep:
+    """Run PQN's grouped actor once and keep its epsilon-greedy distribution.
+
+    Arguments are _apply_grouped_pqn_actor's (see there); this step gives exactly
+    the three grouped hooks' results. The distribution is _pqn_step's, and the
+    current-action oracle reads it for a fixed opponent with one network per class
+    or per agent. The returned memory is the next one.
+    """
+    features, mask, groups, flag = _grouped_actor_inputs(
+        inputs, _PARAMETER_SHARING[parameter_sharing_index], spawn_frame_index
+    )
+    next_memory, values = cast(
+        tuple[Array, Array],
+        PQNNetwork(
+            input_scale=input_scale,
+            normalization=PQN_NORMALIZATIONS[normalization_index],
+        ).apply(
+            _flax_variables(variables.network),
+            memory,
+            features[None],
+            inputs.episode_start[None],
+            inputs.valid[None],
+            inputs.active_mask[None],
+            actor_group=groups[None],
+            train=False,
+        ),
+    )
+    return _epsilon_greedy_step(
+        values[0], mask, keys, variables.epsilon, flag, next_memory
+    )._replace(learning_outputs=PQNLearningOutputs(memory))
+
+
+def _declare_grouped_pqn_step[Apply: Callable[..., object]](
+    apply: Apply, scale: float, frame: str, sharing: str, normalization: str
+) -> Apply:
+    """Attach _grouped_pqn_step, with a grouped hook's own settings, to that hook.
+
+    scale, frame, sharing and normalization are the checked host values the hook
+    was built with. Returns the same function object (see _declare_oracle_step).
+    """
+    return _declare_oracle_step(
+        apply,
+        functools.partial(
+            _grouped_pqn_step,
+            input_scale=scale,
+            spawn_frame_index=SPAWN_FRAMES.index(frame),
+            parameter_sharing_index=_PARAMETER_SHARING.index(sharing),
+            normalization_index=PQN_NORMALIZATIONS.index(normalization),
+        ),
+    )
+
+
 @functools.lru_cache(maxsize=32)
 def _grouped_pqn_actor_apply(
     scale: float, frame: str, sharing: str
@@ -1359,7 +1421,7 @@ def _grouped_pqn_actor_apply(
             learning_outputs=PQNLearningOutputs(memory),
         )
 
-    return apply
+    return _declare_grouped_pqn_step(apply, scale, frame, sharing, "batch_norm")
 
 
 def _apply_grouped_pqn_actor(
@@ -1496,7 +1558,7 @@ def _grouped_layer_norm_pqn_actor_apply(
             normalization_index=normalization_index,
         )
 
-    return apply
+    return _declare_grouped_pqn_step(apply, scale, frame, sharing, "layer_norm")
 
 
 @functools.lru_cache(maxsize=16)
@@ -1577,7 +1639,7 @@ def _grouped_all_layer_norm_pqn_actor_apply(
             normalization_index=normalization_index,
         )
 
-    return apply
+    return _declare_grouped_pqn_step(apply, scale, frame, sharing, "all_layer_norm")
 
 
 def make_pqn_system(

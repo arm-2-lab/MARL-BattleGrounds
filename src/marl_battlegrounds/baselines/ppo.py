@@ -4548,7 +4548,9 @@ default="mappo"
     ``"none"``, each actor parameter group averages only over the gradient groups
     that hold its own rows, then clips and applies its independent optimizer. A
     parameter group with no eligible actor sample stays unchanged. The all-empty
-    actor and critic branches separately skip their network and optimizer work.
+    actor and critic branches separately skip their network and optimizer work. So
+    a minibatch with no living learner leaves the whole actor unchanged, MIX's
+    gate included, even when its critic rows train the critic.
 
     Finite data, compatible parameter shapes and legal recorded actions are
     caller preconditions. Inputs remain unchanged. This supports jit with static

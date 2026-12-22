@@ -6,7 +6,9 @@ historical run is anonymous. An execution record saved before the matrix-product
 setting and the nvidia-cublas version existed still exports, and a checkpoint
 saved with an opt-in autotune cache exports cleanly with its digest and without
 local paths; an unknown compiler option or non-boolean early-launch compiler
-option refuses. No training update or scientific result is produced.
+option refuses. A continued QMIX run's own exploration rule exports; an unknown
+kind, version or field of that rule refuses. No training update or scientific
+result is produced.
 """
 
 from __future__ import annotations
@@ -256,6 +258,49 @@ def test_anonymous_checkpoint_actor_and_capture_preserve_real_payloads(
             "partner_members"
         ] == [member]
         assert _actor_bytes(relocated) == original_bytes
+
+
+@pytest.mark.parametrize("saved_family", ["qmix"], indirect=True)
+def test_anonymous_export_accepts_a_continued_runs_exploration_rule(
+    tmp_path: Path,
+    saved_family: tuple[Any, Any, dict[str, Any], dict[str, Any]],
+) -> None:
+    from marl_battlegrounds.training._continuation_schedules import (
+        ContinuationExploration,
+        LinearSchedule,
+    )
+
+    checkpoint, _ = _safe_checkpoint(tmp_path, saved_family)
+    original = checkpoints.read_checkpoint_details(checkpoint)
+    rule = ContinuationExploration(LinearSchedule(8, 0.4, 0.05, 40), 4).identity
+    name = "actor_variables_at_step"
+
+    def export(hook: dict[str, Any], folder: str) -> Path:
+        changed = copy.deepcopy(original)
+        changed["collection"][name] = hook
+        (checkpoint / "checkpoint_details.json").write_bytes(
+            checkpoints._json_bytes(_signed(changed))
+        )
+        return checkpoints.export_actor(
+            checkpoint, output_dir=tmp_path / folder, anonymous=True
+        )
+
+    actor = export(dict(rule), "review/actor")
+    origin = next((actor / "origin").glob("*/checkpoint_details.json"))
+    assert json.loads(origin.read_bytes())["collection"][name] == rule
+    schedule = cast(dict[str, Any], rule["rule"])
+    for hook, match in (
+        (rule | {"kind": "other"}, "unclassified|needs|classify"),
+        (rule | {"version": 2}, "cannot classify"),
+        (rule | {"note": "Ada Example"}, "unclassified field"),
+        (rule | {"num_envs": {"note": 1}}, "scalar"),
+        (rule | {"rule": schedule | {"note": 1}}, "unclassified field"),
+        (rule | {"rule": schedule | {"value": "Ada Example"}}, "numeric"),
+        ({k: v for k, v in rule.items() if k != "rule"}, "needs"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            export(hook, "refused/actor")
+        assert not (tmp_path / "refused").exists()
 
 
 def test_anonymous_admission_refuses_unknown_private_and_broken_origins(

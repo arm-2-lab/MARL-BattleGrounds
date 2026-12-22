@@ -1605,9 +1605,10 @@ def restore_checkpoint(
         keys are equality assertions; attempt/parent IDs usually are omitted.
     ppo : PPOConfig, default DEFAULT_PPO_CONFIG
         Matched numerical update settings for restored-boundary validation. Its
-        input scale, spawn frame, value-normalization setting and TarMAC's
-        messages and message_rounds must equal the checkpoint's, else restore
-        is refused before arrays are read. The default's frame is "left", so a
+        input scale, spawn frame, value-normalization setting, TarMAC's
+        messages and message_rounds, agent_specific_state, agent_model and
+        hypermarl (disabled counts as None) must equal the checkpoint's, else
+        restore is refused before arrays are read. The default's frame is "left", so a
         checkpoint trained in "world" needs the matching config passed here.
     method : {"mappo", "ippo", "ff_mappo", "ff_ippo", "happo", "tarmac", "qmix", \
 "pqn_vdn", "pqn_iql"}, default="mappo"
@@ -1781,6 +1782,13 @@ def restore_checkpoint(
             raise ValueError("Checkpoint messages differs from PPO settings")
         if _actor_message_rounds(details) != ppo.message_rounds:
             raise ValueError("Checkpoint message_rounds differs from PPO settings")
+        if (
+            _config_agent_specific_state(details["metadata"]["config"])
+            != ppo.agent_specific_state
+        ):
+            raise ValueError(
+                "Checkpoint agent_specific_state differs from PPO settings"
+            )
         if _actor_agent_model(details) != ppo.agent_model:
             raise ValueError("Checkpoint agent_model differs from PPO settings")
         expected_hyper = (
@@ -2406,6 +2414,15 @@ def export_system(
         legal action, and the choice is part of the inference identity. False
         writes no key, so every sampled export keeps its description. QMIX and
         PQN-VDN exports are always greedy and accept only False here.
+    agent_model : AgentModelConfig or None, default=None
+        PPO only (PPOConfig.agent_model): the agent model trained with the
+        actor, whose joined inputs the weights' layout must match. None writes
+        no key; a model is part of the description and the inference identity.
+    hypermarl : HyperMARLConfig or None, default=None
+        PPO only (PPOConfig.hypermarl): the generated-head settings used in
+        training, which the weights' layout must match. None or a disabled
+        config writes no key; an enabled one is part of the description and
+        the inference identity.
 
     Returns
     -------
@@ -2419,10 +2436,12 @@ def export_system(
     ValueError
         Variables, scale, frame or provenance are invalid (for PQN-VDN this
         includes a negative BatchNorm running variance), greedy is not a bool
-        or is True for a method other than PPO, or the destination
-        conflicts. Weights shaped for historical actor input schema 1 (5,164
-        features, saved before Red Zone) are refused with a message saying to
-        keep the original artifact, which load_system reads directly.
+        or is True for a method other than PPO, agent_model or an enabled
+        hypermarl is given for a method other than PPO, the weights differ
+        from the selected model schema, or the destination conflicts. Weights
+        shaped for historical actor input schema 1 (5,164 features, saved
+        before Red Zone) are refused with a message saying to keep the original
+        artifact, which load_system reads directly.
     OSError
         A required directory or payload cannot be read or written.
 

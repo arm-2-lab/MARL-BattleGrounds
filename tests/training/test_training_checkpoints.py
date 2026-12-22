@@ -48,10 +48,10 @@ Artifact relocation keeps historical exposure only with the same checked receipt
 and exact inference registration. Changed or missing receipts do not bypass checks.
 A carry saved before the reward component totals restores without migration. A
 reward's carry_steps counter is saved with the carry: a nonzero counter restores
-cleanly. Boundary finiteness and value-normalization admission run per-leaf
-without compiling a monolithic graph over large frozen pools, while still
-rejecting NaN, Inf, and invalid normalization statistics.
-exactly into a template whose counter is zero, as a resume does.
+exactly into a template whose counter is zero, as a resume does. Boundary
+finiteness and value-normalization admission run per-leaf without compiling a
+monolithic graph over large frozen pools, while still rejecting NaN, Inf, and
+invalid normalization statistics.
 """
 
 from __future__ import annotations
@@ -1013,6 +1013,34 @@ def test_learner_scale_load_and_config_mismatch_before_restore(
         )
     assert _files(tmp_path) == before
     assert not (tmp_path / "checkpoint_recovery.json").exists()
+
+
+def test_a_critic_view_mismatch_names_its_setting_before_restore(
+    context: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    collection, state = context
+    metadata = _metadata()
+    writer = _writer(tmp_path, collection, metadata)
+    try:
+        path = save_checkpoint(
+            tmp_path, collection, state, metadata=metadata, writer=writer, ppo=PPO
+        )
+    finally:
+        if writer is not None:
+            writer.close()
+
+    def forbidden_restore(*args: object, **kwargs: object) -> None:
+        pytest.fail("A critic mismatch must reject before restoring arrays")
+
+    monkeypatch.setattr(checkpoints, "_restore_arrays", forbidden_restore)
+    with pytest.raises(ValueError, match="agent_specific_state differs from PPO"):
+        restore_checkpoint(
+            path,
+            collection,
+            state,
+            expected_metadata=_expected(metadata),
+            ppo=replace(PPO, agent_specific_state=True),
+        )
 
 
 @pytest.mark.parametrize(
