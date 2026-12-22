@@ -11,7 +11,7 @@ the settings, overrides and studies these commands use.
 | [`findings.md`](findings.md) | The five experiments that run as Hydra stages: method, results, limits |
 | [`results/`](results/) | The result tables those write-ups cite |
 | [`hyperparameter_search/`](hyperparameter_search/) | The search's frozen declarations (never edited) |
-| `prepare.py`, `train.py`, `select.py`, `analyze.py` | Launchers for the search's protocol, training, selection and analysis |
+| `prepare.py`, `train.py`, `select_checkpoints.py`, `analyze.py` | Launchers for the search's protocol, training, selection and analysis |
 
 Install the `training` and `hydra` extras. Every launcher prints its settings
 without starting work: `python scripts/paper_experiments/train.py --help`.
