@@ -696,8 +696,11 @@ class PPOMinibatch(NamedTuple):
         Separate float32 (G,T,E,5,F) inputs with their respective feature widths.
         G is gradient groups, T is time and E is selected games per group.
         Feedforward inputs instead have (G,Q,5,F), with Q selected time/game rows.
-        FF-MAPPO also accepts compact critic features (G,Q,F): its network runs
-        once per game row, then shares the prediction across five actor losses.
+        A centralized critic also accepts compact physical features, one row per
+        game. FF-MAPPO's (G,Q,F) network runs once per game row, then shares the
+        prediction across five actor losses. A recurrent critic's first layer
+        runs once per (G,T,E,F) row, then its output serves the game's five
+        critic rows, each with its own memory.
         With PPOConfig.agent_specific_state, a centralized critic instead reads
         compact physical features ((G,T,E,F) or (G,Q,F), one row per game) and
         actor_features as each row's own view, so every actor row gets its own
@@ -1779,10 +1782,10 @@ def tarmac_sender_mask(inputs: SystemInput) -> Array:
 class RecurrentValueNet(nn.Module):
     """Apply the separate donor critic to physical or permitted local features.
 
-    Carry and masks follow RecurrentActor. Features use (T,E,5,F), normally a
-    temporary broadcast of one physical view per game for MAPPO (920 values in
-    Team Deathmatch, 973 in other modes), or
-    each actor's 5165-value permitted view for IPPO. An agent-specific MAPPO
+    Carry and masks follow RecurrentActor. Features are (T,E,F), one physical view
+    per game for MAPPO (920 values in Team Deathmatch, 973 in other modes), or
+    (T,E,5,F), each actor's 5165-value permitted view for IPPO. The first layer
+    reads a physical view once per game. An agent-specific MAPPO
     critic (PPOConfig.agent_specific_state) reads both: the physical view and,
     through own_view, each actor's own permitted view. Output values
     have shape (T,E,5). This module is never part of the actor-producing System.
@@ -1814,7 +1817,9 @@ class RecurrentValueNet(nn.Module):
         carry : Array
             Float32 (E,5,128) critic memory before the sequence.
         features : Array
-            Float32 (T,E,5,F) critic features (or (T,E,F) with ``own_view``).
+            Float32 (T,E,5,F) critic features, or (T,E,F) with one row per game.
+            One row's first-layer output serves all five of the game's critic
+            rows, plus each row's own part with ``own_view``.
         resets, valid : Array
             Boolean (T,E,5) episode-start and valid-decision flags.
         own_view : Array or None, default=None
@@ -1852,6 +1857,10 @@ class RecurrentValueNet(nn.Module):
             if own_view is not None and own_view.shape[-1] == ACTOR_FEATURE_SIZE:
                 own_view = strip_identity_columns(own_view, active_hyper.strip_slices)
         embedding = MLPTorso(name="pre_torso")(features, own_view)
+        if embedding.ndim == valid.ndim:
+            embedding = jnp.broadcast_to(
+                embedding[..., None, :], (*valid.shape, embedding.shape[-1])
+            )
         carry, embedding = ScannedRNN()(carry, (embedding, resets, valid))
         if active_hyper is not None:
             if class_ids is None:
@@ -3802,11 +3811,11 @@ def critic_values(
     params : PyTree
         Critic-only Flax variable tree with the matching feature width.
     memory : Array
-        Float32 (B,5,128) critic memory before the sequence.
+        Float32 (B,5,128) critic memory before the sequence. A game's five rows
+        are equal copies, so the function reads slot 0's.
     features : Array
         Float32 (T,B,F_S) versioned physical-state features (F_S is 920 in Team
-        Deathmatch, 973 in other modes). Store one row per game; the function
-        broadcasts to actor rows only during this call.
+        Deathmatch, 973 in other modes), one row per game.
     episode_start : Array
         Boolean (T,B) resets before decisions. Death and respawn are not resets.
     valid : Array
@@ -3861,20 +3870,29 @@ def _critic_network_values(
     hypermarl: HyperMARLConfig | None = None,
     class_ids: Array | None = None,
 ) -> tuple[Array, Array]:
-    """Read exact network outputs once for raw values and frozen clipping anchors."""
-    shape = (*features.shape[:-1], 5)
-    expanded = jnp.broadcast_to(features[..., None, :], (*shape, features.shape[-1]))
-    return cast(
+    """Read exact network outputs once for raw values and frozen clipping anchors.
+
+    A game's five critic rows differ only in the model's ``joined`` blocks or in
+    HyperMARL's class weights. Without either, slot 0's memory stands for the game:
+    the network runs once per game, and its memory and values are copied to all five
+    slots.
+    """
+    rows = 5 if joined or hypermarl is not None else 1
+    shape = (*features.shape[:-1], rows)
+    final, values = cast(
         tuple[Array, Array],
         RecurrentValueNet(input_scale=input_scale, hypermarl=hypermarl).apply(
             params,
-            memory,
-            expanded,
+            memory[:, :rows],
+            features,
             jnp.broadcast_to(episode_start[..., None], shape),
             jnp.broadcast_to(valid[..., None], shape),
             joined=joined,
             class_ids=class_ids,
         ),
+    )
+    return jnp.broadcast_to(final, memory.shape), jnp.broadcast_to(
+        values, (*values.shape[:-1], 5)
     )
 
 
@@ -4430,6 +4448,10 @@ def _joint_recurrent_loss_with_metrics(
     ``actor_loss`` with respect to ``actor_params`` and
     ``value_coefficient * value_loss`` with respect to ``critic_params`` while
     fusing both recurrent scans into one batched scan.
+
+    Compact critic features ``(T, E, F)`` hold one row per game, so the critic's
+    layer before the scan runs once per game and its output is copied to the five
+    actor rows. From the scan on, every row keeps its own critic memory.
     """
     actor_params, critic_params = both_params
     scale = _input_scale(config.input_scale)
@@ -4442,6 +4464,8 @@ def _joint_recurrent_loss_with_metrics(
     c_emb = cast(
         Array, MLPTorso().apply({"params": c_p["pre_torso"]}, critic_in, own_view)
     )
+    if c_emb.ndim < a_emb.ndim:
+        c_emb = jnp.broadcast_to(c_emb[..., None, :], a_emb.shape)
     a_seq, c_seq = _joint_hoisted_gru_scan(
         a_p["ScannedRNN_0"]["GRUCell_1"],
         c_p["ScannedRNN_0"]["GRUCell_1"],
@@ -5374,19 +5398,9 @@ default="mappo"
             features = features * scale
         critic = features
         if batch.training_state is not None:
-            physical = pick(batch.training_state)
+            critic = pick(batch.training_state)
             if scale != 1.0:
-                physical = physical * scale
-            # An agent-specific critic projects the physical view once per game
-            # and broadcasts the projection, so it takes the compact view.
-            critic = (
-                jnp.broadcast_to(
-                    physical[..., None, :],
-                    (*features.shape[:-1], physical.shape[-1]),
-                )
-                if recurrent and not config.agent_specific_state
-                else physical
-            )
+                critic = critic * scale
         lane_shape = features.shape[:-1]
         valid = jnp.broadcast_to(pick(batch.valid)[..., None], lane_shape)
         starts = jnp.broadcast_to(pick(batch.episode_start)[..., None], lane_shape)
