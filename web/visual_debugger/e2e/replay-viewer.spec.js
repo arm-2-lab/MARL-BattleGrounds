@@ -2116,6 +2116,9 @@ test("one replay transport trajectory keeps static seeks, playback, rates, and r
   await expectReplayFrameIndex(page, 0);
   await clickReplayCommand(page, "#replay-next-button");
   await expectReplayFrameIndex(page, 1);
+  // The +1 step plays its tick. Play pressed before it ends finishes that tick and
+  // moves on, so wait for the paused still first.
+  await expectReplayChoreographySettled(page);
 
   // Play this step at the slowest speed, as the recipient-dwell test does: the
   // checks between Play and Pause must finish before tick 1's beat ends, and at
