@@ -35,7 +35,7 @@ paired games.
 | --- | --- | --- |
 | Training | 0-41 | Training games, drawn uniformly |
 | Validation | 42, 43, 44, 46 | Choosing checkpoints and recipes |
-| Test | 47-51 | Final assessment only; nothing is chosen here |
+| Test | 47-51 | Final assessment; settings and checkpoints are picked on the validation maps |
 
 Map 45 (Split Push) is left out of validation. On it the scripted opponents'
 pathing fails, and wins there come from that failure rather than from play.
