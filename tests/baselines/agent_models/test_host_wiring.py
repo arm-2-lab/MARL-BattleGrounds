@@ -1,30 +1,29 @@
 """Host-wiring verification tests for POAM, BM-POAM, HyperMARL, and MIX.
 
-Verifies the unified Checkpoint 2 host integration contracts across MARL-BGs
-NAHT PPO hosts:
+Verifies how the optional agent-modeling methods join the PPO learners:
 1. Pure-core import isolation (zero ``marl_battlegrounds.core`` imports across
-   all nine pure-JAX core modules, zero dormant LIAM/MeLIBA/OMG entries).
-2. Public API config surface (zero new ``TrainConfig`` fields; all rival configs
+   all nine pure-JAX core modules, no entry for a method that is not here).
+2. Public API config surface (zero new ``TrainConfig`` fields; all their configs
    live on ``PPOConfig``, are omitted from ``saved_settings`` when ``None``,
    round-trip through JSON, allow ``learner_slots`` + ``partners``, and enforce
    ``critic_use_uncontrolled=True`` for SM-POAM).
 3. Observation target encoding (1,480-d), ``mirror_observation`` involution and
-   single-owner equivalence with ``mirror_actor_input``, and Safeguard 1
+   single-owner equivalence with ``mirror_actor_input``, and
    ``encode_class_capabilities`` + ``tdm_hypermarl_strip_slices``.
 4. End-to-end ``init_learner -> collect_rollout -> update_learner ->
    validate_learner -> export_system -> load_system`` and ``sampling_evidence``
-   (sampled and greedy) for all four rivals, including dynamic ``learner_slots``
+   (sampled and greedy) for all four methods, including dynamic ``learner_slots``
    with frozen partners, plus format-1 portable export refusals.
-5. Structural bit-for-bit identity and compiled-HLO absence for Switches #1
-   (``POAM``), #2 (``BM-POAM``), and #7 (``MIX``).
-6. Numeric ``float64`` Switch #3 (``HyperMARL -> POAM`` via frozen dense
+5. Structural bit-for-bit identity and compiled-HLO absence when a method is off:
+   ``POAM``, ``BM-POAM`` and ``MIX``.
+6. Numeric ``float64`` reduction (``HyperMARL -> POAM`` via frozen dense
    hypernetwork parameters with ``strip_slices=()``) plus planted-mutation
    sensitivity, and strict ``0.0`` gradient/forward decoupling on TDM
    ``strip_slices = ((6, 12), (1475, 1480))``.
 7. Gradient boundaries: ``MIX`` live ``MixGate`` policy+critic gradients under
    dynamic ``learner_slots`` masking.
 8. Mirrored-game symmetry and execution negative controls across
-   all four rivals.
+   all four methods.
 9. Custom ``GameSizes``, ``feature_size``, and ``rows`` row-builder hooks on
    ``hosts.make_agent_model``, ``hosts.init_model``, and ``hosts.update_model``.
    A look-ahead model keeps the right encoder memory whether or not its first update
@@ -502,7 +501,7 @@ def test_switches_1_2_7_bit_identical_and_hlo_absent() -> None:
     disabled_bm = _small_ppo(bm_poam=BMPOAMConfig(truncated_td_lambda=False))
     disabled_hyper = _small_ppo(hypermarl=HyperMARLConfig(enabled=False))
 
-    # Switches #1/#7: base_ppo == disabled_bm == disabled_hyper bit-for-bit
+    # Everything off: base_ppo == disabled_bm == disabled_hyper bit-for-bit
     col0, st0 = init_learner(
         schedule=schedule, seed=5, prepared=prepared, ppo=base_ppo, method="ippo"
     )
@@ -546,7 +545,7 @@ def test_switches_1_2_7_bit_identical_and_hlo_absent() -> None:
     ):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 
-    # Compiled HLO absence for base PPO (none of the rival symbols appear)
+    # Compiled HLO absence for base PPO (none of the optional methods' symbols appear)
     batch0, _ = build_ppo_batch(st0, r0, ppo=base_ppo, method="ippo")
     ppo_st0 = initialize_ppo(jax.random.key(5), base_ppo, method="ippo")
 
@@ -1559,7 +1558,7 @@ def test_continuation_schedule_accepts_ppo_overrides_for_all_naht_rivals() -> No
         resolve_learner_continuation,
     )
 
-    rivals = [
+    methods = [
         _small_ppo(agent_model=POAMConfig(ed_hidden_dim=16, embed_dim=8)),
         _small_ppo(
             agent_model=MIXConfig(
@@ -1578,7 +1577,7 @@ def test_continuation_schedule_accepts_ppo_overrides_for_all_naht_rivals() -> No
             hypermarl=HyperMARLConfig(enabled=True, hypernet_hidden_dims=(16,)),
         ),
     ]
-    for cfg in rivals:
+    for cfg in methods:
         rec = resolve_learner_continuation(
             method="ippo",
             settings=saved_settings(cfg),

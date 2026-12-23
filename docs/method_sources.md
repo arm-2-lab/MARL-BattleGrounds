@@ -24,6 +24,18 @@ for module in (ppo, qmix, pqn):
 | axiomatic-rl-naht (BM-POAM) | `929ada56a62ea630b8d4f2d14cee3481568af97e` | Apache 2.0 | `baselines/agent_models/bm_poam.py` | BM-POAM and SM-POAM |
 | HyperMARL | `fffcae6a8714d155899a34d789ce597c16404e36` | Apache 2.0 | `baselines/agent_models/hypermarl.py` | HyperMARL |
 
+POAM, MIX, BM-POAM, SM-POAM and HyperMARL are optional parts of the PPO methods, off by default:
+
+```python
+from marl_battlegrounds import training
+from marl_battlegrounds.baselines.agent_models import POAMConfig
+from marl_battlegrounds.baselines.config import PPOConfig
+config = training.TrainConfig(method="mappo", ppo=PPOConfig(agent_model=POAMConfig()))
+```
+
+The other settings are `agent_model=MIXConfig()`, `bm_poam=BMPOAMConfig()` and `hypermarl=HyperMARLConfig(enabled=True)`, from the
+same module.
+
 Three learners have no donor file. We wrote them ourselves:
 
 | Learner | Written From | Our File | Checked Against |
