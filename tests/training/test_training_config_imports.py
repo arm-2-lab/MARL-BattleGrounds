@@ -23,7 +23,7 @@ resolves to 0.0, saves its task and depth and reads back equal, while a "ctf"
 depth of 5.0 or the score-threshold curriculum is refused. Learner slot
 shares are saved as slots-and-weight rows with sorted subsets and read back
 equal; one subset is fixed slots, and bad rows, slots and shares are refused. The 42
-settings of version 1.0.4 keep their order, with newer settings after them.
+settings of version 1.1.0 keep their order, with newer settings after them.
 """
 
 import json

@@ -269,7 +269,7 @@ An entry made with 1.0.3 still runs 1.0.3's tools, because its `uv.lock` pins
 1.0.3. Its `entry check` names the old rule numbers. Its `entry submit` opens the
 new form with your repository and commit filled in, but also prints notes about
 team members, an entry type and agreements, which no longer apply. To get the
-new tools, change `==1.0.3` to `==1.0.4` on both marl-battlegrounds lines in
+new tools, change `==1.0.3` to `==1.1.0` on both marl-battlegrounds lines in
 `pyproject.toml`, then run `uv lock` and commit both files.
 
 ### How We Run and Score
