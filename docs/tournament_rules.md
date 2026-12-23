@@ -45,8 +45,7 @@ unclear.
 
 ## Execution and Teammate Messages
 
-The leaderboard's What Each Entry Cost table shows how each entry runs, in two
-columns.
+The leaderboard shows how each entry runs, in two columns.
 
 **Execution.** Decentralized: the program decides for each agent separately,
 using only that agent's view (which includes what its teammates see), its own
