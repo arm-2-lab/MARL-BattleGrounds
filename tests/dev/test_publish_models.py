@@ -314,10 +314,9 @@ def test_build_writes_index_config_records_and_card(
         "jax",
         "team-deathmatch",
     }
-    assert [
-        (result.metric_type, result.metric_value) for result in data.eval_results or ()
-    ] == [("elo", 1300)]
     text = card.text
+    assert not data.eval_results and "Elo" not in text
+    assert f"Place 4 of 2 in the [Season 0 table]({publish.SEASON_0_TABLE_URL})" in text
     other = next(choice for choice in publish.SAME_GAMES if choice != same_games)
     assert publish.SAME_GAMES[same_games] in text
     assert publish.SAME_GAMES[other] not in text
@@ -736,12 +735,14 @@ def test_cards_cite_the_paper_and_take_its_arxiv_number(paper_readme: Path) -> N
 def test_cards_say_how_the_models_run(paper_readme: Path) -> None:
     citation = publish.paper_citation(paper_readme.read_text())
     org = publish.org_card([], citation)
-    models = f"{publish.ORG_EXECUTION}\n{publish.TEN_RUNS}\n## Use a Season 0"
+    assert f"{publish.LEADERBOARD}\n## The Season 0 Starter Set\n" in org
+    models = f"{publish.ORG_EXECUTION}\n## Use a Season 0"
+    assert f"[Season 0 table]({publish.SEASON_0_TABLE_URL})" in org
     assert f"{publish.DATASET_URL}).\n\n{models}" in org
-    assert publish.TEN_RUNS.count("/tdm-baselines-") == 9
+    assert publish.LEADERBOARD.count("/tdm-baselines-") == 9
     dataset = publish.dataset_card(7_200, [47, 48], ["opponent-a"], citation)
     assert (
-        "and the training opponents.\n" + publish.DATASET_EXECUTION + "\nEach model"
+        "with the current leaderboard's.\n" + publish.DATASET_EXECUTION + "\nEach model"
     ) in dataset
     assert "different JAX plays these models but not the same games.\n" in dataset
 

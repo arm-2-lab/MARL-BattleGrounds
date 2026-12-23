@@ -113,7 +113,6 @@ from typing import Literal, cast
 
 from huggingface_hub import (
     DatasetCardData,
-    EvalResult,
     HfApi,
     ModelCardData,
     get_token,
@@ -162,39 +161,50 @@ DATASET_EXECUTION = (
     "All nine teams, and every training opponent, are decentralized and send no\n"
     f"teammate messages ([leaderboard definitions]({DEFINITIONS_URL})).\n"
 )
-TEN_RUNS = f"""\
-## Ten Training Runs of Nine Methods
+# The 90-team tournament's result: the nine methods by Elo, tied where their
+# intervals overlap.
+LEADERBOARD = f"""\
+## Leaderboard
 
-We trained nine methods ten times each on Team Deathmatch. Each repository
-holds the ten runs of one method. Use them as opponents, teammates or starting
-points for your own training; each card shows how to load a team.
+We trained nine methods ten times each on Team Deathmatch (TDM). All 90 teams
+then played one another on the held-out test maps 47 to 51, 100 games a pair.
 
-| Method | Teammate Messages |
-|---|---|
-| [Recurrent IPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-ippo) | None |
-| [Recurrent MAPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-mappo) | None |
-| [Feedforward IPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-ippo) | None |
-| [Feedforward MAPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-mappo) | None |
-| [HAPPO](https://huggingface.co/{ORG}/tdm-baselines-happo) | None |
-| [TarMAC](https://huggingface.co/{ORG}/tdm-baselines-tarmac) | Next tick |
-| [QMIX](https://huggingface.co/{ORG}/tdm-baselines-qmix) | None |
-| [PQN-VDN](https://huggingface.co/{ORG}/tdm-baselines-pqn-vdn) | None |
-| [PQN-IQL](https://huggingface.co/{ORG}/tdm-baselines-pqn-iql) | None |
+| Place | Method | Elo (95% Interval) | Point Margin | Teammate Messages |
+|---|---|---:|---:|---|
+| 1 | [TarMAC](https://huggingface.co/{ORG}/tdm-baselines-tarmac) | 1,536 (1,444 to 1,597) | 4.9 | Next tick |
+| 2 | [HAPPO](https://huggingface.co/{ORG}/tdm-baselines-happo) | 1,319 (1,268 to 1,349) | 2.3 | None |
+| 3 to 9 (tie) | [Recurrent IPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-ippo) | 1,158 (1,093 to 1,231) | 0.2 | None |
+| 3 to 9 (tie) | [Feedforward IPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-ippo) | 1,157 (1,067 to 1,196) | 0.1 | None |
+| 3 to 9 (tie) | [QMIX](https://huggingface.co/{ORG}/tdm-baselines-qmix) | 1,157 (1,108 to 1,227) | -0.6 | None |
+| 3 to 9 (tie) | [Feedforward MAPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-mappo) | 1,155 (1,100 to 1,202) | 0.3 | None |
+| 3 to 9 (tie) | [PQN-VDN](https://huggingface.co/{ORG}/tdm-baselines-pqn-vdn) | 1,143 (1,047 to 1,245) | -3.1 | None |
+| 3 to 9 (tie) | [Recurrent MAPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-mappo) | 1,136 (1,031 to 1,215) | -0.1 | None |
+| 3 to 9 (tie) | [PQN-IQL](https://huggingface.co/{ORG}/tdm-baselines-pqn-iql) | 1,101 (1,087 to 1,114) | -3.0 | None |
+
+Elo ranks the table, and the average team has 1,200. Point margin is the points
+a team scores minus the points it gives up, per game. Both are averages over the
+middle six of a method's ten runs, and the interval is over runs. Places 3 to 9
+are a tie, because their intervals overlap.
+
+Each repository holds all ten runs of one method. Use them as opponents,
+teammates or starting points for your own training; each card gives every run's
+Elo and shows how to load a team.
 """  # noqa: E501
 ORG_EXECUTION = f"""\
-The Season 0 models and the three scripted bots are decentralized and send no
-teammate messages. Decentralized: the program decides for each agent
-separately, using only that agent's view (which includes what its teammates
-see), its own memory and the messages sent to it. Centralized: one program
-picks all five actions together, so on the same tick it can also use each
-teammate's memory and the actions it picks for them. Every model's card says
-which it is and whether its agents send messages. The leaderboard shows both
-facts in its
+## How the Models Run
+
+Every model here is decentralized: it decides for each agent separately, using
+only that agent's view (which includes what its teammates see), its own memory
+and the messages sent to it. A centralized model would pick all five actions
+together, so on the same tick it could also use each teammate's memory and
+actions. Only TarMAC's agents send messages; a teammate hears them on the next
+tick. The rules define both in the
 [Execution and Teammate Messages columns]({DEFINITIONS_URL}).
 """
 # The day the clean copy replaced every released file, once (see clean).
 RE_RELEASE_DAY = "10 October 2026"
 DATASET_URL = f"https://huggingface.co/datasets/{ORG}/{DATASET_REPO}"
+SEASON_0_TABLE_URL = f"{DATASET_URL}/blob/main/season-0-ratings/RESULTS.md"
 PORTABLE_FORMAT = "marl-bgs-portable-model"
 FILE_FORMAT = "portable-model-1"
 SEASON = 0
@@ -623,10 +633,6 @@ class Entrant:
         Season 0 rank, 1 being best.
     field : int
         Number of Season 0 entrants.
-    elo, elo_low, elo_high : float
-        Season 0 Elo and its 95% interval.
-    tier : str
-        Season 0 tier, such as ``"Platinum 4"``.
     """
 
     entrant: str
@@ -637,10 +643,6 @@ class Entrant:
     folder_name: str
     rank: int
     field: int
-    elo: float
-    elo_low: float
-    elo_high: float
-    tier: str
 
 
 def step_text(step: int) -> str:
@@ -997,10 +999,6 @@ def read_entrant(ratings: Path, case: str) -> Entrant:
         folder_name=PurePosixPath(row["reference"]).name,
         rank=int(row["rank"]),
         field=len(rows),
-        elo=float(row["elo"]),
-        elo_low=float(row["elo_ci_low"]),
-        elo_high=float(row["elo_ci_high"]),
-        tier=row["tier"],
     )
 
 
@@ -1305,17 +1303,6 @@ def model_card(
             *([f"arxiv:{citation[1]}"] if citation[1] else []),
         ],
         model_name=model.repo,
-        eval_results=[
-            EvalResult(
-                task_type="reinforcement-learning",
-                task_name="Team Deathmatch",
-                dataset_type=f"{ORG}/{DATASET_REPO}",
-                dataset_name="TDM Season 0",
-                metric_type="elo",
-                metric_value=round(entrant.elo),
-                metric_name="Season 0 Elo",
-            )
-        ],
     ).to_yaml()
     games = _numbers_text(panel.games)
     return f"""---
@@ -1335,9 +1322,7 @@ records.
 - **Training Seed:** {entrant.seed}
 - **Saves:** {len(steps):,}, from step {first:,} to step {last:,}
 - **Season 0 Save:** Step {entrant.step:,} (`models/{model_file_name(entrant.step)}`)
-- **Season 0 Rank:** {entrant.rank} of {entrant.field}
-- **Season 0 Elo:** {round(entrant.elo):,} (95% interval {round(entrant.elo_low):,} \
-to {round(entrant.elo_high):,}), tier {entrant.tier}
+- **Season 0 Results:** Place {entrant.rank} of {entrant.field} in the [Season 0 table]({SEASON_0_TABLE_URL})
 
 A step is one environment transition: one game moving forward one tick.
 
@@ -1666,7 +1651,8 @@ Season 0 of Team Deathmatch in [MARL-BattleGrounds]({CODE_URL}) (MARL-BGs) was
 a round robin of nine teams: six trained models and the three scripted bots
 TDM-Alpha, TDM-Beta and TDM-Gamma, which ship inside the package. They played
 {games:,} games on test maps {_numbers_text(maps)}. This dataset holds every game,
-the ratings, the original save folders and the training opponents.
+the ratings, the original save folders and the training opponents. Season 0's
+Elos have their own scale, so do not compare them with the current leaderboard's.
 {DATASET_EXECUTION}
 Each model comes from a training run of about 250 million game steps.
 
@@ -1836,21 +1822,12 @@ class OrgRow:
         Repository name inside the organization.
     label : str
         The model's display name, such as ``"Recurrent IPPO"``.
-    rank : int
-        Season 0 rank (1 is the top).
-    elo : float
-        Season 0 Elo.
-    tier : str
-        Season 0 tier, such as ``"Gold 3"``.
     saves : int
         Number of released saves (rows of ``steps.csv``).
     """
 
     repo: str
     label: str
-    rank: int
-    elo: float
-    tier: str
     saves: int
 
 
@@ -1880,7 +1857,7 @@ def org_rows(release: Path) -> list[OrgRow]:
             entrants = {row["entrant"]: row for row in csv.DictReader(file)}
         with (dataset / "season-0-ratings/ratings.csv").open(newline="") as file:
             ratings = {row["entrant"]: row for row in csv.DictReader(file)}
-        rows: list[OrgRow] = []
+        rows: list[tuple[int, OrgRow]] = []
         for model in MODELS:
             with (release / model.repo / "steps.csv").open(newline="") as file:
                 saves = sum(1 for _ in csv.DictReader(file))
@@ -1890,21 +1867,13 @@ def org_rows(release: Path) -> list[OrgRow]:
                 if row["released_name"].startswith(f"{ORG}/{model.repo}@")
             )
             rating = ratings[entrant]
-            rows.append(
-                OrgRow(
-                    model.repo,
-                    rating["label"],
-                    int(rating["rank"]),
-                    float(rating["elo"]),
-                    rating["tier"],
-                    saves,
-                )
-            )
+            row = OrgRow(model.repo, rating["label"], saves)
+            rows.append((int(rating["rank"]), row))
     except (OSError, KeyError, StopIteration, ValueError) as error:
         raise PublishError(
             f"Cannot read the card table from {release}: {error}"
         ) from error
-    return sorted(rows, key=lambda row: row.rank)
+    return [row for _, row in sorted(rows, key=lambda pair: pair[0])]
 
 
 def org_card(rows: Sequence[OrgRow], citation: tuple[str, str | None]) -> str:
@@ -1923,9 +1892,9 @@ def org_card(rows: Sequence[OrgRow], citation: tuple[str, str | None]) -> str:
         Space YAML metadata (static SDK), then the card in plain English: the
         tagline, the arXiv badge (when ``citation`` has an arXiv id), what
         MARL-BGs is (its opening follows the repository README's), the game
-        and its classes, what wins and what its leaderboard rewards, the models
-        with their Season 0 results, how they run (ORG_EXECUTION), the
-        one-line names, three lines of code,
+        and its classes, what wins and what its leaderboard rewards, the nine
+        methods by Elo (LEADERBOARD), the Season 0 starter set, how the models
+        run (ORG_EXECUTION), the one-line names, three lines of code,
         who may enter the leaderboard, links, the citation and the contact.
         Hugging Face shows this file as the organization card when the Space
         has no ``index.html``.
@@ -1939,8 +1908,7 @@ def org_card(rows: Sequence[OrgRow], citation: tuple[str, str | None]) -> str:
         else ""
     )
     table = "\n".join(
-        f"| [{row.label}](https://huggingface.co/{ORG}/{row.repo}) | {row.rank} | "
-        f"{round(row.elo):,} | {row.tier} | {row.saves:,} |"
+        f"| [{row.label}](https://huggingface.co/{ORG}/{row.repo}) | {row.saves:,} |"
         for row in rows
     )
     return f"""---
@@ -1965,27 +1933,26 @@ Each class is built to help allies and counter enemies, so the game is designed
 to reward the team that best coordinates its specialists, not the team with the
 best individual agents.
 
-Every entry on its [leaderboard]({RULES_URL}) gets the same budget on the same
-machine, so the leaderboard rewards methods that are efficient in both samples
-and compute.
+Every method sent to its [leaderboard]({RULES_URL}) is trained with the same
+budget on the same machine, so the leaderboard rewards methods that are
+efficient in both samples and compute.
 
-## The Season 0 Models
+{LEADERBOARD}
+## The Season 0 Starter Set
 
-Each repository holds one trained Team Deathmatch (TDM) model: a portable JAX
-file for every save up to 250 million steps, `steps.csv` (one row per save, with
-its validation result where one exists) and the training records. Use them as
-opponents, teammates or starting points for your own training.
+Six earlier TDM models, one training run each. They load by name in three lines,
+and our training runs use their saves as opponents. Each repository holds a
+portable JAX file for every save up to 250 million steps, `steps.csv` (one row
+per save, with its validation result where one exists) and the training records.
 
-| Model | Season 0 Rank | Elo | Tier | Saves |
-|---|---|---|---|---|
+| Model | Saves |
+|---|---:|
 {table}
 
-The scripted bots TDM-Alpha, TDM-Beta and TDM-Gamma ship inside the package and
-complete the nine systems in the Season 0 table. Every game, rating
-and original save folder is in the dataset [{ORG}/{DATASET_REPO}]({DATASET_URL}).
+Their own tournament is the [Season 0 table]({SEASON_0_TABLE_URL}). Every game
+is in the same dataset, [{ORG}/{DATASET_REPO}]({DATASET_URL}).
 
 {ORG_EXECUTION}
-{TEN_RUNS}
 ## Use a Season 0 Model in Three Lines
 
 ```bash
@@ -2009,12 +1976,10 @@ and commit, so a resumed run loads the same file.
 
 Any method that runs as pure JAX and exports to our portable model file may
 enter, not only MARL: learned, scripted, search-based, hybrid or built on a
-language model. Each entry plays the nine
-systems in the current table and takes the lowest one's place if its Elo is
-higher, so the
-benchmark gets harder as entries improve. Every entrant and its
+language model. Every entrant and its
 saved models are released here with its season's table, so the opponent pool
-keeps growing. The [rules]({RULES_URL}) give each season's dates, and the
+keeps growing. The [rules]({RULES_URL}) say whom an entry
+plays, how it joins and when each season closes, and the
 [README]({CODE_URL}#leaderboard) shows how to enter.
 
 ## Links
