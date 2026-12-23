@@ -287,9 +287,10 @@ table. Every season's table, games and entrants are on Hugging Face.
 **The Nine Methods.** Season 1 starts with our nine baselines. Each was trained
 ten times, and each row of the table is one method. Its Elo is the
 interquartile mean of its ten teams' Elos, with a 95% interval over the ten
-runs, and its point margin stands beside it. The two can order close methods
-differently, because many games are draws: Elo counts who won, and margin
-counts by how much. An entry is one run, so its row says so.
+runs. Its point margin, beside it, is the interquartile mean of the ten teams'
+margins. The two can order close methods differently, because many games are
+draws: Elo counts who won, and margin counts by how much. An entry is one run,
+so its row says so.
 
 **The Season 0 Starter Set.** Six earlier baselines, one run each, and three
 scripted bots were the first opponents we released. They are not on the
