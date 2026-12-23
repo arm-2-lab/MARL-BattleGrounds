@@ -86,7 +86,7 @@ for _ in range(50):
     observation, state = env.reset_done(reset_key, state)  # restart finished games
 ```
 
-On one RTX 5090 with 1,024 parallel 5v5 games, the simulator alone runs 50,416 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
+On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 919,692 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
 
 ## Train
 

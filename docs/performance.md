@@ -4,7 +4,7 @@ See how fast MARL-BattleGrounds runs, what each optional feature costs, and how 
 
 Website: https://marl-battlegrounds.com/#performance
 
-On one RTX 5090 with 1,024 parallel 5v5 games, the simulator alone runs 50,416 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
+On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 919,692 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
 
 ## How Fast
 
@@ -31,17 +31,22 @@ print(f"{4 * 100 / (time.perf_counter() - start):,.0f} game steps per second")
 ```
 
 A game step is one tick of one 5v5 game, or ten agent steps. The whole loop, restarts
-included, is one compiled program. Timed this way, speed still rises at 1,024 games:
+included, is one compiled program:
 
-| Parallel Games | Game Steps per Second | Agent Steps per Second | First Call, Compile Included |
-| --- | --- | --- | --- |
-| 32 | 4,919 | 49,194 | 10.61 s |
-| 64 | 10,122 | 101,221 | 10.31 s |
-| 128 | 17,760 | 177,605 | 11.20 s |
-| 512 | 39,921 | 399,205 | 14.86 s |
-| 1,024 | 50,416 | 504,165 | 17.65 s |
+| Parallel Games | Game Steps per Second | Agent Steps per Second | GPU Memory | Compiling |
+| --- | --- | --- | --- | --- |
+| 32 | 43,776 | 437,756 | 0.3 GB | 7 s |
+| 64 | 70,875 | 708,749 | 0.5 GB | 9 s |
+| 128 | 138,778 | 1,387,785 | 0.5 GB | 7 s |
+| 256 | 247,982 | 2,479,819 | 0.5 GB | 8 s |
+| 512 | 422,442 | 4,224,422 | 0.5 GB | 8 s |
+| 1,024 | 607,956 | 6,079,557 | 0.4 GB | 8 s |
+| 2,048 | 780,785 | 7,807,854 | 0.6 GB | 8 s |
+| 4,096 | 846,981 | 8,469,810 | 1.3 GB | 11 s |
+| 8,192 | 902,070 | 9,020,702 | 2.6 GB | 11 s |
+| 16,384 | 919,692 | 9,196,916 | 5.0 GB | 12 s |
 
-One RTX 5090 alone, JAX 0.10.1, test map 47, 500-tick rollouts, median of five calls ([raw rows](../scripts/paper_experiments/results/speed_rtx5090_simulator.csv)).
+One RTX 5090 alone, JAX 0.12.1, the 42 training maps, all ten agents' observations built every tick, 300-tick calls, median of five calls; memory is the peak that JAX's allocator reports ([raw rows](../scripts/paper_experiments/results/speed_rtx5090.csv)).
 
 ## Measure It on Your Machine
 
@@ -50,7 +55,7 @@ XLA_PYTHON_CLIENT_PREALLOCATE=false python -m marl_battlegrounds.experiments.spe
 JAX_PLATFORMS=cpu python -m marl_battlegrounds.experiments.speed 'batch_sizes=[32]' train_blocks=0 output_dir=runs/speed-cpu
 ```
 
-The `speed` stage times the simulator at 32, 64, 128, 512 and 1,024 games as above, then
+The `speed` stage times the simulator at 32, 64, 128, 512 and 1,024 games on test map 47, then
 trains recurrent MAPPO in pure self-play and times 40 updates. It writes `simulator.csv`,
 `training.json` and `speed.md`. `train_blocks=0` skips training; `batch_sizes`, `steps`
 and `repeats` change the workload. Pin a card with `CUDA_VISIBLE_DEVICES`.
