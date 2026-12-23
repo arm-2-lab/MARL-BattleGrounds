@@ -329,7 +329,7 @@ def test_shared_files_name_no_folder_on_the_exporting_computer(
     clean = signed(body)
     assert portable_models._shareable_description(clean) is clean
 
-    gpu = "GPU-6b11a0c4-14e8-6782-8932-1df56d599796"
+    gpu = "GPU-00000000-1111-2222-3333-444444444444"
     policy = marl_bgs.Policy(
         "/home/sam/runs/tiny",
         _apply,

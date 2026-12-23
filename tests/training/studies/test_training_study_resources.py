@@ -53,8 +53,8 @@ from tests.training.studies.test_training_study import host_only as host_only
 
 from marl_battlegrounds.training import _launch, study
 
-_GPU = "GPU-6b11a0c4-14e8-6782-8932-1df56d599796"
-_OTHER_GPU = "GPU-8dcabaa4-3802-4240-98e3-6ddebbc6239d"
+_GPU = "GPU-00000000-1111-2222-3333-444444444444"
+_OTHER_GPU = "GPU-55555555-6666-7777-8888-999999999999"
 
 
 @pytest.mark.parametrize(

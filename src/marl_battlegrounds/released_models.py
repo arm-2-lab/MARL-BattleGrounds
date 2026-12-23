@@ -286,7 +286,7 @@ def _local_path_findings(name: str, data: bytes) -> list[str]:
     list of str
         One plain-English finding per distinct item, in first-seen order, such
         as ``"a folder on this computer: /home/sam/runs/opponent"`` or
-        ``"a GPU id: GPU-6b11a0c4-..."``. Empty when the file is clean. A
+        ``"a GPU id: GPU-00000000-..."``. Empty when the file is clean. A
         finding names what was found, so only show it to that computer's owner.
 
     Notes
