@@ -21,9 +21,9 @@ higher.
    second within 10 GB of GPU memory in `entry check`'s speed test on our card,
    which runs 512 games at once.
 6. **Only What Your Team Sees.** Every action uses only what your team can
-   see. Your program may act for each agent or for the whole team, and
-   teammates may send each other messages. Whole-team programs and teammate
-   messages open in a later release.
+   see. For now, an entry decides for each agent separately and sends no
+   teammate messages. Entries that act for the whole team or send messages open
+   in a later release.
 7. **Learn Only in Our Run.** Your run may bring nothing trained or recorded
    on MARL-BGs except released MARL-BGs models: training with or against them
    is free, but starting from, containing or imitating one adds its training
