@@ -4,8 +4,8 @@ This study gives each of the six built-in baselines a tested recipe under one
 shared training protocol: recurrent MAPPO, feedforward MAPPO, recurrent IPPO,
 feedforward IPPO, recurrent QMIX and recurrent PQN-VDN. Studies 1 and 2 measure
 complete recipes on a fixed budget of 40,108,032 transitions per run. Study 3
-continues one run per method to 250,675,200 transitions, and the six continued
-policies play a round robin on the held-out test maps. The search does not
+continues the chosen runs to 250,675,200 transitions, and one policy per method
+plays a round robin on the held-out test maps. The search does not
 claim to find a global optimum. Choices made from saved results are
 numbered and listed with their reasons in
 [Decisions During the Search](#decisions-during-the-search); "decision 10"
@@ -200,17 +200,17 @@ because Red Zone scoring makes it misleading.
 
 ## Search Design
 
-Runs of 40,108,032 transitions (studies 1 and 2, and feedforward MAPPO's
-team-reward run) choose the recipes. Study 3 continues one run per method from
-its saved 40M state to 250,675,200 transitions, and the six continued policies
-play the tournament.
+Runs of 40,108,032 transitions (studies 1 and 2, and nine runs of feedforward
+MAPPO's own study) choose the recipes. Study 3 continues the chosen runs from
+their saved 40M states to 250,675,200 transitions, and one policy per method
+plays the tournament.
 
 | Study | Runs | What It Decides |
 | --- | ---: | --- |
 | 1, `shapes_and_ppo` | 54 | QMIX and PQN-VDN batch size and rollout length; the PPO methods' learning rates |
 | 2, `q_settings` | 30 | One-at-a-time changes around each Q method's chosen shape |
-| `ff_mappo_team_reward` | 1 | Feedforward MAPPO's 40M run on the team form of the reward (decision 11) |
-| 3, `continue_to_250m` | 6 | Each method's tournament run, continued from its saved state to 250,675,200 transitions; these policies enter the tournament |
+| Feedforward MAPPO's own study | 11 | The team form of the reward and three more critic learning rates (decision 11) |
+| 3, `continue_to_250m` | 9 | Each method's chosen run, and three more of feedforward MAPPO, continued from the saved state to 250,675,200 transitions; each method's selected policy enters the tournament |
 
 **Seeds.** Every recipe in studies 1 and 2 runs on the same three seeds:
 12259871, 20261001 and 20261002. Seed 12259871 trained the pooled 250M model.
@@ -312,12 +312,12 @@ QMIX it comes from a recipe that was not chosen as the final recipe (see
 Final Recipes). For feedforward MAPPO it is a 40M run of its team-reward
 recipe on seed 12259871, trained with study 1's protocol and opponent mix
 ([`ff_mappo_team_reward.yaml`](hyperparameter_search/ff_mappo_team_reward.yaml),
-decision 11). Each run continues from its full learner checkpoint at
+decision 11), picked among its 250M runs (see Feedforward MAPPO's Own Study). Each run continues from its full learner checkpoint at
 40,108,032 transitions by 210,567,168 transitions to 250,675,200, the length
 of the pooled 250M model. Every run also keeps a full learner state at step 0
 and at every recovery save (every 25 PPO updates or 1,600 Q optimizer steps),
-so a run can be continued from an earlier checkpoint too. All six parents were
-selected at 40M. The
+so a run can be continued from an earlier checkpoint too. The parents of the
+six tournament runs were selected at 40M. The
 continuation keeps the learner, optimizer, replay or recent rows, ongoing
 games, memory and random streams. It is one training lineage with its parent,
 not a new seed, and its steps continue from the parent's.
@@ -339,7 +339,7 @@ not a new seed, and its steps continue from the parent's.
 | PPO and QMIX learning rates | Constant in the parent runs; unchanged |
 | PQN-VDN learning rate | Restarts at 0.00021 and falls linearly to 1e-10 at 250,675,200 (below) |
 | Code | The same library code as studies 1 and 2 |
-| Cost | Measured 23.4 GPU-hours for the six continuations |
+| Cost | Measured 23.4 GPU-hours for the six tournament runs and 8.9 for feedforward MAPPO's other three continuations |
 
 **Learning rates in the continuations.** The four PPO methods and QMIX use
 constant learning rates, so their continuations keep them. PQN-VDN's rate falls
@@ -479,9 +479,9 @@ normalizes the game state with its own LayerNorm.
 ## Compute
 
 Measured GPU time of the runs in this document, on RTX 5090s: 44.8 GPU-hours
-for study 1, 32.8 for study 2, 0.6 for feedforward MAPPO's 40M team-reward run
-and 23.4 for study 3's six continuations (101.6 together), plus 8.2 minutes for
-the tournament. Training speeds on one card, in transitions per second of
+for study 1, 32.8 for study 2, 12.4 for feedforward MAPPO's own study and 32.3
+for study 3's nine continuations (122.3 together), plus 8.2 minutes for the
+tournament. Training speeds on one card, in transitions per second of
 training, were 12,700-14,000 for QMIX, 10,300-10,600 for PQN-VDN and
 17,800-21,600 for the PPO methods; the continuations' wall-clock rates, which
 include validation, are in the Study 3 cost table. From step 0 to 250,675,200
@@ -520,7 +520,7 @@ A run folder is `<study folder>/study/cases/<case>/run/`, where `<case>` is
 | --- | --- | --- | --- |
 | Study 1 | `shapes_and_ppo.yaml`, picks `shapes_and_ppo_picks.yaml` | `shapes-and-ppo/study/cases/` (54 runs) | `results/shapes-and-ppo/` |
 | Study 2 | `q_settings.yaml`, picks `q_settings_picks.yaml`, analysis grouping `q_settings_grouping.yaml` | `q-settings/study/cases/` (30 runs) | `results/q-settings/` |
-| Feedforward MAPPO's 40M run | `ff_mappo_team_reward.yaml` | `ff-mappo-levers/study/cases/ff_mappo-team-reward--seed-12259871/run/` | `results/250m/` (its parent segment) |
+| Feedforward MAPPO's own study | `ff_mappo_team_reward.yaml` (its tournament run's first 40M) | `ff-mappo-levers/study/cases/` (nine 40M runs) and `ff-mappo-critic-speed/study/cases/` (two 250M runs) | Feedforward MAPPO's Own Study, below; `results/250m/` for the tournament run |
 | Study 3 | `continue_to_250m.yaml` | `250m/study/cases/` (five methods); feedforward MAPPO's continuation ran in its own folder, `ff-mappo-250m/study/cases/ff_mappo-team-reward--seed-12259871/run/` | `results/250m/` |
 | Tournament | `tournament_250m.json` | `tournament-250m/runs/tournament_20261005_082220_ae54a3f293be/` (field `tournament-250m/field.json`, log `tournament-250m/tournament.log`) | `results/tournament-250m/` |
 | Teamwork in the tournament | the `tournament_analysis` stage's packaged settings | `../tournament-analysis-season-0/full-metrics-timed/` (replay and analysis) and `../tournament-analysis-season-0/priority-only-timed/` (the timing reference) | [`season_0_teamwork.csv`](results/season_0_teamwork.csv), [`season_0_teamwork_by_class.csv`](results/season_0_teamwork_by_class.csv), [`season_0_teamwork_screen.csv`](results/season_0_teamwork_screen.csv), [`season_0_teamwork_trends.csv`](results/season_0_teamwork_trends.csv) |
@@ -1099,10 +1099,44 @@ QMIX `target-faster` on seed 12259871 scores −2.8 with 12.8 kills and 15.1
 deaths, against −3.9, 12.9 and 16.4 for the best `reward-x10` run, so it is
 the run continued.
 
+### Feedforward MAPPO's Own Study
+
+After study 1, feedforward MAPPO tried the team form of the reward and other
+critic learning rates, all with `actor_lr = 0.0003` and study 1's protocol.
+Nine runs of 40,108,032 transitions compare three settings on the three seeds.
+Margins, kills and deaths are those of each run's selected checkpoint in its
+256 confirmation games.
+
+| Reward | `critic_lr` | Mean Margin | Seed 12259871 | Seed 20261001 | Seed 20261002 |
+| --- | ---: | ---: | --- | --- | --- |
+| Team | 0.00025 | −8.5 | −8.7 / 9.2 / 15.2 | −10.0 / 9.0 / 17.1 | −7.0 / 9.7 / 14.9 |
+| Per agent | 0.00005 | −8.7 | −9.1 / 8.7 / 16.9 | −8.8 / 7.0 / 16.0 | −8.1 / 10.2 / 14.9 |
+| Team | 0.00005 | −9.0 | −8.0 / 8.8 / 14.6 | −10.6 / 8.2 / 17.6 | −8.4 / 8.5 / 15.0 |
+
+Six runs then went to 250,675,200 transitions: four continuations, one of them
+from study 1, and two new runs with faster critics, validated at the same steps
+as a continued run. The validation maps picked the first row, the policy that
+plays the tournament.
+
+| Reward | `critic_lr` | Seed | Start | Selected Checkpoint | Margin / Kills / Deaths |
+| --- | ---: | ---: | --- | ---: | --- |
+| Team | 0.00025 | 12259871 | Continued | 208,568,320 | +1.9 / 16.0 / 12.7 |
+| Team | 0.00005 | 12259871 | Continued | 240,156,672 | +1.3 / 16.4 / 13.1 |
+| Team | 0.00025 | 20261002 | Continued | 113,819,648 | −3.3 / 11.8 / 15.2 |
+| Team | 0.0005 | 20261002 | New | 219,103,232 | −3.8 / 10.3 / 15.6 |
+| Team | 0.001 | 20261002 | New | 71,696,384 | −4.5 / 11.2 / 15.2 |
+| Per agent | 0.00025 | 20261002 | Continued | 24,068,096 | −8.1 / 8.0 / 15.2 |
+
+To repeat another run, change the reward, critic learning rate, seed or length
+in [`ff_mappo_team_reward.yaml`](hyperparameter_search/ff_mappo_team_reward.yaml),
+and continue it with a case in
+[`continue_to_250m.yaml`](hyperparameter_search/continue_to_250m.yaml).
+
 ### Study 3: 250M Continuations
 
-All six continuations ran to 250,675,200 transitions with no failure: 23.4
-GPU-hours. Each lineage is represented by its selected checkpoint, chosen and
+All nine continuations ran to 250,675,200 transitions with no failure: 32.3
+GPU-hours. The six that play the tournament follow; feedforward MAPPO's other
+three are in the section above. Each lineage is represented by its selected checkpoint, chosen and
 confirmed exactly as in studies 1 and 2, with the parent's checkpoints eligible
 too. ⭐ marks seed 12259871.
 
