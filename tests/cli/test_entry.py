@@ -660,6 +660,44 @@ def test_check_and_submit(
     assert entry._remote_url(starter, commit) == "https://github.com/t/e"
 
 
+@pytest.mark.parametrize(
+    ("address", "link"),
+    [
+        (address, "https://github.com/owner/repo")
+        for address in (
+            "https://github.com/owner/repo",
+            "https://github.com/owner/repo.git",
+            "https://github.com/owner/repo/",
+            "https://github.com/owner/repo.git/",
+            "https://me:FAKE@github.com/owner/repo.git/",
+            "git@github.com:owner/repo.git",
+            "git@github.com:/owner/repo.git/",
+            "git@ssh.github.com:owner/repo.git",
+            "ssh://git@github.com/owner/repo.git",
+            "ssh://git@github.com:22/owner/repo.git",
+            "ssh://git@ssh.github.com:443/owner/repo.git",
+            "ssh://github.com/owner/repo/",
+        )
+    ]
+    + [
+        ("https://git.example.org:8443/a/b.git", "https://git.example.org:8443/a/b"),
+        (
+            "https://me:FAKE@git.example.org:8443/a/b.git",
+            "https://git.example.org:8443/a/b",
+        ),
+        ("ssh://git@git.example.org:2222/a/b.git", "https://git.example.org/a/b"),
+        ("git@git.example.org:a/b/c.git", "https://git.example.org/a/b/c"),
+    ],
+)
+def test_the_web_link_of_every_common_remote_address(
+    starter: Path, address: str, link: str
+) -> None:
+    commit = _git(starter, "rev-parse", "HEAD")
+    _git(starter, "remote", "add", "origin", address)
+    _git(starter, "update-ref", "refs/remotes/origin/main", commit)
+    assert entry._remote_url(starter, commit) == link
+
+
 def test_the_choice_is_read_by_a_sealed_child(
     starter: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

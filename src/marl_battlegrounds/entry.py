@@ -1870,10 +1870,13 @@ def _remote_url(root: Path, commit: str) -> str:
     """Return the web address of the remote whose branch holds ``commit``.
 
     Raises ValueError when no remote branch holds the commit. An SSH address
-    such as ``git@github.com:you/entry.git`` becomes
-    ``https://github.com/you/entry``. A user name or token inside the
-    address (``https://user:TOKEN@github.com/...``) is removed, so it never
-    reaches the printed link or the public issue.
+    such as ``git@github.com:you/entry.git`` or
+    ``ssh://git@github.com:22/you/entry.git`` becomes
+    ``https://github.com/you/entry``: the port is dropped, and GitHub's
+    ``ssh.github.com`` becomes ``github.com``. An HTTPS port is kept. A user
+    name or token inside the address (``https://user:TOKEN@github.com/...``)
+    is removed, so it never reaches the printed link or the public issue. A
+    last ``/`` and ``.git`` are removed too.
     """
     branches = _git(root, "branch", "-r", "--contains", commit).splitlines()
     branches = [line.strip() for line in branches if "->" not in line]
@@ -1884,16 +1887,20 @@ def _remote_url(root: Path, commit: str) -> str:
             "<your GitHub repository URL>)."
         )
     url = _git(root, "remote", "get-url", branches[0].split("/", 1)[0])
-    ssh = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", url)
-    if ssh:
-        url = f"https://{ssh.group(1)}/{ssh.group(2)}"
+    short = re.fullmatch(r"git@([^:/]+)[:/](.+)", url)
+    if short:
+        url = f"ssh://{short.group(1)}/{short.group(2).lstrip('/')}"
+    if url.startswith("ssh://"):
+        ssh = urllib.parse.urlsplit(url)
+        host = "github.com" if ssh.hostname == "ssh.github.com" else ssh.hostname
+        url = f"https://{host}{ssh.path}"
     parts = urllib.parse.urlsplit(url)
     if parts.scheme in ("http", "https") and "@" in parts.netloc:
         host = parts.hostname or ""
         url = parts._replace(
             netloc=host + (f":{parts.port}" if parts.port else "")
         ).geturl()
-    return url.removesuffix(".git")
+    return url.rstrip("/").removesuffix(".git")
 
 
 def _issue_link(values: Mapping[str, str]) -> str:
