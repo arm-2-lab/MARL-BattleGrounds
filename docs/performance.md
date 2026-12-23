@@ -31,7 +31,8 @@ print(f"{4 * 100 / (time.perf_counter() - start):,.0f} game steps per second")
 ```
 
 A game step is one tick of one 5v5 game, or ten agent steps. The whole loop, restarts
-included, is one compiled program:
+included, is one compiled program. It reads every agent's observation on every tick, because
+JAX leaves out work that nothing reads. Speed still rises at 1,024 games:
 
 | Parallel Games | Game Steps per Second | Agent Steps per Second | GPU Memory | Compiling |
 | --- | --- | --- | --- | --- |
@@ -46,7 +47,7 @@ included, is one compiled program:
 | 8,192 | 902,070 | 9,020,702 | 2.6 GB | 11 s |
 | 16,384 | 919,692 | 9,196,916 | 5.0 GB | 12 s |
 
-One RTX 5090 alone, JAX 0.12.1, the 42 training maps, all ten agents' observations built every tick, 300-tick calls, median of five calls; memory is the peak that JAX's allocator reports ([raw rows](../scripts/paper_experiments/results/speed_rtx5090.csv)).
+One RTX 5090 alone, JAX 0.12.1, the 42 training maps, 300-tick calls, median of five calls; memory is the peak that JAX's allocator reports ([raw rows](../scripts/paper_experiments/results/speed_rtx5090.csv)).
 
 ## Measure It on Your Machine
 
