@@ -792,31 +792,28 @@ def _summarize(
             ],
             "independent_unit_counts": supported_strata,
         }
+        by_policy = defaultdict[str, list[TournamentMatch]](list)
+        by_matchup = defaultdict[tuple[str, str], list[TournamentMatch]](list)
+        by_map = defaultdict[tuple[str, int], list[TournamentMatch]](list)
+        for match in schedule:
+            for policy, opponent in (
+                (match.team_a, match.team_b),
+                (match.team_b, match.team_a),
+            ):
+                by_policy[policy].append(match)
+                by_matchup[policy, opponent].append(match)
+                by_map[policy, match.map_id].append(match)
         for row in tournament_rows:
-            matches = [
-                match
-                for match in schedule
-                if row["policy"] in (match.team_a, match.team_b)
-            ]
             _qualify_intervals(
                 row,
-                _sampling_report(matches, method_sampling),
+                _sampling_report(by_policy[str(row["policy"])], method_sampling),
                 rating_report=sampling["sampling_evidence"],
             )
         for row in matchup_rows:
-            matches = [
-                match
-                for match in schedule
-                if {match.team_a, match.team_b} == {row["policy"], row["opponent"]}
-            ]
+            matches = by_matchup[str(row["policy"]), str(row["opponent"])]
             _qualify_intervals(row, _sampling_report(matches, method_sampling))
         for row in map_rows:
-            matches = [
-                match
-                for match in schedule
-                if match.map_id == row["map_id"]
-                and row["policy"] in (match.team_a, match.team_b)
-            ]
+            matches = by_map[str(row["policy"]), cast(int, row["map_id"])]
             _qualify_intervals(row, _sampling_report(matches, method_sampling))
     return TournamentStatistics(
         tuple(tournament_rows),

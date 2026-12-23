@@ -1,4 +1,8 @@
-"""Check tournament estimates, pairing, weights and unavailable uncertainty."""
+"""Check tournament estimates, pairing, weights and unavailable uncertainty.
+
+Each tournament, matchup and map row reports the sampling evidence of exactly
+its own games, in schedule order.
+"""
 
 # Private reduced-replicate plumbing keeps semantic tests bounded; the public
 # 5,000-replicate entry point receives its own genuine execution proof below.
@@ -544,6 +548,35 @@ def test_mixed_field_counts_only_known_random_paired_groups() -> None:
     sampled = _rows(result)["sampled"]
     assert sampled["supported_independent_sampling_units"] == 40
     assert sampled["determinism"] == "Stochastic"
+
+
+@pytest.mark.parametrize("names", [("a", "b"), ("a", "b", "c", "d")])
+@pytest.mark.parametrize("maps", [(9,), (1, 9, 5)])
+def test_every_row_reports_the_sampling_evidence_of_its_own_games(
+    names: tuple[str, ...], maps: tuple[int, ...]
+) -> None:
+    schedule = build_tournament_schedule(names, maps, episodes_per_pair=4 * len(maps))
+    outcomes = _outcomes(schedule, ((1, 1), (3, 2), (2, 2), (1, 3)))
+    kinds = ("deterministic", "stochastic", "unknown", "deterministic")
+    facts = {
+        name: {"determinism": kind, "basis": f"{name} is {kind}"}
+        for name, kind in zip(names, kinds, strict=False)
+    }
+    result = _summary(schedule, outcomes, method_sampling=facts)
+    rows = (*result.tournament_results, *result.matchup_results, *result.map_results)
+    size = len(names)
+    assert len(rows) == size + size * (size - 1) + size * len(maps)
+    for row in rows:
+        own = [
+            match
+            for match in schedule
+            if row["policy"] in (match.team_a, match.team_b)
+            and row.get("opponent", row["policy"]) in (match.team_a, match.team_b)
+            and row.get("map_id", match.map_id) == match.map_id
+        ]
+        assert row["matches"] == len(own) > 0
+        expected = stats._sampling_fields(stats._sampling_report(own, facts))
+        assert {key: row[key] for key in expected} == expected
 
 
 def test_unknown_methods_keep_ordinary_bounds_with_conditional_labels() -> None:
