@@ -21,6 +21,13 @@ real time within 2%. Leave out enough first updates for the saved copies to exis
         happo 512 speed.csv --run-dir runs/speed-happo \\
         --full-run --updates 611 --warm-up 90
 
+``--runs-at-once`` starts several equal runs on the same card and keeps only the updates
+that they all shared. NVIDIA's MPS service (``nvidia-cuda-mps-control -d``) lets them
+use the card at the same moment instead of in turns:
+
+    python scripts/paper_experiments/speed/measure_training.py \\
+        mappo 512 speed.csv --run-dir runs/speed-three --runs-at-once 3 --updates 300
+
 One update collects 32 ticks of every game and learns from them (QMIX and PQN-VDN use
 their own lengths). Its seconds cover both, but no validation. Run each measurement in
 its own process, because memory is the peak of the whole process. A number of games
@@ -28,8 +35,12 @@ that does not fit on the card leaves one row that says so. Needs the ``training`
 """
 
 import argparse
+import csv
+import datetime
 import json
 import statistics
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, cast
 
@@ -227,6 +238,99 @@ def measure(
     return rows
 
 
+def shared_updates(run_dirs: list[Path], warm_up: int) -> list[set[int]]:
+    """Find the updates that every run trained while all the others trained too.
+
+    Parameters
+    ----------
+    run_dirs : list of Path
+        Finished runs that shared a card.
+    warm_up : int
+        First updates of each run to leave out.
+
+    Returns
+    -------
+    list of set of int
+        For each run, the numbers of its updates, from 0, that began after the last run
+        had warmed up and ended before the first run had finished its last one.
+    """
+    spans: list[list[tuple[float, float]]] = []
+    for run_dir in run_dirs:
+        status = json.loads((run_dir / "status.json").read_text())
+        written = datetime.datetime.fromisoformat(status["updated_at"]).timestamp()
+        origin = written - float(status["wall_seconds"])
+        spans.append(
+            [
+                (end - float(record["collection_update_seconds"]), end)
+                for record in read_records(run_dir / "training_updates.jsonl")
+                for end in [origin + float(record["wall_seconds"])]
+            ]
+        )
+    begin = max(span[warm_up - 1][1] for span in spans)
+    end = min(span[-1][1] for span in spans)
+    return [
+        {
+            number
+            for number, (start, stop) in enumerate(span)
+            if number >= warm_up and start >= begin and stop <= end
+        }
+        for span in spans
+    ]
+
+
+def measure_together(options: argparse.Namespace) -> list[dict[str, object]]:
+    """Train several equal runs at once, each in its own process.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        This script's options. Run ``i`` trains in ``run_dir/run-i``.
+
+    Returns
+    -------
+    list of dict
+        The rows of measure for the updates that all runs shared. The program names the
+        run, such as "training, self, run 1 of 3", so the speed of the card is the sum
+        of the runs' speeds and its memory the sum of their peaks. If one run does not
+        fit on the card, one row says so.
+    """
+    count = options.runs_at_once
+    folders = [options.run_dir / f"run-{run}" for run in range(1, count + 1)]
+    options.run_dir.mkdir(parents=True)
+    copies = [
+        subprocess.Popen(
+            [
+                *(sys.executable, __file__, options.method, str(options.games)),
+                *(f"{folder}.csv", "--run-dir", str(folder)),
+                *("--opponents", options.opponents),
+                *("--updates", str(options.updates)),
+                *("--warm-up", str(options.warm_up)),
+            ]
+        )
+        for folder in folders
+    ]
+    if any([copy.wait() for copy in copies]):
+        raise RuntimeError(f"A run stopped with an error; see {options.run_dir}.")
+    tables: list[list[dict[str, object]]] = []
+    for folder in folders:
+        with Path(f"{folder}.csv").open(newline="") as file:
+            tables.append([dict(row) for row in csv.DictReader(file)])
+    full = [row for table in tables for row in table if row["note"]]
+    if full:
+        return [full[0] | {"program": f"{full[0]['program']}, {count} at once"}]
+    rows = [
+        row | {"program": f"{row['program']}, run {run} of {count}"}
+        for run, (table, shared) in enumerate(
+            zip(tables, shared_updates(folders, options.warm_up), strict=True), 1
+        )
+        for row in table
+        if int(str(row["call"])) in shared
+    ]
+    if len({row["program"] for row in rows}) < count:
+        raise RuntimeError("The runs shared no update; train more --updates.")
+    return rows
+
+
 def main() -> None:
     """Measure one method at one number of games and add its rows to the file."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
@@ -240,13 +344,21 @@ def main() -> None:
     parser.add_argument(
         "--full-run", action="store_true", help="add the time of a whole run"
     )
+    parser.add_argument(
+        "--runs-at-once", type=int, default=1, help="equal runs that share the card"
+    )
     options = parser.parse_args()
+    if options.runs_at_once < 1 or (options.runs_at_once > 1 and options.full_run):
+        parser.error("--runs-at-once must be at least 1, and 1 with --full-run")
     if options.games < 2 or options.games % 2:
         parser.error("games must be an even number")
     if options.full_run and options.opponents != "paper":
         parser.error("--full-run needs the paper's opponents")
     if not 0 < options.warm_up < options.updates:
         parser.error("--warm-up must be at least 1 and below --updates")
+    if options.runs_at_once > 1:
+        write_rows(options.output, measure_together(options))
+        return
     rows: list[dict[str, object]]
     try:
         rows = measure(

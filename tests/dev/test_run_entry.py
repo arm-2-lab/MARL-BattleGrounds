@@ -33,7 +33,7 @@ PYTHON = "/usr/bin/python3"
 INNER = r"""
 import json, os, pathlib, signal, socket, sys
 
-home, outside, port, name, host_pid = sys.argv[1:]
+home, outside, port, name, host_pid, *allowed = sys.argv[1:]
 
 
 def reaches(family, address):
@@ -49,9 +49,17 @@ def signals(pid):
         return False
 
 
-def listing(*parts):
-    path = os.path.join(home, *parts)
-    return sorted(os.listdir(path)) if os.path.isdir(path) else []
+def exposed(folder):
+    found = []
+    for entry in sorted(os.listdir(folder)):
+        path = os.path.join(folder, entry)
+        if path in allowed:
+            continue
+        if any(shown.startswith(path + os.sep) for shown in allowed):
+            found += exposed(path)
+        else:
+            found.append(path)
+    return found
 
 
 def save(number, frame):
@@ -63,9 +71,7 @@ facts = {
     "internet": reaches(socket.AF_INET, ("1.1.1.1", 53)),
     "loopback": reaches(socket.AF_INET, ("127.0.0.1", int(port))),
     "abstract": reaches(socket.AF_UNIX, "\0" + name),
-    "home": listing(),
-    "home_local": listing(".local"),
-    "home_share": listing(".local", "share"),
+    "home": exposed(home),
     "host_process": signals(host_pid),
     "default_ctrl_c": signal.getsignal(signal.SIGINT) is signal.default_int_handler,
     "outside": os.path.exists(outside),
@@ -96,6 +102,11 @@ def test_offline_seal_hides_this_computer_and_passes_the_stop_signal(
     clone.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("secret")
+    # Only the clone, uv and uv's Python installs may show in the home folder.
+    shown = [str(clone)]
+    if (uv := shutil.which("uv")) is not None:
+        pythons = subprocess.check_output([uv, "python", "dir"], text=True).strip()
+        shown += [uv, pythons]
     name = f"marl-bgs-seal-test-{uuid.uuid4().hex}"
     with (
         socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp,
@@ -111,6 +122,7 @@ def test_offline_seal_hides_this_computer_and_passes_the_stop_signal(
                 *run_entry.sandbox(clone, online=False),
                 *(PYTHON, "-c", INNER, str(Path.home()), str(outside), port, name),
                 str(os.getpid()),
+                *shown,
             ],
             cwd=clone,
             stdout=subprocess.PIPE,
@@ -123,11 +135,8 @@ def test_offline_seal_hides_this_computer_and_passes_the_stop_signal(
         assert child.wait() == 0
     assert (clone / "saved").read_text() == "yes"
     facts = json.loads((clone / "facts.json").read_text())
-    # Only uv and its Python installs may show in the home folder, read-only.
-    assert set(facts.pop("home")) <= {".local"}
-    assert set(facts.pop("home_local")) <= {"bin", "share"}
-    assert set(facts.pop("home_share")) <= {"uv"}
     assert facts == {
+        "home": [],
         "host_process": False,
         "default_ctrl_c": True,
         "internet": False,

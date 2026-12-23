@@ -173,26 +173,26 @@ type Flushes = list[tuple[set[int], set[int]]]
 
 @pytest.fixture(scope="module")
 def some(tmp_path_factory: pytest.TempPathFactory) -> tuple[Rows, Flushes]:
-    # Even games replayed; a one-game buffer makes every completion flush, and
-    # each flush notes its pending games and its buffered member-row games.
+    # Even games replayed; a one-game buffer makes every completion save, and
+    # each save notes its pending games and its buffered member-row games.
     flushes: Flushes = []
     setup = RunWriter.__init__
-    flush = RunWriter.flush
+    write = RunWriter._write
 
     def small(self: RunWriter, *args: object, **kwargs: object) -> None:
         setup(
             self, *cast(tuple[Any, ...], args), **cast(Any, kwargs | {"buffer_size": 1})
         )
 
-    def watched(self: RunWriter) -> None:
+    def watched(self: RunWriter, *, record: bool) -> None:
         pending = {episode for _, episode in self._pending}
         rows = {int(cast(int, row[3])) for row in self._rows["policy_assignments.csv"]}
         flushes.append((pending, rows))
-        flush(self)
+        write(self, record=record)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(RunWriter, "__init__", small)
-        patch.setattr(RunWriter, "flush", watched)
+        patch.setattr(RunWriter, "_write", watched)
         rows = _rows(tmp_path_factory.mktemp("some"), REPLAYED)
     return rows, flushes
 

@@ -113,10 +113,10 @@ from marl_battlegrounds.training.learner import (
     LEARNER_ERROR_NONFINITE_BATCH,
     LEARNER_ERROR_NONFINITE_UPDATE,
     UpdateSummary,
-    _all_inexact_finite,  # pyright: ignore[reportPrivateUsage]
     _array,  # pyright: ignore[reportPrivateUsage]
     _cond,  # pyright: ignore[reportPrivateUsage]
     _finite,  # pyright: ignore[reportPrivateUsage]
+    _saved_numbers_valid,  # pyright: ignore[reportPrivateUsage]
     _summary,  # pyright: ignore[reportPrivateUsage]
     team_actions_legal,
 )
@@ -1946,7 +1946,7 @@ def validate_pqn_learner(
         )
     ):
         raise ValueError("PQN kept-row layout is incompatible")
-    if not _all_inexact_finite(state):
+    if not _saved_numbers_valid(state):
         raise ValueError("PQN learner contains nonfinite values")
     if not (
         _nonnegative_variances(history.current_variables.network.batch_stats)

@@ -41,6 +41,7 @@ from __future__ import annotations
 # pyright: reportPrivateUsage=false
 import json
 import shutil
+import sys
 from collections.abc import Callable
 from hashlib import sha256
 from operator import itemgetter
@@ -223,6 +224,10 @@ def _rules_digest() -> str:
     )
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 13),
+    reason="Python 3.12 writes the same syntax tree with its empty lists",
+)
 def test_simulator_rules_fingerprint_is_pinned() -> None:
     assert _rules_digest() == _SIMULATOR_RULES, (
         "Core's executable code changed, so runs saved under the old code stop "
@@ -236,6 +241,7 @@ def test_simulator_rules_fingerprint_is_pinned() -> None:
 def test_simulator_rules_cover_every_core_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    committed = _rules_digest()
     package = Path(_content.__file__).parents[1]
     copy = tmp_path / "marl_battlegrounds"
     shutil.copytree(package / "core", copy / "core")
@@ -244,18 +250,18 @@ def test_simulator_rules_cover_every_core_file(
         return copy
 
     monkeypatch.setattr(_content, "files", installed)
-    assert _rules_digest() == _SIMULATOR_RULES
+    assert _rules_digest() == committed
     (copy / "core" / "rules.py").write_text("LIMIT = 3\n")
     added = _rules_digest()
-    assert added != _SIMULATOR_RULES
+    assert added != committed
     (copy / "core" / "rules.py").write_text('"""Rules."""\n\nLIMIT = 3  # Wins.\n')
     assert _rules_digest() == added
     (copy / "core" / "flags").mkdir()
     (copy / "core" / "rules.py").rename(copy / "core" / "flags" / "rules.py")
     moved = _rules_digest()
-    assert moved not in (_SIMULATOR_RULES, added)
+    assert moved not in (committed, added)
     (copy / "core" / "draft.py").write_text("def unfinished(\n")
-    assert _rules_digest() not in (_SIMULATOR_RULES, added, moved)
+    assert _rules_digest() not in (committed, added, moved)
 
 
 def test_capture_the_flag_content_is_version_4_on_its_own_maps(

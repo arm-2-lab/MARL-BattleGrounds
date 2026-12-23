@@ -901,7 +901,8 @@ def test_mixed_submission_keeps_team_a_rows_and_uses_identical_policy_keys(
         assert observations.observation is shared.observation
         return real_bank(observations, team)
 
-    def fake_policy(name: str) -> Policy:
+    def fake_policy(name: str, *, warn: bool) -> Policy:
+        assert not warn
         assert name == "random"
 
         def apply(
@@ -946,7 +947,7 @@ def test_mixed_submission_keeps_team_a_rows_and_uses_identical_policy_keys(
         return session
 
     monkeypatch.setattr(policy_execution, "build_team_actor_input", counting_bank)
-    monkeypatch.setattr(control, "policy", fake_policy)
+    monkeypatch.setattr(control, "_policy", fake_policy)
     monkeypatch.setattr(control, "apply_policies", record_shared)
     monkeypatch.setattr(control, "execute_no_shared_obs_team_policy", fake_no_shared)
     monkeypatch.setattr(control, "submit_joint_action", fake_submit)
@@ -1121,7 +1122,8 @@ def test_two_reactive_teams_build_one_bank_each_from_the_same_epoch(
     def fail_manual(*_args: object, **_kwargs: object) -> Action:
         raise AssertionError("both-policy execution must not build manual rows")
 
-    def fake_policy(name: str) -> Policy:
+    def fake_policy(name: str, *, warn: bool) -> Policy:
+        assert not warn
         policy_names.append(name)
 
         def apply(
@@ -1177,7 +1179,7 @@ def test_two_reactive_teams_build_one_bank_each_from_the_same_epoch(
 
     monkeypatch.setattr(policy_execution, "build_team_actor_input", counting_bank)
     monkeypatch.setattr(control, "build_interactive_joint_action", fail_manual)
-    monkeypatch.setattr(control, "policy", fake_policy)
+    monkeypatch.setattr(control, "_policy", fake_policy)
     monkeypatch.setattr(control, "apply_policies", record_shared)
     monkeypatch.setattr(control, "submit_joint_action", fake_submit)
 

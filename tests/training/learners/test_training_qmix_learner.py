@@ -253,6 +253,12 @@ def _largest_gap(left: Tree, right: Tree) -> float:
     )
 
 
+def _mean_gap(left: Tree, right: Tree) -> float:
+    pairs = list(zip(jax.tree.leaves(left), jax.tree.leaves(right), strict=True))
+    total = sum(float(jnp.sum(jnp.abs(a - b))) for a, b in pairs)
+    return total / sum(a.size for a, _ in pairs)
+
+
 def test_sampling_keys_and_target_copies_follow_the_count(run: _Run) -> None:
     prior, after, result = run.states[1], run.states[2], run.results[1]
     bank = learner._bank_size(prior.carry)
@@ -285,22 +291,22 @@ def test_sampling_keys_and_target_copies_follow_the_count(run: _Run) -> None:
     _equal(total, result.sampled)
     assert int(total.exposure_by_opponent[0]) == 24
     assert int(train.optimizer_steps) == int(after.completed_updates) == 2
-    # Compiled and eager Adam steps round differently by a few 1e-6; one step
-    # moves weights by about the 3e-5 learning rate.
-    step_size = _largest_gap(snapshots[2].online_q, snapshots[1].online_q)
-    assert step_size > 1e-5
+    # Compiled and eager steps round differently, and Adam can turn a gradient that is
+    # only rounding into a full step, so weights are compared on average.
+    step_size = _mean_gap(snapshots[2].online_q, snapshots[1].online_q)
+    assert _largest_gap(snapshots[2].online_q, snapshots[1].online_q) > 1e-5
     online = after.carry.history.current_variables.params
-    assert _largest_gap(online, train.online_q) < 0.3 * step_size
+    assert _mean_gap(online, train.online_q) < 0.01 * step_size
     moments = (train.opt_state[0][0].mu, after.opt_state[0][0].mu)
     scale = max(float(jnp.max(jnp.abs(leaf))) for leaf in jax.tree.leaves(moments[0]))
     assert _largest_gap(*moments) < 1e-3 * scale
     assert int(after.opt_state[0][0].count) == 2
     # The copy happens at pre-step count 0; the step at count 1 leaves targets.
-    near = _largest_gap(after.target_q_params, snapshots[1].online_q)
-    far = _largest_gap(after.target_q_params, snapshots[2].online_q)
-    assert near < 0.3 * far
-    assert _largest_gap(after.target_mixer_params, snapshots[1].online_mixer) < 0.3 * (
-        _largest_gap(after.target_mixer_params, snapshots[2].online_mixer)
+    near = _mean_gap(after.target_q_params, snapshots[1].online_q)
+    far = _mean_gap(after.target_q_params, snapshots[2].online_q)
+    assert near < 0.01 * far
+    assert _mean_gap(after.target_mixer_params, snapshots[1].online_mixer) < 0.01 * (
+        _mean_gap(after.target_mixer_params, snapshots[2].online_mixer)
     )
 
 

@@ -121,10 +121,10 @@ from marl_battlegrounds.training.learner import (
     LEARNER_ERROR_NONFINITE_BATCH,
     LEARNER_ERROR_NONFINITE_UPDATE,
     UpdateSummary,
-    _all_inexact_finite,  # pyright: ignore[reportPrivateUsage]
     _array,  # pyright: ignore[reportPrivateUsage]
     _cond,  # pyright: ignore[reportPrivateUsage]
     _finite,  # pyright: ignore[reportPrivateUsage]
+    _saved_numbers_valid,  # pyright: ignore[reportPrivateUsage]
     _summary,  # pyright: ignore[reportPrivateUsage]
     team_actions_legal,
 )
@@ -1583,7 +1583,7 @@ def validate_qmix_learner(
             )
             if not valid_count:
                 raise ValueError("QMIX optimizer count differs from completed updates")
-    if not _all_inexact_finite(state):
+    if not _saved_numbers_valid(state):
         raise ValueError("QMIX learner contains nonfinite values")
 
     def epsilon_matches(value: float, at_round: int) -> bool:

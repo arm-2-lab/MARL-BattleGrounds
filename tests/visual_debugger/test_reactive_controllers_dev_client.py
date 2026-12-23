@@ -531,13 +531,14 @@ def test_scenario_controller_failure_is_atomic_and_policy_labelled(
         del args
         raise RuntimeError("injected scenario controller failure")
 
-    def injected_policy(name: str) -> Policy:
+    def injected_policy(name: str, *, warn: bool) -> Policy:
+        assert not warn
         original = policy(name)
         return (
             replace(original, apply=failed_policy) if name == "tdm-beta" else original
         )
 
-    monkeypatch.setattr(control, "policy", injected_policy)
+    monkeypatch.setattr(control, "_policy", injected_policy)
     with pytest.raises(control.DebuggerTransitionFailureV1) as raised:
         control.submit_interactive(session)
     assert raised.value.stable_code == "policy_action_build_failed"

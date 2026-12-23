@@ -131,7 +131,8 @@ def test_example_declares_before_games_and_uses_frozen_members(
 
     events: list[tuple[str, object]] = []
     result = SimpleNamespace(status="complete", run_dir=tmp_path / "selection")
-    members = [{"controller": {"reference": name}} for name in ["tdm-beta", "random"]]
+    names = ["tdm-beta-v2", "random"]
+    members = [{"controller": {"reference": name}} for name in names]
 
     def tournament(**arguments: object) -> SimpleNamespace:
         events.append(("run", arguments))
@@ -149,14 +150,14 @@ def test_example_declares_before_games_and_uses_frozen_members(
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     assert population_selection.run(output_dir=tmp_path) == (0 if complete else 1)
     config = {
-        "entrants": ["random", "tdm-alpha", "tdm-beta"],
+        "entrants": ["random", "tdm-alpha-v2", "tdm-beta-v2"],
         "maps": [42, 43, 44, 45, 46],
         "games_per_opponent": 10,
         "max_steps": 2,
         "seed": 17,
         "selection": {
             "size": 2,
-            "entrant_order": ["random", "tdm-alpha", "tdm-beta"],
+            "entrant_order": ["random", "tdm-alpha-v2", "tdm-beta-v2"],
             "failure_policy": "require-complete-field",
         },
     }
@@ -178,7 +179,7 @@ def test_example_declares_before_games_and_uses_frozen_members(
                 "run",
                 {
                     "config": {
-                        "entrants": ["tdm-beta", "random"],
+                        "entrants": ["tdm-beta-v2", "random"],
                         "maps": [47, 48, 49, 50, 51],
                         "games_per_opponent": 10,
                         "max_steps": 2,

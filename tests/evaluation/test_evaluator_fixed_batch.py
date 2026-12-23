@@ -330,6 +330,7 @@ def test_pass_markers_skip_only_rewrites_that_repeat_run_details(
             item for i, item in enumerate(sequence) if i == 0 or item != sequence[i - 1]
         ]
 
-    assert len(old) - len(new) == 2
+    # Only the first marker finds nothing buffered; the last one saves the games.
+    assert len(old) - len(new) == 1
     assert distinct(old) == distinct(new) and old[-1] == new[-1]
     assert new_files == old_files and "episodes.csv" in new_files

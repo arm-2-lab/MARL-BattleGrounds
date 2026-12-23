@@ -439,7 +439,7 @@ def test_public_partner_example_reassembles_saved_actor_with_every_partner(
     assert len(identities) == 2
     resumed = train(
         resume_from=report["full_checkpoint"],
-        partners={"scripted": "tdm-alpha", "custom": partner_training.load_idle()},
+        partners={"scripted": "tdm-alpha-v2", "custom": partner_training.load_idle()},
     )
     assert resumed.selected_actor == Path(report["actor"])
     assert resumed.completed_updates == report["completed_updates"]

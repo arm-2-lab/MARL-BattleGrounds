@@ -36,8 +36,8 @@ def _equal(left: Tree, right: Tree) -> None:
 def test_history_recipe_and_pfsp_have_explicit_shares_and_unseen_prior() -> None:
     settings, bindings = example.history_recipe([f"actor_{i}" for i in range(6)])
     assert len(bindings) == 8
-    assert bindings["ALPHA"] == "tdm-alpha"
-    assert bindings["BETA"] == "tdm-beta"
+    assert bindings["ALPHA"] == "tdm-alpha-v2"
+    assert bindings["BETA"] == "tdm-beta-v2"
     assert settings["opponents"]["self"] == 0.6
     assert settings["opponents"]["past"] == 0.2
     assert sum(settings["opponents"][name] for name in bindings) == pytest.approx(0.2)

@@ -479,8 +479,38 @@ def _all_inexact_finite(tree: Tree) -> bool:
     return all(bool(ok) for ok in jax.device_get(_inexact_finite_checks(tree)))
 
 
+def _saved_numbers_valid(state: Any) -> bool:  # noqa: ANN401 - three learners' states.
+    """Check every floating-point number a learner saves or restores, on the host.
+
+    Parameters
+    ----------
+    state : LearnerState, QMIXLearnerState or PQNLearnerState
+        Complete learner boundary, with its collection carry in ``state.carry``.
+
+    Returns
+    -------
+    bool
+        True when the frozen opponents' and partners' own variables hold no NaN and
+        every other floating-point leaf is finite.
+
+    Notes
+    -----
+    A frozen method may keep infinities in its variables on purpose: the scripted
+    teams' route tables store "no path" as an infinite walk. Training never changes
+    these variables.
+    """
+    frozen = ("pinned_opponent", "partner_values", "frozen_host_values")
+    rest = state._replace(carry=state.carry._replace(**dict.fromkeys(frozen, ())))
+    has_nan = [
+        jnp.any(jnp.isnan(value))
+        for value in jax.tree.leaves([getattr(state.carry, name) for name in frozen])
+        if jnp.issubdtype(value.dtype, jnp.inexact)
+    ]
+    return _all_inexact_finite(rest) and not any(jax.device_get(has_nan))
+
+
 def _saved_boundary_valid(state: LearnerState) -> bool:
-    """Check finite leaves and value-normalization invariants on the host.
+    """Check saved numbers and value-normalization invariants on the host.
 
     Parameters
     ----------
@@ -490,7 +520,7 @@ def _saved_boundary_valid(state: LearnerState) -> bool:
     Returns
     -------
     bool
-        True when every floating-point leaf is finite and any enabled
+        True when _saved_numbers_valid accepts every number and any enabled
         value-normalization statistics satisfy their nonnegativity and
         zero-weight invariants.
 
@@ -500,7 +530,7 @@ def _saved_boundary_valid(state: LearnerState) -> bool:
     weight between zero and one. Zero weight means no samples, so both sums
     must also be zero. Shapes are checked separately before this call.
     """
-    if not _all_inexact_finite(state):
+    if not _saved_numbers_valid(state):
         return False
     norm = state.value_norm
     if norm is not None:

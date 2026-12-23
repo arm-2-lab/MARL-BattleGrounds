@@ -39,7 +39,7 @@ def _composed(*overrides: str) -> dict[str, Any]:
 def test_settings_compose() -> None:
     config = _composed("output_dir=o")
     assert (config["method"], config["total_env_steps"]) == ("ippo", 250675200)
-    assert config["validation_maps"] == [42, 43, 44, 46]
+    assert config["validation_maps"] == [42, 43, 44, 45, 46]
     settings = config["psro"]
     assert len(settings["seed_members"]) == 8
     assert settings["seed_members"][-2:] == ["tdm-alpha", "tdm-beta"]

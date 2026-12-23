@@ -8,7 +8,7 @@ The PPO example passes each method through the shared public workflow and
 rejects attempts to override the method owned by a config or saved checkpoint.
 The QMIX example passes its tiny QMIX settings through the same workflow, and
 the PQN-VDN example its tiny pqn settings, with the curriculum and shaping
-switches reaching the config and --evaluate playing "tdm-alpha" in one
+switches reaching the config and --evaluate playing "tdm-alpha-v2" in one
 evaluation and one two-entrant tournament; the PQN-VDN example refuses those
 switches with --config or --resume-from before any training call.
 Cross-play keeps fixed focal/partner/opponent cells, declared familiarity,
@@ -61,8 +61,9 @@ def test_factory_returns_ordered_independent_policies_without_actions() -> None:
     custom = research_methods.load_custom()
     selected = research_methods.load_selected()
     assert custom.components is not None
-    assert [entry["name"] for entry in custom.components] == ["tdm-alpha", "tdm-beta"]
-    assert selected.name == "tdm-alpha"
+    names = [entry["name"] for entry in custom.components]
+    assert names == ["tdm-alpha-v2", "tdm-beta-v2"]
+    assert selected.name == "tdm-alpha-v2"
     assert research_methods.load_custom() is not custom
 
 
@@ -428,8 +429,8 @@ def test_pqn_example_runs_the_shared_public_workflow(
     assert kwargs == {"output_dir": tmp_path, "resume_from": None}
     assert loaded == [actor]
     assert played == [
-        ("evaluate", "tdm-alpha"),
-        ("tournament", ("loaded", "tdm-alpha")),
+        ("evaluate", "tdm-alpha-v2"),
+        ("tournament", ("loaded", "tdm-alpha-v2")),
     ]
     # Explicit lesson switches cannot silently vanish into saved settings.
     with pytest.raises(ValueError, match=r"curriculum.*shaping"):

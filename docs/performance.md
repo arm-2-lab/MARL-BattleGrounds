@@ -4,7 +4,7 @@ See how fast MARL-BattleGrounds runs, what each optional feature costs, and how 
 
 Website: https://marl-battlegrounds.com/#performance
 
-On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 919,692 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
+On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 918,695 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
 
 ## How Fast
 
@@ -38,18 +38,18 @@ JAX leaves out work that nothing reads:
 
 | Parallel Games | Game Steps per Second | Agent Steps per Second | GPU Memory | Compiling |
 | --- | --- | --- | --- | --- |
-| 32 | 43,776 | 437,756 | 0.3 GB | 7 s |
-| 64 | 70,875 | 708,749 | 0.5 GB | 9 s |
-| 128 | 138,778 | 1,387,785 | 0.5 GB | 7 s |
-| 256 | 247,982 | 2,479,819 | 0.5 GB | 8 s |
-| 512 | 422,442 | 4,224,422 | 0.5 GB | 8 s |
-| 1,024 | 607,956 | 6,079,557 | 0.4 GB | 8 s |
-| 2,048 | 780,785 | 7,807,854 | 0.6 GB | 8 s |
-| 4,096 | 846,981 | 8,469,810 | 1.3 GB | 11 s |
-| 8,192 | 902,070 | 9,020,702 | 2.6 GB | 11 s |
-| 16,384 | 919,692 | 9,196,916 | 5.0 GB | 12 s |
+| 32 | 43,996 | 439,963 | 0.34 GB | 5 s |
+| 64 | 70,953 | 709,534 | 0.45 GB | 5 s |
+| 128 | 138,778 | 1,387,785 | 0.45 GB | 6 s |
+| 256 | 246,787 | 2,467,866 | 0.45 GB | 5 s |
+| 512 | 422,675 | 4,226,747 | 0.43 GB | 5 s |
+| 1,024 | 608,920 | 6,089,197 | 0.41 GB | 5 s |
+| 2,048 | 781,282 | 7,812,818 | 0.51 GB | 5 s |
+| 4,096 | 845,117 | 8,451,169 | 1.09 GB | 8 s |
+| 8,192 | 900,451 | 9,004,507 | 2.12 GB | 8 s |
+| 16,384 | 918,695 | 9,186,946 | 4.20 GB | 8 s |
 
-One RTX 5090 alone, JAX 0.12.1, the 42 training maps, 300-tick calls, median of five calls; memory is the peak that JAX's allocator reports ([raw rows](../scripts/paper_experiments/results/speed_rtx5090.csv)).
+One RTX 5090 alone, JAX 0.12.1, the 42 training maps, 300-tick calls, median of five calls; memory is the peak in use by JAX ([raw rows](../scripts/paper_experiments/results/speed_rtx5090.csv)).
 
 ## Measure It on Your Machine
 
@@ -71,6 +71,9 @@ when it starts, so memory readings show that reservation, not real use.
 ```bash
 python -m marl_battlegrounds.experiments.train method=mappo output_dir=runs/mappo
 ```
+
+Recurrent MAPPO in pure self-play trains at 64,251 game steps per second with 512 parallel games (2.8 GB)
+and at 72,560 game steps per second with 1,024 parallel games (5.2 GB) on one RTX 5090.
 
 One run of 250,675,200 transitions, with its opponents, setup and validation, alone on one RTX 5090:
 
