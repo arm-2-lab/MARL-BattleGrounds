@@ -81,8 +81,8 @@ and 37-78 s compiling before its first block. A short run's time per transition 
 ## Several Runs on One GPU
 
 ```bash
-export CUDA_MPS_PIPE_DIRECTORY=$HOME/mps CUDA_MPS_LOG_DIRECTORY=$HOME/mps-logs
-mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
+export CUDA_MPS_PIPE_DIRECTORY=$HOME/.nvidia-mps CUDA_MPS_LOG_DIRECTORY=$HOME/.nvidia-mps-log
+mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"  # folders of your own
 nvidia-cuda-mps-control -d  # start NVIDIA's sharing service, before the runs
 python -m marl_battlegrounds.experiments.train -m method=mappo seed=1,2 retain_all_actors=false \
   'resources={devices:[{device:GPU-00000000-0000-0000-0000-000000000000,max_workers:2,memory_fraction:0.45}]}' output_dir=runs/pair
