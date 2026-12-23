@@ -1292,7 +1292,7 @@ def _append_capture_the_flag_candidates(
 ) -> None:
     """Append one event per Capture the Flag fact, then at most one completion.
 
-    Each fact must agree with its frames, by C1.C's flag order: a return or a
+    Each fact must agree with its frames, by Core's flag order: a return or a
     timed return leaves the flag home (a timed return starts from countdown
     1); a pickup takes a home or dropped flag and leaves the agent carrying
     it, unless the same agent captured or dropped it this tick; a capture

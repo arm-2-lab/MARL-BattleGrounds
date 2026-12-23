@@ -266,7 +266,7 @@ def _flag_words(rows: _HostArray) -> str | None:
 
     rows is one actor's (8, 12) objective block. Return None unless both flag
     rows (2, your flag; 3, their flag) are active. Columns 4 and 5 say which
-    team controls a flag (decision 139): its own team means home, the other
+    team controls a flag: its own team means home, the other
     team means carried, neither means dropped, with column 6's ticks until it
     goes home. Columns 7-11 name a seen carrier's roster row: an enemy row for
     your flag, an ally row for theirs.

@@ -10,14 +10,14 @@ reaches an Agent POV, even when every agent is seen. The records refuse a
 carrier on the flag's own team, a home flag away from its home and flag events
 without flag trajectories. The rendering layer's flag-row columns equal Core's.
 A NoSharedObs Agent POV scene reads both flags from the recipient's own
-objective rows only (decision 139's state bits): it names a carrier it sees by
+objective rows only: it names a carrier it sees by
 POV key, leaves an unseen carrier unnamed, has no return ticks (None), and
 refuses inactive flag rows, a home row without its owner (your home 1, 0, the
-enemy home 0, 1), a named carrier the view does not hold and bits that break
-decision 139. Its event summary gets one flag_changed line
+enemy home 0, 1), a named carrier the view does not hold and bits that name
+no valid flag state. Its event summary gets one flag_changed line
 per flag whose state changed between its two scenes (a pickup names the
 teammate it sees, at successor), and one for a dropped flag grabbed and
-dropped again (a new spot or a restarted countdown, decision 169), which a
+dropped again (a new spot or a restarted countdown), which a
 whole summary accepts, never for a dropped flag that only counts down; never
 one of the six Oracle flag events; and refuses flag lines without flag
 trajectories. The POV scene test first reads Core's own rows from one real
@@ -233,7 +233,7 @@ def test_all_six_flag_events_reach_oracle_view_and_never_agent_pov(
         _CONTEXT.resolved_env_config.capture_the_flag_dropped_flag_auto_return_steps
     )
     body = tuple(successor.snapshot.agent_positions[0])
-    # Agent 0 takes Team B's flag and falls with it on one tick (decision 169).
+    # Agent 0 takes Team B's flag and falls with it on one tick.
     grab_and_fall = _view(
         start,
         transition,
@@ -504,7 +504,7 @@ def test_agent_pov_reads_both_flags_from_its_own_rows(
             _row(positions[5], touch, enemy=1.0, carrier=0),
             _row(homes[1], touch, enemy=1.0),
         )
-    with pytest.raises(ValueError, match="decision 139"):
+    with pytest.raises(ValueError, match="no valid flag state"):
         scene(
             _row(homes[0], touch, ally=1.0, enemy=1.0), _row(homes[1], touch, enemy=1.0)
         )

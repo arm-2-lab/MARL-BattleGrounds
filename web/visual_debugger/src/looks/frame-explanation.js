@@ -179,7 +179,7 @@ const HIDDEN_SOURCE = "a hidden source";
  * so its line has no points ("Rogue ID 7 fell."), and a carrier's drop rides in it ("Rogue ID 7
  * fell; Team A's flag dropped (30 ticks)."). Each other flag event gives a
  * "flag" item in flagView's words; a champion that picked up a flag and fell on
- * the same tick (decision 169) has its fall listed right after its pickup. The
+ * the same tick has its fall listed right after its pickup. The
  * score line reads "Captures: Team A 1, Team B 0." (scoreLabel) and follows the
  * capture. Pure: no DOM,
  * storage or timers.
@@ -226,7 +226,7 @@ export function explainTick(input) {
 
   // Capture the Flag: a carrier's drop rides in its fall line, and a champion
   // that picked up a flag and fell on the same tick has its fall listed after
-  // its pickup (decision 169). Whether falls score is the mode's rule.
+  // its pickup. Whether falls score is the mode's rule.
   const taskMode = input.taskMode ?? null;
   const fallsScore = fallPoints(taskMode, false) !== null;
   const view = flagView(input, agents);
@@ -1140,7 +1140,7 @@ const FLAG_LINE_KINDS = new Set([
  * up." ("Your team picked up their flag." for theirs), "... captured your flag."
  * or "Your flag was captured.", "Your flag went home." (a return by touch or by
  * the timer, which this view cannot tell apart), "Your flag was dropped.", and
- * for a grab and fall (decision 169), whose grabber the row never names: "Your
+ * for a grab and fall, whose grabber the row never names: "Your
  * flag was picked up and dropped." from home, "Your flag was picked up and
  * dropped again. Its 30 ticks start over." from the ground (the 30 is the
  * public input.returnTicks). dropped(payload) gives a drop's words inside a

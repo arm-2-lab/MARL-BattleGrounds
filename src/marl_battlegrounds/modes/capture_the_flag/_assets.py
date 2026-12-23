@@ -1,6 +1,6 @@
 """Read the installed Capture the Flag map catalog and verify its packaged maps.
 
-Capture the Flag owns its 52 maps (decision 97): data/maps/ and data/manifest.json
+Capture the Flag owns its 52 maps: data/maps/ and data/manifest.json
 in this folder, copied once from Team Deathmatch's on 7 November 2026 and owned by
 Capture the Flag from then on. This module reads only that folder. It reuses Team
 Deathmatch's record models (TDMMapInfo, MapGeometry), so an entry has the same

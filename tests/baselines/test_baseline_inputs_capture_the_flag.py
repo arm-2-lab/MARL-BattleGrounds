@@ -2,7 +2,7 @@
 
 A two-lane game on map 0 with balanced spawns puts Team A on the left bank in
 lane 0 and on the right bank in lane 1, the exact mirror image, flag homes
-included. Decision 139's three flag states are authored into both lanes as
+included. The three flag states are authored into both lanes as
 mirror twins: both flags at home (the reset), both carried in sight of the
 other team (ours by an enemy, theirs by one of us), and both dropped with
 different return countdowns. For each state, seen by Team A and by Team B,
@@ -70,7 +70,7 @@ _AUTHORED = {
     "carried": (((3.0, 3.0), (17.0, 7.0)), (6, 1), (0, 0)),
     "dropped": (((6.0, 2.0), (13.0, 8.0)), (-1, -1), (10, 4)),
 }
-# Decision 139's columns 4 and 5 on our flag's row, then on theirs.
+# Columns 4 and 5 on our flag's row, then on theirs.
 _CONTROL_CODES = {
     "home": ((1, 0), (0, 1)),
     "carried": ((0, 1), (1, 0)),

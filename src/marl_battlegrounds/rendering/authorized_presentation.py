@@ -6071,7 +6071,7 @@ class AgentPovVisualIncomingFlagChangedEventV1(_ReplayIncomingEventBaseV1):
     and the carrier when that view names one. Require event kind flag_changed,
     phase rank 130 and two different states, except dropped to dropped: a flag
     on the ground that an enemy picked up and dropped again on the same tick (a
-    grab and fall, decision 169), so it lies at a new spot or its countdown
+    grab and fall), so it lies at a new spot or its countdown
     started over. The anchor is the carrier at
     successor when the flag ends carried (a pickup), at transition_start when
     it starts carried (a capture or a drop), and None otherwise (a return, or a
@@ -9106,7 +9106,7 @@ def _agent_pov_flag_line_changed(
     bool
         True when the state changed, or when a dropped flag stayed dropped but
         lies at a new spot or its countdown went up (an enemy picked it up and
-        dropped it again on the same tick, decision 169). A dropped flag that
+        dropped it again on the same tick). A dropped flag that
         only counts down is no change. The browser's normalizer and its flag
         look apply the same rule.
     """

@@ -9,8 +9,8 @@ with separately authorized display ownership. Version 3 (frame V3, which only
 adds a context column) reads agent rows exactly as V2 does. A new wire meaning
 needs an explicit version change. A Capture the Flag source (frame V4, context
 V5) gives meaning to objective rows 0-3, the two flag homes and the two flags;
-decode_capture_the_flag_objective_rows_v1 reads them as the C1.C contract and
-decision 139 define them.
+decode_capture_the_flag_objective_rows_v1 reads them and
+refuses a flag row that names no valid state.
 
 Decoders preserve the fields needed for authorized presentation and check exact
 Python wire values. They do not infer visibility, hidden state, status sources
@@ -166,7 +166,7 @@ OBJECTIVE_FEATURE_CONTROLLED_BY_ALLY_TEAM_V1: Final = 4
 OBJECTIVE_FEATURE_CONTROLLED_BY_ENEMY_TEAM_V1: Final = 5
 OBJECTIVE_FEATURE_STEPS_UNTIL_DROPPED_FLAG_RETURNS_V1: Final = 6
 # Columns 7-11: one-hot over the carrier team's five observation rows, set only
-# when the actor sees the carrier or is it (decision 155).
+# when the actor sees the carrier or is it.
 OBJECTIVE_FEATURE_CARRIER_ROW_START_V1: Final = 7
 OBJECTIVE_FEATURE_CARRIER_ROW_STOP_V1: Final = 12
 
@@ -601,7 +601,7 @@ class CaptureTheFlagFlagRowV1:
     position : tuple[float, float]
         World (x, y) of the flag now, in map units.
     carried : bool
-        Whether an agent carries the flag (decision 139's carried bit).
+        Whether an agent carries the flag.
     countdown_steps : int
         Ticks before a dropped flag goes home by itself; 0 unless dropped.
     carrier_row : int | None
@@ -614,7 +614,7 @@ class CaptureTheFlagFlagRowV1:
     position: tuple[float, float]
     """World (x, y) of the flag now, in map units."""
     carried: bool
-    """Whether an agent carries the flag (decision 139's carried bit)."""
+    """Whether an agent carries the flag."""
     countdown_steps: int
     """Ticks before a dropped flag goes home by itself; 0 unless dropped."""
     carrier_row: int | None
@@ -677,12 +677,12 @@ def decode_capture_the_flag_objective_rows_v1(
     Raises
     ------
     ValueError
-        A flag row is inactive (Core fills these rows from his C1.4 on, so an
-        earlier Capture the Flag recording has none); a value is not an exact
+        A flag row is inactive (an early Capture the Flag recording has no
+        flag rows); a value is not an exact
         wire float; the two homes or the two flags disagree about their reach,
         or a reach is not positive; a home row names the wrong owner (columns
         4-5 are the actor's own home 1, 0 and the enemy home 0, 1); or a flag's
-        bits break decision 139: its own flag is home (1, 0), carried by an
+        bits name no valid state: its own flag is home (1, 0), carried by an
         enemy (0, 1) or dropped (0, 0), and the enemy flag home (0, 1), carried
         by a teammate (1, 0) or dropped (0, 0). A dropped flag counts down from
         at least 1, a home or carried flag does not count, a home flag sits at
@@ -696,8 +696,8 @@ def decode_capture_the_flag_objective_rows_v1(
     for slot in range(OBJECTIVE_SLOT_ENEMY_FLAG_V1 + 1):
         if not _wire_bool(rows[slot][OBJECTIVE_FEATURE_ACTIVE_V1], name="active"):
             raise ValueError(
-                "this Capture the Flag recording has no flag rows; Core fills "
-                "them from C1.4 on."
+                "this Capture the Flag recording has no flag rows; an early "
+                "version made it."
             )
 
     def point(slot: int) -> tuple[float, float]:
@@ -730,7 +730,7 @@ def decode_capture_the_flag_objective_rows_v1(
         )
 
     def flag(slot: int, home: tuple[float, float]) -> CaptureTheFlagFlagRowV1:
-        """Decode flag row slot against its home and decision 139's bits."""
+        """Decode flag row slot against its home and the valid flag states."""
         ally_bit, enemy_bit = bits(slot)
         own_flag = slot == OBJECTIVE_SLOT_ALLY_FLAG_V1
         carried, at_home = (enemy_bit, ally_bit) if own_flag else (ally_bit, enemy_bit)
@@ -752,7 +752,7 @@ def decode_capture_the_flag_objective_rows_v1(
             or sum(carrier_bits) > 1
             or (any(carrier_bits) and not carried)
         ):
-            raise ValueError("a flag row breaks decision 139's flag states.")
+            raise ValueError("a flag row names no valid flag state.")
         return CaptureTheFlagFlagRowV1(
             position=position,
             carried=carried,

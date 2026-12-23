@@ -5337,7 +5337,7 @@ class CaptureTheFlagCompletedEventV1(EvaluationEventBaseV1):
     Notes
     -----
     The twin of TeamDeathmatchCompletedEventV1. Mode events follow every
-    shared event, as Team Deathmatch's do; among themselves they keep C1.C's
+    shared event, as Team Deathmatch's do; among themselves they keep Core's
     flag order (return, pickup, capture, drop, timed return).
     """
 

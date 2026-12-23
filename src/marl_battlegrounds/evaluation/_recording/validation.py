@@ -5,8 +5,7 @@ epochs, inactive padding, information sharing, task completion, and canonical
 events. They read Core-authored facts; they do not replay simulator physics.
 Historical frame versions remain paired with their declared context version.
 Capture the Flag records (context V5, frame V4, transition V2) get the same
-checks with their own task authority and context columns, written to the C1.C
-contract.
+checks with their own task authority and context columns.
 """
 
 from typing import cast
@@ -429,7 +428,7 @@ def _validate_task_context_projection(
     For each active slot, verify tick, horizon, mode, team-relative scores, threshold,
     and unused task padding; for context V4 also check that column 19 equals the
     float32 value of the recorded Red Zone depth. A Capture the Flag row (context
-    V5) follows C1.C: column 8 is 1, column 9 the four objective rows, columns 14
+    V5) differs: column 8 is 1, column 9 the four objective rows, columns 14
     and 15 the observer's own and the enemy's captures, column 18 the capture
     threshold, and every other task column, the depth included, 0. Inactive
     context rows must be neutral. Raise ValueError on disagreement; these frozen
@@ -544,8 +543,7 @@ def derive_and_validate_task_authority(
     slots zero. terminated equals threshold completion and truncated horizon
     completion; both may hold. End reasons are the mode's prefix plus
     _score_threshold, _horizon or _score_threshold_at_horizon. Recorded Core
-    facts only; nothing is rerun. The Capture the Flag rule is checked
-    against Core's own rewards at C1.3's acceptance.
+    facts only; nothing is rerun.
     """
     if isinstance(context, EvaluationEpisodeContextV5):
         authority = _derive_capture_the_flag_authority(

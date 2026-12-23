@@ -2088,14 +2088,14 @@ def _pov_capture_the_flag(
     alone in NoSharedObs; the recipient, then its admitted teammates, in
     SharedObs. Return None unless the recipient's source is a Capture the Flag
     one (axis mapping V4). team_id is the recipient's team. Positions, states
-    and countdowns are public to every actor (C1.C), so every source must agree
+    and countdowns are public to every actor, so every source must agree
     on them. A carrier is named when a source's rows name one, which they do
-    only for a body that source sees or is (decision 155); it is resolved
+    only for a body that source sees or is; it is resolved
     through that source's own observation rows to a public ID, then to its POV
     key in agent_by_public_id. The return ticks have no actor source, so
     return_steps is None; every view reads that public rule setting from its
     match summary (``MatchSummaryV1.flag_return_steps``). Raise ValueError
-    when rows are missing or break decision 139
+    when rows are missing or name no valid flag state
     (decode_capture_the_flag_objective_rows_v1), when sources disagree about a
     flag or name different carriers, or when a named carrier's body is not in
     this view. Nothing is read from Oracle data.
@@ -2210,7 +2210,7 @@ def build_no_shared_obs_authorized_scene_v1(
     ValueError
         Session text, live index, source/catalog validation, identity, lifecycle
         or fixed class-capability joins fail, or a Capture the Flag frame's flag
-        rows are missing (before his C1.4) or break decision 139.
+        rows are missing (an early recording) or name no valid flag state.
 
     Notes
     -----
@@ -2534,8 +2534,8 @@ def build_shared_obs_authorized_scene_v1(
     ValueError
         Source set, headers, topology, epoch, availability, lifecycle, catalog
         or duplicate-body facts disagree, or Capture the Flag rows are missing
-        (before his C1.4), break decision 139, disagree between sources, name
-        different carriers or name a carrier this view does not hold.
+        (an early recording) or name no valid flag state, disagree between
+        sources, name different carriers or name a carrier this view does not hold.
 
     Notes
     -----

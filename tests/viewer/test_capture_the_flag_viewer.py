@@ -5,8 +5,8 @@ all six flag events and a grab and fall opens in the Replay Viewer in Oracle
 View and in each Agent POV, and at every frame each view gets its own flags.
 Oracle View shows both flags with their carriers and gets the six flag events
 with their agents, in recorded order. Each Agent POV shows both flags as its
-own objective rows give them (a carrier only when the actor is or sees it,
-decision 155), gets one flag_changed line per flag whose state changed, and
+own objective rows give them (a carrier only when the actor is or sees
+it), gets one flag_changed line per flag whose state changed, and
 never gets an Oracle flag event. Every view's match summary ends with Team
 A's winning capture. build_match_summary_v1 summarizes a Capture the Flag
 frame (context V5) as task mode 3, with the captures as scores, the captures
@@ -25,8 +25,8 @@ The Rune Scrubber marks every capture at its tick, by the capturing team, in
 Oracle View and in every Agent POV, and names the capturer only where the view
 saw the carrier. The frames,
 objective rows and flag facts are hand-set, as in
-tests/rendering/test_capture_the_flag_presentation.py, until Core scores Capture
-the Flag (his C1.3 and C1.4). Host only, on CPU. The live NoSharedObs views read
+tests/rendering/test_capture_the_flag_presentation.py, not played. Host only, on CPU.
+The live NoSharedObs views read
 context V5 exactly: every frame and every tick of the story gives the same slice
 as the shared Agent POV builder, with the context unchanged.
 """
@@ -154,8 +154,8 @@ def _with_c1c_rows(
     context: EvaluationEpisodeContextV5, frame: EvaluationFrameV4
 ) -> EvaluationFrameV4:
     # Fill each active actor's context columns 6-18 and flag rows 0-3 from the
-    # hand-set snapshot, the way Core fills them from a real one (C1.C, with
-    # each home's owner in columns 4-5).
+    # hand-set snapshot, the way Core fills them from a real one, with
+    # each home's owner in columns 4-5.
     config = context.resolved_env_config
     homes = config.capture_the_flag_flag_home_positions
     capture = config.capture_the_flag_flag_capture_distance
@@ -192,7 +192,7 @@ def _with_c1c_rows(
         for objective_row, flag in ((2, own), (3, enemy)):
             carrier = snapshot.capture_the_flag_flag_carrier_slots[flag]
             countdown = snapshot.capture_the_flag_dropped_flag_countdowns[flag]
-            # Decision 139: a home flag is its owner's, a carried flag its
+            # A home flag is its owner's, a carried flag its
             # carrier's team's, and a dropped flag nobody's.
             holder = None if countdown else flag + 1
             carrier_rows = [0.0] * 5
@@ -201,7 +201,7 @@ def _with_c1c_rows(
                 unit_row = team_slots[holder].index(carrier)
                 side = "ally" if holder == team else "enemy"
                 seen = observation[f"{side}_visibility_mask"][slot][unit_row]
-                # Decision 155: a row names only a carrier the actor is or sees.
+                # A row names only a carrier the actor is or sees.
                 if carrier == slot or seen:
                     carrier_rows[unit_row] = 1.0
             objectives[slot][objective_row] = [
@@ -322,8 +322,8 @@ def _with_story(
     # Per tick: the successor's flags, the outcome and the flag facts.
     # Flag 0 is Team A's and flag 1 Team B's; agents 0 and 1 are Team A's.
     story: list[tuple[dict[str, object], int, dict[str, set[int]]]] = [
-        # Agent 5 grabs Team A's flag and falls with it on the same tick
-        # (decision 169), while agent 0 picks up Team B's flag.
+        # Agent 5 grabs Team A's flag and falls with it on the same tick,
+        # while agent 0 picks up Team B's flag.
         (
             {
                 "flag_carrier_slots": (None, 0),

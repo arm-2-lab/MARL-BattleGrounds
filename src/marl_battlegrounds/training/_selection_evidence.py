@@ -440,7 +440,7 @@ def _pass_rows(
         expected = dict(source)
         if episode["spawn_locations"] == 1:
             # Records keep only their mode's fields: a Team Deathmatch record
-            # has pads and no flag homes, and both have exchanged since C1.1.
+            # has pads and no flag homes. Each field it has is exchanged.
             for name in SPAWN_EXCHANGE_FIELDS:
                 if name in source:
                     expected[name] = source[name][::-1]

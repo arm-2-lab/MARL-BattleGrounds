@@ -10,12 +10,12 @@ V4 and transition V2. A real game captured under context V5 records frame V4
 and transition V2 with the flags at home and no carrier (None), and every
 record reloads from its JSON. The snapshot refuses a carrier on the flag's own
 team, a carried flag that counts down, and one away from its carrier. The
-decoder turns hand-set flag facts into events in C1.C's order: a steal and a
+decoder turns hand-set flag facts into events in Core's order: a steal and a
 drop by one agent on one tick, a capture that wins at the threshold, a return
 and a timed return. It refuses captures, pickups, drops and timed returns that
 disagree with their frames, and an outcome that disagrees with the captures.
 The task authority rewards a Capture the Flag win +1 and a loss -1 and names
-the end reason. Context rows follow C1.C (column 9 is 4, the captures in 14
+the end reason. Context rows hold the mode's facts (column 9 is 4, the captures in 14
 and 15, the threshold in 18). A Capture the Flag config rebuilt from its
 record, exchanged or not, equals the original. Host only, on CPU.
 """

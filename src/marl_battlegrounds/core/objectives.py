@@ -403,7 +403,7 @@ def update_capture_the_flag_flags(
     )
 
     # Carriers after the capture: a captured flag has none, so its carrier drops
-    # nothing below, even if killed this tick (decision 160).
+    # nothing below, even if killed this tick: captures come before combat.
     flag_carrier_slot_after_capture_by_flag = jnp.where(
         flag_is_capped_this_tick_by_flag, -1, flag_carrier_slot_after_pickup_by_flag
     )

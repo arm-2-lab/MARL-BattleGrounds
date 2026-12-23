@@ -5,7 +5,7 @@ goes through initialize_scenario_state; each check runs for Team A and for its
 mirror image as Team B. Contracts: an observer's flag rows (0-3) pass the
 recorded-row decoder (decode_capture_the_flag_objective_rows_v1): the home
 rows name their owner (yours 1, 0, the enemy's 0, 1) and each flag's state
-follows decision 139, at home (both flags at the start, from both teams),
+is one of three, at home (both flags at the start, from both teams),
 carried by an enemy or dropped with its countdown, and the enemy flag the same
 way seen from the other side. The carrier one-hot names the carrier's roster
 row only when the observer sees it or is it (the observer's own

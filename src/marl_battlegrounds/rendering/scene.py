@@ -2412,7 +2412,7 @@ def capture_the_flag_flag_state(
     carried : bool
         Whether an agent carries the flag: a carrier slot in the snapshot, or
         the "controlled by" column of the carrier's team in an actor's flag
-        row (decision 139).
+        row.
     countdown_steps : int
         Ticks before the dropped flag goes home by itself; 0 unless dropped.
 
@@ -5651,7 +5651,7 @@ class FlagAgentVisualEventBaseV2(FlagVisualEventBaseV2):
         The acting agent's global slot, a Python int in 0..9.
     agent_anchor : VisualAgentAnchorV2
         Matching agent anchor at successor: where the agent ended the tick
-        (for a drop, the body where the flag fell, decision 159).
+        (for a drop, the body where the flag fell).
     touches_own_flag : ClassVar[bool]
         True only for a return; every other kind acts on the enemy's flag.
 

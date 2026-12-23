@@ -5,7 +5,7 @@ rules instead of Team Deathmatch's. When both flag rows are active, a Flags
 line says in words whether each flag is home, carried (naming the seen carrier
 by roster name, an enemy for your flag and an ally for theirs, or saying the
 carrier is not seen) or dropped with its ticks until it goes home, read from
-columns 4 to 11 (decision 139); each teammate source with active flag rows gets
+columns 4 to 11; each teammate source with active flag rows gets
 its own flags line. The exact objective rows are still printed. Flag rows are
 hand-placed on a Capture the Flag reset, so the check does not wait for Core
 to fill them.
