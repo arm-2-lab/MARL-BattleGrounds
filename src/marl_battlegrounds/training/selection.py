@@ -730,18 +730,16 @@ def _build_selection(
         _conditions(winners)
         confirmation_comparison = _roots(winners, declared)
         order = {seed: index for index, seed in enumerate(declared["seed_order"])}
-        best = min(
-            runs,
-            key=lambda run: (
-                (*_key(run["winner"], declared["rule"]), order[run["seed"]])
-                if declared["rule"] == "point_margin"
-                else (
-                    *_key(run["winner"], declared["rule"])[:2],
-                    order[run["seed"]],
-                    *_key(run["winner"], declared["rule"])[2:],
-                )
-            ),
-        )
+        # Seed order follows the earlier step for point margin and precedes it
+        # for the older rules. It always precedes the checkpoint ID.
+        place = 3 if declared["rule"] == "point_margin" else 2
+
+        def rank(run: Record) -> tuple[Any, ...]:
+            """Order one run's winner, with its seed's declared place inserted."""
+            key = _key(run["winner"], declared["rule"])
+            return (*key[:place], order[run["seed"]], *key[place:])
+
+        best = min(runs, key=rank)
         across = {
             "routine_comparison": routine_comparison,
             "confirmation_comparison": confirmation_comparison,
@@ -791,11 +789,12 @@ def reselect_checkpoint(
     declaration : str, Path or mapping
         Schema 1 JSON/YAML or mapping with a required name. YAML needs the
         optional hydra extra. rule is point_margin (the only new
-        rule): mean Team A minus Team B points, then earlier steps and checkpoint
-        ID. Every saved validation cell must contain finite points for both
-        teams. Wins and kills remain descriptive. shortlist_size defaults to
-        two; the final checkpoint is always included. across_runs defaults to
-        False; True requires seed_order for remaining exact ties between runs.
+        rule): mean Team A minus Team B points, then earlier steps, seed_order
+        between runs and checkpoint ID. Every saved validation cell must contain
+        finite points for both teams. Wins and kills remain descriptive.
+        shortlist_size defaults to two; the final checkpoint is always included.
+        across_runs defaults to False; True requires seed_order for remaining
+        exact ties between runs.
         allow_different_roots defaults to False. confirmation_root and
         confirmation_seed_pairs optionally declare fresh confirmation tasks.
         A child run defaults to its saved effective confirmation root and pair

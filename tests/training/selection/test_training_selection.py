@@ -5,6 +5,8 @@ selection-evidence tests exercise real artifact and saved-game verification.
 New choices use saved point margins alone; old choices keep their saved rules.
 No learning, provider call or GPU work occurs. Missing confirmation tasks must
 produce executable public calls, never a provisional winner presented as final.
+The declared seed order breaks an exact tie between runs: after the earlier step
+for point margin, before it for the older rules, and always before the ID.
 """
 
 import copy
@@ -212,6 +214,48 @@ def test_completed_follow_up_keeps_pending_decision_and_rule(
             },
             output_dir=tmp_path / "bad",
         )
+
+
+def _own_ids(item: dict[str, Any], prefix: str, more_steps: int = 0) -> dict[str, Any]:
+    names = {key: f"{prefix}-{key}" for key in item["actors"]}
+    for row in item["records"]:
+        row.update(
+            panel_task_description(
+                checkpoint_id=names[row["checkpoint_id"]],
+                actor_digest=row["actor_digest"],
+                env_steps=row["env_steps"] + more_steps,
+                panel=item["panel"],
+                purpose=row["purpose"],
+                seed_pairs=row["seed_pairs"],
+                red_zone_depth=row["red_zone_depth"],
+            )
+        )
+    item["actors"] = {
+        names[key]: {**actor, "checkpoint_id": names[key]}
+        for key, actor in item["actors"].items()
+    }
+    item["final_checkpoint_id"] = names[item["final_checkpoint_id"]]
+    return item
+
+
+@pytest.mark.parametrize("order", [[11, 22], [22, 11]])
+def test_seed_order_breaks_an_exact_tie_before_the_checkpoint_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: list[int]
+) -> None:
+    roots = [tmp_path / "first", tmp_path / "second"]
+    items = {
+        root: _own_ids(_evidence(root, seed), prefix)
+        for root, seed, prefix in zip(roots, (11, 22), ("3f", "a7"), strict=True)
+    }
+    _reader(monkeypatch, items)
+    result = selection.reselect_checkpoint(
+        roots,
+        declaration={"name": "Tie", "across_runs": True, "seed_order": order},
+        output_dir=tmp_path / "choice",
+    )
+    assert result["across_run_selection"]["seed"] == order[0]
+    path = tmp_path / "choice/selection_decision.json"
+    assert selection.read_selection_decision(path, verify_evidence=True) == result
 
 
 @pytest.mark.parametrize(("first_steps", "expected_seed"), [(6, 11), (8, 22)])
@@ -661,6 +705,29 @@ def test_across_run_routine_roots_require_permission_and_keep_unpaired_label(
         result["across_run_selection"]["confirmation_comparison"]
         == "Common Declared Root"
     )
+
+
+@pytest.mark.parametrize("rule", ["saved", "score_then_kills", "score_then_step"])
+def test_older_rules_put_seed_order_before_the_earlier_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: str
+) -> None:
+    roots = [tmp_path / "first", tmp_path / "second"]
+    items = {
+        root: _own_ids(_evidence(root, seed), prefix, steps)
+        for root, seed, prefix, steps in zip(
+            roots, (11, 22), ("3f", "a7"), (0, 1), strict=True
+        )
+    }
+    _reader(monkeypatch, items)
+    for order in ([11, 22], [22, 11]):
+        declaration = selection._declaration(
+            {"name": "Tie", "rule": rule, "across_runs": True, "seed_order": order},
+            allow_historical=True,
+        )
+        result = selection._build_selection(
+            roots, declaration, tmp_path / "historical", None
+        )
+        assert result["across_run_selection"]["seed"] == order[0]
 
 
 @pytest.mark.parametrize("rule", ["saved", "score_then_kills", "score_then_step"])
