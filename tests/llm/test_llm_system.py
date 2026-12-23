@@ -580,13 +580,13 @@ def test_chat_mode_uses_no_tokenizer_or_vllm_generation_fields(
 def test_cancellation_cannot_become_fallback_or_adopt_history(
     game: tuple[Environment, Observations, EnvironmentState],
 ) -> None:
-    entered, release = threading.Event(), threading.Event()
+    entered, release = threading.Semaphore(0), threading.Event()
     model = Model()
 
     def stalled(handler: BaseHTTPRequestHandler, payload: dict[str, Any]) -> None:
         if handler.path.endswith("chat/completions"):
-            entered.set()
-            assert release.wait(3)
+            entered.release()
+            assert release.wait(20)
         model.serve(handler, payload)
 
     supplied = inputs(game)
@@ -601,7 +601,9 @@ def test_cancellation_cannot_become_fallback_or_adopt_history(
                 method.apply, method.variables, memory, supplied, jax.random.key(2)
             )
             try:
-                assert entered.wait(2)
+                # Both workers must wait inside a request: one that starts after the
+                # close is refused with another error.
+                assert entered.acquire(timeout=10) and entered.acquire(timeout=10)
                 client.close()
                 with pytest.raises(RequestCancelledError):
                     result.result(timeout=1)
