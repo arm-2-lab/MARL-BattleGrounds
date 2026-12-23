@@ -279,7 +279,7 @@ downloaded.
   `XLA_PYTHON_CLIENT_MEM_FRACTION`. Weights & Biases logs in offline mode.
 - On a GPU, our run does not repeat your home run exactly. Setting
   `XLA_FLAGS=--xla_gpu_deterministic_ops=true` in your train command makes it
-  repeat on an RTX 5090, but it trains 3.6 times slower in the same 10 hours.
+  repeat on an RTX 5090, but it trains much slower in the same 10 hours.
 - If your run crashes, we enter its last choice, or else its last save. You may
   then send a version with the bug fixed; one that changes only its settings is
   a duplicate. A different algorithm or model design is a different method. If
@@ -343,12 +343,10 @@ leaderboard stays in the pool and in past tables.
 
 **Why These Numbers.**
 
-- **255 million game steps and 10 hours** sit above our own slowest baseline,
-  which takes about 8.7 hours to reach 250 million game steps on one RTX 5090.
-  The six Season 0 baselines took about 3.6 to 6.9 hours, counting each first run
-  and its continuation (see the
-  [hyperparameter search record](../scripts/paper_experiments/hyperparameter_search.md)),
-  so every learned entrant of ours meets the limits an entry faces.
+- **255 million game steps and 10 hours** sit well above our own baselines,
+  which reach 250 million game steps in 1.3 to 2.4 hours on one RTX 5090. So every
+  learned method of ours meets the limits an entry faces, and there is room for
+  methods that need more time per game step.
 - **One budget for everyone** means an entry wins by learning more from each
   game step and doing more with each hour on the card.
 - **The play limits** exist because every entrant becomes a downloadable

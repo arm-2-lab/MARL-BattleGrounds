@@ -4,7 +4,7 @@ See how fast MARL-BattleGrounds runs, what each optional feature costs, and how 
 
 Website: https://marl-battlegrounds.com/#performance
 
-On one RTX 5090 with 1,024 parallel 5v5 games, the simulator alone runs 50,416 game steps per second (random legal actions, compilation excluded), and recurrent MAPPO trains at 29,878 game steps per second in pure self-play.
+On one RTX 5090 with 1,024 parallel 5v5 games, the simulator alone runs 50,416 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
 
 ## How Fast
 
@@ -64,21 +64,18 @@ when it starts, so memory readings show that reservation, not real use.
 python -m marl_battlegrounds.experiments.train method=mappo output_dir=runs/mappo
 ```
 
-Recurrent MAPPO in pure self-play, 1,024 games, 32-tick rollouts: 29,878 game steps per
-second (median of the 37 updates after warm-up), 5.0 GB peak JAX memory, 4.8 GB peak RAM.
-The table times each baseline's continuation from 40,108,032 to 250,675,200 transitions,
-against an opponent pool, one RTX 5090 per run; hours include setup and 20 validation checks.
+One run of 250,675,200 transitions, with its opponents, setup and validation, alone on one RTX 5090:
 
-| Method | Parallel Games | Hours | Transitions per Second | JAX Memory in Use | Host RAM |
-| --- | --- | --- | --- | --- | --- |
-| Feedforward MAPPO | 512 | 2.98 | 19,628 | 2.8 GB | 13.5 GB |
-| Recurrent MAPPO | 512 | 3.22 | 18,168 | 3.1 GB | 14.5 GB |
-| Feedforward IPPO | 512 | 3.31 | 17,664 | 2.8 GB | 14.1 GB |
-| Recurrent IPPO | 512 | 3.55 | 16,458 | 3.0 GB | 14.2 GB |
-| QMIX | 768 | 4.50 | 13,008 | 12.1 GB | 18.6 GB |
-| PQN-VDN | 768 | 5.79 | 10,103 | 15.2 GB | 12.7 GB |
+| Method | Parallel Games | Hours per Run |
+| --- | --- | --- |
+| Recurrent IPPO, feedforward IPPO, feedforward MAPPO | 512 | 1.4 |
+| Recurrent MAPPO | 512 | 1.7 |
+| HAPPO | 512 | 2.3 |
+| TarMAC | 512 | 2.4 |
+| QMIX | 768 | 1.3-1.6 |
+| PQN-VDN | 768 | 1.9-2.2 |
 
-**Watch Out:** small runs are mostly setup: with that pool, a fresh run spends 25-31 s on setup
+**Watch Out:** small runs are mostly setup: with trained opponents, a fresh run spends 25-31 s on setup
 and 37-78 s compiling before its first block. A short run's time per transition misleads.
 
 ## Several Runs on One GPU
