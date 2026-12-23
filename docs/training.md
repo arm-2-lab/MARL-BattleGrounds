@@ -63,8 +63,8 @@ config = training.TrainConfig(method="qmix", qmix=QMIXConfig(q_lr=1e-4))
 | `pqn_vdn` | Recurrent PQN-VDN | 512-wide recurrent Q-network, no replay | Sum of the agents' values |
 | `pqn_iql` | Recurrent PQN-IQL | Same | None: each agent learns its own value |
 
-HAPPO updates one class at a time, in a random order, so each class learns against the
-classes already updated. A TarMAC actor reads the messages its teammates sent one tick
+HAPPO updates one group of actors at a time, by default one class, in a random order, so each
+group learns against the groups already updated. A TarMAC actor reads the messages its teammates sent one tick
 earlier.
 
 PPO methods, HAPPO and TarMAC take `ppo=PPOConfig(...)`, QMIX `qmix=QMIXConfig(...)`, and PQN-VDN and PQN-IQL `pqn=PQNConfig(...)`.
@@ -74,10 +74,10 @@ Loaded PPO, HAPPO and TarMAC actors sample; QMIX, PQN-VDN and PQN-IQL play greed
 Tutorials, from a checkout: [qmix_training.py](../examples/training/qmix_training.py), [pqn_training.py](../examples/training/pqn_training.py).
 
 **Watch Out:** another method's settings block is an error. With your own `ppo` block, HAPPO also
-needs `parameter_sharing="class"` or `"none"` in it. Recurrent PPO needs
-`num_envs` divisible by `groups` × `minibatches` (4); PQN-VDN by `num_minibatches` (16).
-PQN-VDN first plays 132 random rounds (one round is one tick of every game in the batch)
-that count in the budget.
+needs `parameter_sharing="class"` or `"none"` in it; TarMAC works only with `"all"`. Recurrent
+PPO, HAPPO and TarMAC need `num_envs` divisible by `groups` × `minibatches` (4), PQN-VDN and
+PQN-IQL by `num_minibatches` (16). Both PQN methods first play 132 random rounds (one round is one
+tick of every game in the batch) that count in the budget.
 QMIX saves its replay in every checkpoint; 512 games with the default 1,000 rows
 do not fit a 32 GB card.
 
