@@ -1119,7 +1119,7 @@ _MAPS = 42
 
 
 def _check_ppo_rivals(config: TrainConfig) -> None:
-    """Validate optional PPOConfig rival settings against ``TrainConfig``.
+    """Validate optional PPOConfig agent-modeling settings against ``TrainConfig``.
 
     Parameters
     ----------
@@ -1131,7 +1131,7 @@ def _check_ppo_rivals(config: TrainConfig) -> None:
     Raises
     ------
     ValueError
-        Any optional rival setting is paired with an incompatible method, task,
+        Any optional agent-modeling setting is paired with an incompatible method, task,
         batch size, rollout length, or ``initial_actor``.
     """
     ppo = config.ppo

@@ -1,4 +1,4 @@
-"""Backend-free configuration dataclasses for agent-modeling and rival methods.
+"""Backend-free configuration dataclasses for the agent-modeling methods.
 
 This module uses only the Python standard library (zero JAX, Flax, Optax, NumPy,
 or ``marl_battlegrounds.core`` imports) so ``baselines.config`` and
