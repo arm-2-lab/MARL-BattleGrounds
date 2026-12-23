@@ -116,7 +116,7 @@ def run(
     members = (
         dict(partners)
         if partners is not None
-        else {"scripted": "tdm-alpha", "custom": load_idle()}
+        else {"scripted": "tdm-alpha-v2", "custom": load_idle()}
     )
     if not members:
         raise ValueError("Supply at least one frozen partner")
@@ -193,7 +193,7 @@ def run(
         )
         games = marl_bgs.evaluate(
             deployed,
-            "tdm-alpha",
+            "tdm-alpha-v2",
             maps=[47],
             system_roster=rosters["system"],
             opponent_roster=rosters["opponent"],

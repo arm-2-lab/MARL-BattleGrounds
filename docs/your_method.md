@@ -49,7 +49,7 @@ def host_act(variables, memory, inputs, keys):  # NumPy inputs; any Python insid
     return ActorAction(stay, stay, stay), memory
 shared = marl_bgs.shared_policy(marl_bgs.Policy("My Policy", choose))
 python_team = marl_bgs.System("Stand Still", host_act, execution="host")
-mixed = marl_bgs.team(shared, "tdm-beta", slots=[[0, 1, 2], [3, 4]])
+mixed = marl_bgs.team(shared, "tdm-beta-v2", slots=[[0, 1, 2], [3, 4]])
 ```
 
 A `Policy` decides for one agent; `shared_policy` runs it for every agent (shared weights,
@@ -67,7 +67,7 @@ import jax
 import marl_battlegrounds as marl_bgs
 
 env = marl_bgs.make("tdm", map_id=0, num_envs=32)
-foe = marl_bgs.shared_policy(marl_bgs.policy("tdm-alpha"))
+foe = marl_bgs.shared_policy(marl_bgs.policy("tdm-alpha-v2"))
 key, reset_key, memory_key = jax.random.split(jax.random.key(0), 3)
 obs, state = env.reset(reset_key)
 memory = marl_bgs.init_systems(mine, foe, obs, state, memory_key)

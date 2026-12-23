@@ -324,13 +324,13 @@ def launch(
         familiarity = cast(
             dict[str, dict[str, str]], json.loads(Path(familiarity).read_text())
         )
-    focals = {"tdm-alpha": "tdm-alpha"} if focals is None else focals
+    focals = {"tdm-alpha-v2": "tdm-alpha-v2"} if focals is None else focals
     partners = (
         {"random": "random", "local-host": "local-host"}
         if partners is None
         else partners
     )
-    opponents = {"tdm-beta": "tdm-beta"} if opponents is None else opponents
+    opponents = {"tdm-beta-v2": "tdm-beta-v2"} if opponents is None else opponents
     destination = Path(output_dir)
     rows = run(
         destination,

@@ -10,13 +10,13 @@ Website: https://marl-battlegrounds.com/#round-robin
 import marl_battlegrounds as marl_bgs
 
 result = marl_bgs.run_tournament(
-    ["random", "tdm-alpha"], maps=[47], games_per_opponent=4, max_steps=16, num_envs=4, seed=7
+    ["random", "tdm-alpha-v2"], maps=[47], games_per_opponent=4, max_steps=16, num_envs=4, seed=7
 )
 print(result.table("tournament_rankings"))
 ```
 
 ```bash
-python -m marl_battlegrounds tournament --entrants random,tdm-alpha,tdm-beta \
+python -m marl_battlegrounds tournament --entrants random,tdm-alpha-v2,tdm-beta-v2 \
   --games-per-opponent 100 --output-dir runs/tournament
 ```
 
@@ -42,7 +42,7 @@ maps), or the call fails before any game. Every entrant needs its own name.
 ## Save a Field and Reuse It
 
 ```json
-{"entrants": ["random", "tdm-alpha", "tdm-beta"], "maps": [47, 48, 49, 50, 51],
+{"entrants": ["random", "tdm-alpha-v2", "tdm-beta-v2"], "maps": [47, 48, 49, 50, 51],
  "games_per_opponent": 100, "seed": 7}
 ```
 
@@ -102,7 +102,7 @@ never change rank, rating or admission, and the library does not print them.
 ## Add a Challenger
 
 ```python
-challenged = marl_bgs.run_tournament(config="field.json", challenger="tdm-gamma")
+challenged = marl_bgs.run_tournament(config="field.json", challenger="tdm-gamma-v2")
 print(challenged.table("matchup_results"))
 ```
 
@@ -137,7 +137,7 @@ on artificial records built by [`canonical_fixture.py`](../examples/tournaments/
 
 ```python
 field = {
-    "entrants": ["random", "tdm-alpha", "tdm-beta"], "maps": [42, 43, 44, 45, 46],
+    "entrants": ["random", "tdm-alpha-v2", "tdm-beta-v2"], "maps": [42, 43, 44, 45, 46],
     "games_per_opponent": 10, "max_steps": 2,
     "selection": {"size": 2, "failure_policy": "require-complete-field"},
 }

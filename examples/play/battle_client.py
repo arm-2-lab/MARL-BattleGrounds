@@ -405,7 +405,7 @@ def scenario_partners(args: argparse.Namespace) -> int:
     specification = build_tdm_scenario_specification(5, schedule)
     seed = schedule.realized_seed_protocols[0]
     assert seed.root_seed is not None
-    opponent = "tdm-beta" if 5 in TDM_BETA_SCENARIO_IDS else "tdm-alpha"
+    opponent = "tdm-beta-v2" if 5 in TDM_BETA_SCENARIO_IDS else "tdm-alpha-v2"
     # Scenario recording assigns two numeric episode IDs per packaged scenario.
     episode_id = (scenario.info.scenario_id - 1) * 2 + 1
     focal = load_system(args.focal)

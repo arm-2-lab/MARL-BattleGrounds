@@ -90,14 +90,14 @@ On one RTX 5090 with 1,024 parallel 5v5 games, the simulator alone runs 50,416 g
 
 ## Train
 
-One command trains recurrent IPPO with the Season 0 learner settings (250 million game
-steps) against itself, its past copies and the three scripted opponents, and keeps its
-best checkpoint on the validation maps. [What Training Costs](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/performance.md#what-training-costs)
+One command trains recurrent IPPO with our tuned settings (250 million game steps)
+against itself, its past copies and the four scripted opponents, and keeps its best
+checkpoint on the validation maps. [What Training Costs](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/performance.md#what-training-costs)
 gives the time and memory on one GPU.
 
 ```bash
 python -m marl_battlegrounds.experiments.train method=ippo pool=scripted \
-  'validation_opponents=[tdm-alpha,tdm-beta,tdm-gamma]' output_dir=runs/my-ippo
+  'validation_opponents=[tdm-alpha-v2,tdm-beta-v2,tdm-gamma-v2,tdm-delta]' output_dir=runs/my-ippo
 ```
 
 ## Evaluate
@@ -105,7 +105,7 @@ python -m marl_battlegrounds.experiments.train method=ippo pool=scripted \
 ```python
 import marl_battlegrounds as marl_bgs
 
-results = marl_bgs.evaluate("random", "tdm-alpha", num_episodes=32, num_envs=32)
+results = marl_bgs.evaluate("random", "tdm-alpha-v2", num_episodes=32, num_envs=32)
 print(results.head_to_head())  # games, wins, draws, losses, point margin
 ```
 
@@ -122,7 +122,7 @@ python -m marl_battlegrounds replay path/to/game.marlbg-replay.json
 ```python
 import marl_battlegrounds as marl_bgs
 
-marl_bgs.battle_client(team_b="tdm-alpha")  # play in your browser against a scripted team
+marl_bgs.battle_client(team_b="tdm-alpha-v2")  # play in your browser against a scripted team
 ```
 
 ## Baselines

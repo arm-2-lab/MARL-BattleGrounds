@@ -86,7 +86,7 @@ def run(
 
     if workflow == "tournament":
         result = marl_bgs.run_tournament(
-            ["tdm-alpha", "tdm-beta"],
+            ["tdm-alpha-v2", "tdm-beta-v2"],
             episodes_per_pair=episodes,
             seed=42,
             num_envs=num_envs,
@@ -111,8 +111,8 @@ def run(
                 # A real trainer supplies its current frozen checkpoint here.
                 # Pass identity separates repeated episode IDs in the same CSV.
                 marl_bgs.evaluate(
-                    "tdm-alpha",
-                    "tdm-beta",
+                    "tdm-alpha-v2",
+                    "tdm-beta-v2",
                     maps=validation_maps,
                     num_episodes=episodes,
                     seed=training_episode,
@@ -130,8 +130,8 @@ def run(
 
     # For example, red_zone_depth 6.0 gives evaluate(..., red_zone_depth=6.0).
     result = marl_bgs.evaluate(
-        "tdm-alpha",
-        "tdm-beta",
+        "tdm-alpha-v2",
+        "tdm-beta-v2",
         num_episodes=episodes,
         seed=42,
         num_envs=num_envs,

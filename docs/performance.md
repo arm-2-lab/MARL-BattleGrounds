@@ -81,6 +81,36 @@ against an opponent pool, one RTX 5090 per run; hours include setup and 20 valid
 **Watch Out:** small runs are mostly setup: with that pool, a fresh run spends 25-31 s on setup
 and 37-78 s compiling before its first block. A short run's time per transition misleads.
 
+## Several Runs on One GPU
+
+```bash
+export CUDA_MPS_PIPE_DIRECTORY=$HOME/mps CUDA_MPS_LOG_DIRECTORY=$HOME/mps-logs
+mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
+nvidia-cuda-mps-control -d  # start NVIDIA's sharing service, before the runs
+python -m marl_battlegrounds.experiments.train -m method=mappo seed=1,2 retain_all_actors=false \
+  'resources={devices:[{device:GPU-00000000-0000-0000-0000-000000000000,max_workers:2,memory_fraction:0.45}]}' output_dir=runs/pair
+echo quit | nvidia-cuda-mps-control  # stop the service, after every run has ended
+```
+
+One run leaves part of a fast GPU idle, so several runs side by side finish more training per hour.
+NVIDIA's sharing service, MPS, comes with the driver and lets their work overlap; without it they
+take turns, and MARL-BGs warns you. `max_workers` is the number of runs at once, and `memory_fraction`
+is each run's share of the card's memory; the shares must add up to at most 1. Get your card's name from
+`nvidia-smi --query-gpu=uuid --format=csv,noheader`.
+
+| Recurrent MAPPO Runs at Once | Training Speed of All Runs Together | GPU Memory | RAM |
+| --- | --- | --- | --- |
+| 1 | 1.0 times | 6.3 GB | 6.3 GB |
+| 2 | 1.4 times | 11.4 GB | 12.6 GB |
+| 3 | 1.6 times | 16.6 GB | 18.9 GB |
+
+One RTX 5090, 512 games per run, JAX 0.12.1. Each run is slower than it would be alone, but all of them
+finish sooner than one after another.
+
+**Watch Out:** let runs on a shared card finish. NVIDIA does not support stopping one with Ctrl-C or a
+signal: the others can fail, and the service must then be restarted. Every run resumes from its last
+full checkpoint. MPS needs Linux, and all runs must belong to the user who started it.
+
 ## What Choosing Actions Costs
 
 ```python
@@ -124,7 +154,7 @@ default priority level and no replays; collect full metrics and replays afterwar
 ## Clients
 
 ```python
-marl_bgs.battle_client(map_id=47, team_a="manual", team_b="tdm-beta")
+marl_bgs.battle_client(map_id=47, team_a="manual", team_b="tdm-beta-v2")
 ```
 
 Before the page opens, the BattleClient compiles the first turn: 4-7 s on CPU and 12.5 s on

@@ -15,13 +15,13 @@ from marl_battlegrounds.types import System
 def load_custom() -> System:
     """Return two ordered independent Policies for the Mage/Priest example.
 
-    Team-local slot zero uses tdm-alpha and slot one uses tdm-beta. Supply the
+    Team-local slot zero uses tdm-alpha-v2 and slot one uses tdm-beta-v2. Supply the
     matching ordered Mage/Priest roster when evaluating this System. No action,
     checkpoint read or file write occurs during construction. A different active
     roster size is rejected by the existing independent-Policy adapter.
     """
     return marl_bgs.independent_policies(
-        (marl_bgs.policy("tdm-alpha"), marl_bgs.policy("tdm-beta"))
+        (marl_bgs.policy("tdm-alpha-v2"), marl_bgs.policy("tdm-beta-v2"))
     )
 
 
@@ -29,8 +29,8 @@ def load_selected() -> System:
     """Return a fresh shared fixed Policy compatible with the canonical roster.
 
     This is the place to load your own previously selected checkpoint and return
-    its System. The runnable example uses tdm-alpha and creates no files. It is
+    its System. The runnable example uses tdm-alpha-v2 and creates no files. It is
     neither a trained selection nor an official admission submission; a released
     snapshot can reject it if it duplicates an incumbent controller.
     """
-    return marl_bgs.shared_policy(marl_bgs.policy("tdm-alpha"))
+    return marl_bgs.shared_policy(marl_bgs.policy("tdm-alpha-v2"))

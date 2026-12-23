@@ -41,9 +41,9 @@ python -m marl_battlegrounds.experiments.train preview=true recipe=software_chec
 
 | Group | Choices | What It Sets |
 | --- | --- | --- |
-| `method=` | `mappo` (default), `ippo`, `ff_mappo`, `ff_ippo`, `qmix`, `pqn_vdn` | The learner and its block: `ppo.*`, `qmix.*` or `pqn.*`. |
-| `recipe=` | `default`, `software_check` | `default`: each method's tuned learner, games and reward, 250,675,200 transitions, validation maps 42, 43, 44 and 46; no opponent pool or validation opponents (add `pool=scripted` and `validation_opponents`). `software_check`: 32 games, 20,480 transitions. |
-| `pool=` | `none`, `scripted` | `scripted`: 60% self, 20% past, 20% over tdm-alpha, tdm-beta and tdm-gamma. |
+| `method=` | `mappo` (default), `ippo`, `ff_mappo`, `ff_ippo`, `happo`, `tarmac`, `qmix`, `pqn_vdn`, `pqn_iql` | The learner and its block: `ppo.*`, `qmix.*` or `pqn.*`. |
+| `recipe=` | `default`, `software_check` | `default`: each method's tuned learner, games and reward, 250,675,200 transitions, validation maps 42 to 46; no opponent pool or validation opponents (add `pool=scripted` and `validation_opponents`). `software_check`: 32 games, 20,480 transitions. |
+| `pool=` | `none`, `scripted` | `scripted`: 60% self, 20% past, 5% each for tdm-alpha-v2, tdm-beta-v2, tdm-gamma-v2 and tdm-delta. |
 | `curriculum_preset=` | `none`, `staged` | `staged` turns on the 17-stage curriculum. |
 | `resources=` | `inherit`, `cpu` | Keep the calling process's device, or use the CPU. |
 
@@ -112,10 +112,9 @@ study pauses that GPU (its report records "missing at start"), runs on the other
 fails only when every declared GPU is missing. Workers sharing a GPU need fractions adding
 up to at most one; a fraction is not a hard memory cap.
 
-**Several Runs on One GPU:** start NVIDIA's sharing service first (`nvidia-cuda-mps-control -d`), then
-set `max_workers`. On one RTX 5090, two recurrent MAPPO runs of 512 games together trained 1.4 times as
-fast as one run alone, and three trained 1.6 times as fast. They used 11.4 and 16.6 GB of GPU memory, and
-each run needed about 6.3 GB of RAM.
+**Several Runs on One GPU:** start NVIDIA's sharing service first, then set `max_workers`. Two recurrent
+MAPPO runs together trained 1.4 times as fast as one: see
+[Several Runs on One GPU](performance.md#several-runs-on-one-gpu).
 
 ## Resume Without Changing Settings
 
@@ -131,20 +130,20 @@ command fails unless the run used `3e-4`. To change future settings, use `extend
 
 ```bash
 python examples/evaluate/evaluate_qmix.py checkpoint=MODEL evaluation.output_dir=runs/evaluation
-python examples/evaluate/evaluate_qmix.py checkpoint=MODEL opponent=tdm-beta evaluation=full '+evaluation.maps=[47]' evaluation.output_dir=runs/evaluation
-python examples/evaluate/evaluate_qmix.py --config-name evaluate_resume checkpoint=MODEL opponent=tdm-beta evaluation.resume_from=runs/evaluation/EXACT_RUN
+python examples/evaluate/evaluate_qmix.py checkpoint=MODEL opponent=tdm-beta-v2 evaluation=full '+evaluation.maps=[47]' evaluation.output_dir=runs/evaluation
+python examples/evaluate/evaluate_qmix.py --config-name evaluate_resume checkpoint=MODEL opponent=tdm-beta-v2 evaluation.resume_from=runs/evaluation/EXACT_RUN
 ```
 
 ```python
 import marl_battlegrounds as marl_bgs
-games = marl_bgs.evaluate(marl_bgs.load_method("MODEL"), "tdm-beta", num_episodes=32, maps=[47], output_dir="runs/evaluation")
+games = marl_bgs.evaluate(marl_bgs.load_method("MODEL"), "tdm-beta-v2", num_episodes=32, maps=[47], output_dir="runs/evaluation")
 ```
 
 From a checkout, one script per method: [recurrent MAPPO](../examples/evaluate/evaluate_recurrent_mappo.py), [feedforward MAPPO](../examples/evaluate/evaluate_feedforward_mappo.py),
 [recurrent IPPO](../examples/evaluate/evaluate_recurrent_ippo.py), [feedforward IPPO](../examples/evaluate/evaluate_feedforward_ippo.py), [QMIX](../examples/evaluate/evaluate_qmix.py), [PQN-VDN](../examples/evaluate/evaluate_pqn_vdn.py).
 `MODEL` is an actor export, a full checkpoint folder, a model file or a released name such
 as `MARL-BattleGrounds/tdm-season-0-qmix@final`. Default: 32 paired games against
-`tdm-alpha`; `evaluation=full` adds full metrics for every game and replays of games 1 and 2.
+`tdm-alpha-v2`; `evaluation=full` adds full metrics for every game and replays of games 1 and 2.
 
 **Watch Out:** `evaluation.output_dir` is a parent; the script prints the real
 result folder. When resuming, give the same model and opponent and no output folder.

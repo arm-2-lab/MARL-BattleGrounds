@@ -56,7 +56,7 @@ def complete_example(output_dir: str | Path) -> dict[str, object]:
     resumed = training.train(resume_from=child.final_checkpoint)
     actor = training.load_system(resumed.final_actor)
     results = marl_bgs.evaluate(
-        actor, "tdm-alpha", num_episodes=2, maps=[0], seed=7, num_envs=2
+        actor, "tdm-alpha-v2", num_episodes=2, maps=[0], seed=7, num_envs=2
     )
     warm = training.train(
         replace(config, initial_actor=str(child.final_actor)),

@@ -10,7 +10,7 @@ Website: https://marl-battlegrounds.com/#metrics
 import marl_battlegrounds as marl_bgs
 
 result = marl_bgs.evaluate(
-    "tdm-alpha", "tdm-beta", num_episodes=2, maps=[47], num_envs=2, max_steps=40, metrics="full"
+    "tdm-alpha-v2", "tdm-beta-v2", num_episodes=2, maps=[47], num_envs=2, max_steps=40, metrics="full"
 )
 print(result.table("full_metrics")["team_a_kills"])
 ```
@@ -131,6 +131,26 @@ print(games["agent_4_effective_healing_done"].describe())  # blanks stay NaN
 
 **Watch Out:** pandas needs the `notebook` extra. With thousands of columns, some
 differences look real by chance. Treat measures as diagnostics, not reward recipes.
+
+## Which Metrics Answer Your Question
+
+| Question | Read First | How to Read It |
+| --- | --- | --- |
+| Which team is stronger, and by how much? | `score_difference`, `team_a_win` | Lead with the point margin, because many games are draws |
+| Do teammates fight as a unit? | `team_a_ally_distance_mean`, `team_a_focus_fire_steps`, `team_a_multi_contributor_kill_fraction` | Closer teammates, more ticks with two or more attackers and more shared kills mean a tighter unit |
+| Do they combine their abilities? | `team_a_damage_to_hunter_basic_slow_recipient`, `team_a_damage_from_mage_aura`, `team_a_burst_damage_contributing_to_kill` | Each counts damage that one agent's ability set up or raised for the team |
+| Do they protect one another? | `team_a_warrior_aura_coverage`, `team_a_damage_prevented_by_warrior_aura`, `team_a_rescue_rate` | Coverage is the chance to protect; the other two are protection that happened |
+| Is healing well spent? | `team_a_basic_effective_healing_fraction`, `team_a_excess_healing_fraction` | The useful share separates good targets from simply healing more |
+| Do they waste their own setups? | `team_a_trap_break_rate`, `team_a_trap_mean_remaining_steps_at_break` | A Trap broken early by damage frees the enemy |
+| Do they take needless risks? | `team_a_red_zone_deaths`, `team_a_dead_steps` | A death in your own Red Zone gives the enemy two points |
+
+Each `team_a` column has a `team_b` twin. To turn a number into a conclusion about teamwork:
+
+1. **Choose before looking.** Pick the few metrics your question needs, and report all of them.
+2. **Make games comparable.** Games differ in length, so divide counts by ticks or use the share columns.
+3. **Compare training runs, not games.** Average each run's games first. For an ablation, train both versions on the same seeds and play them against the same opponents.
+4. **Test for simple activity.** A team that acts more also combines more, so compare at equal activity, and correct for the number of metrics tested.
+5. **Watch the games behind the number.** The Replay Viewer finds the highest and lowest. A trend across teams is an association; remove the mechanism and measure again to test a cause.
 
 ## Compare Every System's Metrics
 

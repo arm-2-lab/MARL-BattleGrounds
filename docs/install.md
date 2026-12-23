@@ -47,14 +47,14 @@ Without curl, use `wget -qO- <the same link> | tar xz`. With git: `git clone --b
 Run everything else from the same folder with `uv run`, for example:
 
 ```bash
-uv run --no-sync python -m marl_battlegrounds evaluate --system random --opponent tdm-alpha --episodes 32 --output-dir runs/check
+uv run --no-sync python -m marl_battlegrounds evaluate --system random --opponent tdm-alpha-v2 --episodes 32 --output-dir runs/check
 ```
 
 Open the example notebooks with `uv run --no-sync jupyter lab`, then `examples/quickstart.ipynb`.
 
 | Option | What It Does |
 |---|---|
-| `sh start.sh --team-b qmix --map 12` | Another opponent and map. Teams: `manual` (you), `mappo`, `ippo`, `ff-mappo`, `ff-ippo`, `qmix`, `pqn-vdn`, `tdm-alpha`, `tdm-beta`, `tdm-gamma`, `random` |
+| `sh start.sh --team-b qmix --map 12` | Another opponent and map. Teams: `manual` (you), `mappo`, `ippo`, `ff-mappo`, `ff-ippo`, `qmix`, `pqn-vdn`, `tdm-alpha-v2`, `tdm-beta-v2`, `tdm-gamma-v2`, `tdm-delta`, `random` |
 | `sh start.sh --team-a ippo --team-b mappo` | Watch two trained teams play |
 | `sh start.sh --port 8765 --replay-port 8767 --no-browser` | Fixed ports, and print the link instead of opening a browser |
 | `sh start.sh --dry-run` | Print the chosen build and the commands; install nothing |
@@ -96,7 +96,7 @@ You do not need to install JAX first: the extra installs JAX 0.12.1 for your GPU
 pip install "marl-battlegrounds[all,cuda13]==1.0.4" -c https://github.com/arm-2-lab/MARL-BattleGrounds/releases/download/v1.0.4/constraints-cuda13.txt
 ```
 
-No install at all, with uv: `uv run --no-project --python 3.14 --with "marl-battlegrounds[all]" python -m marl_battlegrounds evaluate --system random --opponent tdm-alpha --episodes 32 --output-dir runs/check`.
+No install at all, with uv: `uv run --no-project --python 3.14 --with "marl-battlegrounds[all]" python -m marl_battlegrounds evaluate --system random --opponent tdm-alpha-v2 --episodes 32 --output-dir runs/check`.
 
 **Watch Out:** the builds exclude each other. To switch from `cuda13` to `cuda12`, use a fresh environment, or uninstall `jax-cuda13-plugin` and `jax-cuda13-pjrt` first. JAX loads the CUDA 13 plugin before the CUDA 12 one.
 
@@ -114,7 +114,7 @@ In Windows Command Prompt, write `-v "%cd%:/work"` instead. PowerShell, bash and
 |---|---|
 | (nothing), or `play --team-b qmix --map 12` | The BattleClient, with the same team and map options as `start.sh` |
 | `replay recordings/<file>.marlbg-replay.json` | Opens a saved replay in the analytical Replay Viewer |
-| `evaluate --system random --opponent tdm-alpha --episodes 32 --output-dir runs/check` | Any MARL-BattleGrounds command, such as `train`, `evaluate`, `tournament` or `models` |
+| `evaluate --system random --opponent tdm-alpha-v2 --episodes 32 --output-dir runs/check` | Any MARL-BattleGrounds command, such as `train`, `evaluate`, `tournament` or `models` |
 | `python` or `bash` | Any other program, run as given |
 
 JupyterLab, run from the unpacked release folder so `examples/` is there:
@@ -152,8 +152,8 @@ The browser clients (BattleClient and Replay Viewer) do not run inside Colab, be
 ## Clusters and Remote Machines
 
 Remote GPU machine: start the client there with `sh start.sh --port 8765 --replay-port 8767 --no-browser`. On your laptop run `ssh -N -L 8765:127.0.0.1:8765 -L 8767:127.0.0.1:8767 <host>`, then open the printed `127.0.0.1` link.
-Cluster with Apptainer: on the login node, set `APPTAINER_CACHEDIR` and `APPTAINER_TMPDIR` to scratch storage (the image is about 4 GB to download), then, in a scratch folder, run `apptainer pull marl-bgs.sif docker://ghcr.io/arm-2-lab/marl-battlegrounds:1.0.4-cuda12` once (the image file lands in the current folder). On a compute node, in that folder: `apptainer exec --nv marl-bgs.sif python -m marl_battlegrounds evaluate --system random --opponent tdm-alpha --episodes 32 --output-dir runs/check`.
-Cluster with uv: unpack the release on scratch storage (the environment is about 6 GB), set `UV_CACHE_DIR` there, run `MARL_BGS_ACCELERATOR=cuda12 sh start.sh --help` on the login node, open a new shell (so `uv` is on your `PATH`), and on a compute node `uv run --no-sync python -m marl_battlegrounds evaluate --system random --opponent tdm-alpha --episodes 32 --output-dir runs/check`. Compute nodes often have no internet: on the login node, download the models first with `uv run --no-sync python -m marl_battlegrounds models download MARL-BattleGrounds/tdm-season-0-recurrent-mappo` (and any others), then set `HF_HUB_OFFLINE=1` on the compute node. On Linux older than glibc 2.28, use Apptainer.
+Cluster with Apptainer: on the login node, set `APPTAINER_CACHEDIR` and `APPTAINER_TMPDIR` to scratch storage (the image is about 4 GB to download), then, in a scratch folder, run `apptainer pull marl-bgs.sif docker://ghcr.io/arm-2-lab/marl-battlegrounds:1.0.4-cuda12` once (the image file lands in the current folder). On a compute node, in that folder: `apptainer exec --nv marl-bgs.sif python -m marl_battlegrounds evaluate --system random --opponent tdm-alpha-v2 --episodes 32 --output-dir runs/check`.
+Cluster with uv: unpack the release on scratch storage (the environment is about 6 GB), set `UV_CACHE_DIR` there, run `MARL_BGS_ACCELERATOR=cuda12 sh start.sh --help` on the login node, open a new shell (so `uv` is on your `PATH`), and on a compute node `uv run --no-sync python -m marl_battlegrounds evaluate --system random --opponent tdm-alpha-v2 --episodes 32 --output-dir runs/check`. Compute nodes often have no internet: on the login node, download the models first with `uv run --no-sync python -m marl_battlegrounds models download MARL-BattleGrounds/tdm-season-0-recurrent-mappo` (and any others), then set `HF_HUB_OFFLINE=1` on the compute node. On Linux older than glibc 2.28, use Apptainer.
 
 ## Offline Use
 

@@ -11,7 +11,7 @@ import marl_battlegrounds as marl_bgs
 from marl_battlegrounds.evaluation import load_replay
 
 result = marl_bgs.evaluate(
-    "tdm-alpha", "tdm-beta", num_episodes=2, maps=[47], num_envs=2, max_steps=40,
+    "tdm-alpha-v2", "tdm-beta-v2", num_episodes=2, maps=[47], num_envs=2, max_steps=40,
     save_replays=1, output_dir="runs/replays",
 )
 loaded = load_replay(result.replay_paths[0])
@@ -28,7 +28,7 @@ A replay is one saved game: every tick, every agent's view and every event.
 
 ```python
 result = marl_bgs.evaluate(
-    "tdm-alpha", "tdm-beta", num_episodes=32, replay_episodes=[1, 7], output_dir="runs/replays"
+    "tdm-alpha-v2", "tdm-beta-v2", num_episodes=32, replay_episodes=[1, 7], output_dir="runs/replays"
 )
 env = marl_bgs.make("tdm", map_id=0, num_envs=128, replay_episodes=range(49_951, 50_001))
 ```

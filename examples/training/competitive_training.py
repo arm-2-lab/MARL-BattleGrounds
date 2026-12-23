@@ -47,7 +47,7 @@ def history_recipe(checkpoints: Sequence[str]) -> tuple[dict[str, Any], dict[str
     """
     if len(checkpoints) != 6:
         raise ValueError("This example recipe needs six named checkpoints")
-    bindings = {"ALPHA": "tdm-alpha", "BETA": "tdm-beta"}
+    bindings = {"ALPHA": "tdm-alpha-v2", "BETA": "tdm-beta-v2"}
     bindings.update(
         {f"checkpoint_{i + 1}": value for i, value in enumerate(checkpoints)}
     )
@@ -264,7 +264,7 @@ def run(
     members = (
         dict(opponents)
         if opponents is not None
-        else {"random": "random", "alpha": "tdm-alpha"}
+        else {"random": "random", "alpha": "tdm-alpha-v2"}
     )
     if not members or set(members) & {"self", "past", "response"}:
         raise ValueError(
@@ -335,7 +335,7 @@ def run(
     selected_actor = training.load_system(winner["actor_path"])
     final = marl_bgs.evaluate(
         selected_actor,
-        "tdm-alpha",
+        "tdm-alpha-v2",
         maps=[47],
         num_episodes=2,
         num_envs=num_envs,
