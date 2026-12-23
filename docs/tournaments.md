@@ -188,7 +188,7 @@ training.
 Loading, export and the speed test wait until the run has saved something to
 enter (for the built-in trainer, its first choice). Loading and export must each
 finish within 10 minutes. If the 15 minutes end first, the check skips
-them instead of failing them, and says so, because our run trains for up to 8
+them instead of failing them, and says so, because our run trains for up to 10
 hours. A run that
 ends by itself without saving anything fails. The speed test is decided on our
 RTX 5090; on other machines it says "not measured". Your load function must load
@@ -210,7 +210,7 @@ all before the clock, without a token.
 
 **Watch Out:** an NVIDIA GPU is recommended. Without a GPU, the check takes
 about 17 minutes on our 16-core CPU, plus the first download of your packages,
-and cannot measure the speed test. Passing the check does not test the full 8
+and cannot measure the speed test. Passing the check does not test the full 10
 hours, RAM or disk. A method name is taken once an entry under it has run this
 season or waits in the queue; you may reuse your own only to resend a run that
 saved nothing. So a new version needs a new name, for example `hydra-mappo-2`.
@@ -226,8 +226,8 @@ new tools, change `==1.0.3` to `==1.0.4` on both marl-battlegrounds lines in
 **The Season.** We publish a new leaderboard at 00:00 UK time (Europe/London) on
 January 1, April 1, July 1 and October 1. Entries close 72 elapsed hours before
 each. Season 1's entries close at 00:00 UK time on December 29, 2026, and its
-table is published on January 1, 2027. Its games are played on the last 1.1.0
-pre-release, due in late December. Season 2's entries close at 00:00 UK time on
+table is published on January 1, 2027. Its games are played on version
+1.1.0. Season 2's entries close at 00:00 UK time on
 March 29, 2027, and its table is published on April 1, 2027. Each table goes on
 the website's [leaderboard](https://marl-battlegrounds.com/#leaderboard), and
 its games and every entrant go on Hugging Face. Season 0 is our six baselines
@@ -257,8 +257,8 @@ downloaded.
   it. Its speed test is the one that counts.
 - Our games play the portable model file that `marl_bgs.export_model` writes
   from your entry: a JAX `Policy` that acts per agent, or a built-in actor
-  trained with `parameter_sharing="all"`. A system that runs on the host, such
-  as a language-model team, cannot export.
+  trained with `parameter_sharing="all"`. TarMAC, HAPPO and systems that run on
+  the host, such as a language-model team, cannot export yet.
 - A game step is one tick of one game, and every game the run plays counts:
   training, validation, self-play and games against opponents. 512 games side by
   side make 512 game steps per tick. A custom training loop must log its total
@@ -331,7 +331,7 @@ leaderboard stays in the pool and in past tables.
 
 - **255 million game steps and 10 hours** sit above our own slowest baseline,
   which takes about 8.7 hours to reach 250 million game steps on one RTX 5090.
-  The six Season 0 baselines took about 3.6 to 7.0 hours, counting each first run
+  The six Season 0 baselines took about 3.6 to 6.9 hours, counting each first run
   and its continuation (see the
   [hyperparameter search record](../scripts/paper_experiments/hyperparameter_search.md)),
   so every learned entrant of ours meets the limits an entry faces.

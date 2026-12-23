@@ -88,6 +88,15 @@ This reuses `mine` and `weights` from the first block. `apply_systems` picks bot
 `env.step` plays them and `env.reset_done` restarts finished games. Without Systems, use
 `env.policy_inputs(obs, state, team=0)` for a team's permitted views and `env.join_actions(a, b)`.
 
+**Watch Out:** on NVIDIA H100, H200 and RTX 50 series cards, an
+[open XLA bug](https://github.com/openxla/xla/issues/54913) can silently change the results of
+loops that you compile yourself. Turn the cause off before Python starts. Our own training and
+evaluation already do.
+
+```bash
+export XLA_FLAGS="--xla_gpu_enable_pdl=false --xla_gpu_enable_pdl_launch=false"
+```
+
 **Watch Out:** keep what your learner needs before `reset_done`; after it, the observation belongs
 to the new game. Pass changing weights as `variables_a`, never in a closure, or each update recompiles.
 
@@ -145,6 +154,6 @@ learner. See [recorded_rollout.py](../examples/your_method/recorded_rollout.py) 
 
 ## Next
 
-- [training.md](training.md): the built-in trainer and its six learners.
+- [training.md](training.md): the built-in trainer and its nine learners.
 - [evaluation.md](evaluation.md): test your System on the test maps.
 - [research_methods.py](../examples/your_method/research_methods.py): name your method as `module:function`.

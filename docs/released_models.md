@@ -2,7 +2,8 @@
 
 The six trained Season 0 models are on Hugging Face, with a file for every save from
 the start of training to 250 million steps. Load any save by its name, play against
-it, train against it, or start your own training from it.
+it, train against it, or start your own training from it. Eight methods also have
+[ten trained teams each](#ten-teams-per-method).
 
 Website: https://marl-battlegrounds.com/#models
 
@@ -58,6 +59,45 @@ best = max(rows, key=lambda row: float(row["validation_point_margin"]))
 system = marl_bgs.load_method(f"{name}@{best['step']}")
 ```
 
+## Ten Teams per Method
+
+Eight methods were each trained ten times, with seeds 20261201 to 20261210 and
+250,675,200 game steps per run. Each method has its own repository:
+[`tdm-baselines-recurrent-mappo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-recurrent-mappo),
+[`tdm-baselines-recurrent-ippo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-recurrent-ippo),
+[`tdm-baselines-feedforward-mappo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-feedforward-mappo),
+[`tdm-baselines-feedforward-ippo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-feedforward-ippo),
+[`tdm-baselines-happo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-happo),
+[`tdm-baselines-tarmac`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-tarmac),
+[`tdm-baselines-qmix`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-qmix) and
+[`tdm-baselines-pqn-vdn`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-pqn-vdn).
+
+These teams are folders, so download one and load it by its path (this needs the
+`training` extra). A repository's `saves.csv` lists every save and marks the chosen
+one of each run:
+
+```python
+import marl_battlegrounds as marl_bgs
+from huggingface_hub import snapshot_download
+from marl_battlegrounds import training
+
+name = "tdm-baselines-happo"
+save = "seed-20261201/step-229_621_760"
+folder = snapshot_download(f"MARL-BattleGrounds/{name}", allow_patterns=f"{save}/*", local_dir=name)
+system = training.load_system(f"{folder}/{save}")
+result = marl_bgs.evaluate(system, "tdm-alpha", num_episodes=20)
+games = result.priority_metrics
+print("Games won:", int(games["team_a_win"].sum()), "of 20")
+print("Mean point margin:", games["score_difference"].mean())
+```
+
+The folder's path also works as a training opponent or partner and in tournaments.
+
+**Watch Out:** download one save at a time, as here, because a whole repository is
+thousands of small files and Hugging Face limits how many you can request in five
+minutes. `marl_bgs.export_model` cannot turn a HAPPO or TarMAC team into a single
+portable file, so share the folder.
+
 ## Watch the Winner Learn
 
 The Season 0 winner, Recurrent IPPO, at 10 million steps, at 100 million steps and
@@ -82,12 +122,12 @@ for save in ("@10M", "@100M", "@final"):
     )
 ```
 
-One run on a CPU (AMD Ryzen 9 9950X3D, JAX 0.10.1) printed:
+One run on a CPU (AMD Ryzen 9 9950X3D, JAX 0.12.1) printed:
 
 ```text
-@10M    won 0, drew 0, lost 32; margin -11.5, kills 7.9, deaths 19.7 per game
-@100M   won 12, drew 0, lost 20; margin -0.9, kills 17.6, deaths 16.6 per game
-@final  won 31, drew 0, lost 1; margin +8.0, kills 19.9, deaths 10.9 per game
+@10M    won 0, drew 0, lost 32; margin -11.4, kills 7.8, deaths 19.7 per game
+@100M   won 13, drew 0, lost 19; margin -0.3, kills 17.4, deaths 15.8 per game
+@final  won 30, drew 0, lost 2; margin +7.4, kills 19.7, deaths 11.4 per game
 ```
 
 Another CPU or a GPU can turn a game or two the other way.

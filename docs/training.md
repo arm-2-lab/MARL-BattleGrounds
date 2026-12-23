@@ -1,6 +1,6 @@
 # Training
 
-Train any of the six built-in learners, keep its best checkpoint and continue it later.
+Train any of the nine built-in learners, keep its best checkpoint and continue it later.
 
 Website: https://marl-battlegrounds.com/#training
 
@@ -39,7 +39,7 @@ checkpoint, and `retain_all_actors=false` unless you want gigabytes of actor exp
 | `num_envs` | 32 | Games played side by side. Even, and it must fit the budget and the method's minibatch rules; the tuned recipes use 512 (PPO) and 768 (QMIX, PQN-VDN). |
 | `total_env_steps` | 10,000,000 | Exact real transitions; must divide by `num_envs`. |
 
-## The Six Learners
+## The Nine Learners
 
 ```bash
 python -m marl_battlegrounds.experiments.train method=qmix qmix.q_lr=1e-4 recipe=software_check
@@ -57,16 +57,24 @@ config = training.TrainConfig(method="qmix", qmix=QMIXConfig(q_lr=1e-4))
 | `ippo` | Recurrent IPPO | Same | Critic reads only its actor's own view |
 | `ff_mappo` | Feedforward MAPPO | Two 128-wide layers, no memory | Full game state |
 | `ff_ippo` | Feedforward IPPO | Two 128-wide layers, no memory | Its actor's own view |
+| `happo` | Recurrent HAPPO | Recurrent MAPPO's network, one set of weights per class | Full game state |
+| `tarmac` | TarMAC | Recurrent MAPPO's network plus learned messages between teammates | Full game state |
 | `qmix` | Recurrent QMIX | 256-wide recurrent Q-network, replay | A mixer reads the full game state |
 | `pqn_vdn` | Recurrent PQN-VDN | 512-wide recurrent Q-network, no replay | Sum of the agents' values |
+| `pqn_iql` | Recurrent PQN-IQL | Same | None: each agent learns its own value |
 
-PPO methods take `ppo=PPOConfig(...)`, QMIX `qmix=QMIXConfig(...)` and PQN-VDN `pqn=PQNConfig(...)`.
-Loaded PPO actors sample; QMIX and PQN-VDN play greedily. Each block's `parameter_sharing`
+HAPPO updates one class at a time, in a random order, so each class learns against the
+classes already updated. A TarMAC actor reads the messages its teammates sent one tick
+earlier.
+
+PPO methods, HAPPO and TarMAC take `ppo=PPOConfig(...)`, QMIX `qmix=QMIXConfig(...)`, and PQN-VDN and PQN-IQL `pqn=PQNConfig(...)`.
+Loaded PPO, HAPPO and TarMAC actors sample; QMIX, PQN-VDN and PQN-IQL play greedily. Each block's `parameter_sharing`
 (for example `ppo=PPOConfig(parameter_sharing="class")`) picks one shared actor
 (`"all"`, default), one per class (`"class"`) or one per slot (`"none"`); each agent keeps its own memory.
 Tutorials, from a checkout: [qmix_training.py](../examples/training/qmix_training.py), [pqn_training.py](../examples/training/pqn_training.py).
 
-**Watch Out:** another method's settings block is an error. Recurrent PPO needs
+**Watch Out:** another method's settings block is an error. With your own `ppo` block, HAPPO also
+needs `parameter_sharing="class"` or `"none"` in it. Recurrent PPO needs
 `num_envs` divisible by `groups` × `minibatches` (4); PQN-VDN by `num_minibatches` (16).
 PQN-VDN first plays 132 random rounds (one round is one tick of every game in the batch)
 that count in the budget.

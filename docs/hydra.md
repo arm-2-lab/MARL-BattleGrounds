@@ -112,6 +112,11 @@ study pauses that GPU (its report records "missing at start"), runs on the other
 fails only when every declared GPU is missing. Workers sharing a GPU need fractions adding
 up to at most one; a fraction is not a hard memory cap.
 
+**Several Runs on One GPU:** start NVIDIA's sharing service first (`nvidia-cuda-mps-control -d`), then
+set `max_workers`. On one RTX 5090, two recurrent MAPPO runs of 512 games together trained 1.4 times as
+fast as one run alone, and three trained 1.6 times as fast. They used 11.4 and 16.6 GB of GPU memory, and
+each run needed about 6.3 GB of RAM.
+
 ## Resume Without Changing Settings
 
 ```bash

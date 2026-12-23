@@ -24,8 +24,8 @@ Two teams of up to five agents fight on 52 hand-designed maps. Each agent is
 a Mage, Warrior, Hunter, Rogue or Priest, classes inspired by World of
 Warcraft®.
 
-- **Bring any method.** Use plain JAX `reset` and `step`, or start from six
-  tuned baselines whose trained models load by name from Hugging Face.
+- **Bring any method.** Use plain JAX `reset` and `step`, or start from nine
+  built-in learners, with trained teams on Hugging Face.
 - **Test it fairly.** One call plays any mix of policies against each other.
   Eight endgame scenarios, each with a verified winning plan, test skills such
   as agent modeling and multi-step planning.
@@ -42,6 +42,8 @@ Try it in your browser: the [walkthrough](https://colab.research.google.com/gith
 You do not need to install JAX first: each route installs the right JAX for
 your machine. An NVIDIA GPU is optional but recommended: without one,
 everything runs on the CPU, only slower.
+
+Setting this up with an AI assistant? Give it [marl-battlegrounds.com/llms.txt](https://marl-battlegrounds.com/llms.txt).
 
 To play the game on Linux, an Apple Silicon Mac or [Windows with WSL2](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/install.md#windows), one command installs everything and opens the BattleClient:
 
@@ -131,13 +133,19 @@ marl_bgs.battle_client(team_b="tdm-alpha")  # play in your browser against a scr
 | Feedforward MAPPO | `ff_mappo` | None | Centralized | [Yu et al., 2022](https://arxiv.org/abs/2103.01955) | [`ppo.py`](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/src/marl_battlegrounds/baselines/ppo.py) |
 | Recurrent IPPO | `ippo` | Recurrent | One per agent | [de Witt et al., 2020](https://arxiv.org/abs/2011.09533) | [`ppo.py`](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/src/marl_battlegrounds/baselines/ppo.py) |
 | Feedforward IPPO | `ff_ippo` | None | One per agent | [de Witt et al., 2020](https://arxiv.org/abs/2011.09533) | [`ppo.py`](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/src/marl_battlegrounds/baselines/ppo.py) |
+| HAPPO | `happo` | Recurrent | Centralized | [Kuba et al., 2022](https://arxiv.org/abs/2109.11251) | [`ppo.py`](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/src/marl_battlegrounds/baselines/ppo.py) |
+| TarMAC | `tarmac` | Recurrent, with messages between teammates | Centralized | [Das et al., 2019](https://arxiv.org/abs/1810.11187) | [`ppo.py`](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/src/marl_battlegrounds/baselines/ppo.py) |
 | QMIX | `qmix` | Recurrent | QMIX mixer | [Rashid et al., 2018](https://arxiv.org/abs/1803.11485) | [`qmix.py`](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/src/marl_battlegrounds/baselines/qmix.py) |
 | PQN-VDN | `pqn_vdn` | Recurrent | Sum of agent values | [Gallici et al., 2024](https://arxiv.org/abs/2407.04811); [Sunehag et al., 2017](https://arxiv.org/abs/1706.05296) | [`pqn.py`](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/src/marl_battlegrounds/baselines/pqn.py) |
+| PQN-IQL | `pqn_iql` | Recurrent | None: each agent learns alone | [Gallici et al., 2024](https://arxiv.org/abs/2407.04811) | [`pqn.py`](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/src/marl_battlegrounds/baselines/pqn.py) |
 
 Every save of the six Season 0 models, from 0 to 250 million steps, loads by name from
 [Hugging Face](https://huggingface.co/MARL-BattleGrounds), for example
 `marl_bgs.load_method("MARL-BattleGrounds/tdm-season-0-recurrent-ippo@final")`
 ([Released Models](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/released_models.md)).
+
+Eight methods, all but PQN-IQL, also have ten trained teams each, one per training seed:
+[Ten Teams per Method](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/released_models.md#ten-teams-per-method).
 
 ## Leaderboard
 
@@ -165,8 +173,8 @@ The [Tournament Rules](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main
 | [Getting Started](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/getting_started.md) | Install, your first games, maps, rosters, what agents see | [start](https://marl-battlegrounds.com/#start) |
 | [Game Rules](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/game_rules.md) | Classes, abilities, scoring, Red Zone, scenarios | [game](https://marl-battlegrounds.com/#game) |
 | [Your Method](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/your_method.md) | Plug in your own model or learner, with JAX's jit, vmap and scan | [your-method](https://marl-battlegrounds.com/#your-method) |
-| [Training](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/training.md) | The six learners, opponents, curriculum, rewards, checkpoints | [training](https://marl-battlegrounds.com/#training) |
-| [Released Models](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/released_models.md) | Load, play, train against or start from the six trained Season 0 models | [models](https://marl-battlegrounds.com/#models) |
+| [Training](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/training.md) | The nine learners, opponents, curriculum, rewards, checkpoints | [training](https://marl-battlegrounds.com/#training) |
+| [Released Models](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/released_models.md) | Load, play, train against or start from our trained models | [models](https://marl-battlegrounds.com/#models) |
 | [Hydra Configs](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/hydra.md) | Settings files, overrides, sweeps, studies and the experiment stages | [configs](https://marl-battlegrounds.com/#configs) |
 | [Evaluation](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/evaluation.md) | Fair games, validation and test maps, scenarios, saved results | [evaluate](https://marl-battlegrounds.com/#evaluate) |
 | [Metrics](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/metrics.md) | What is measured and how to read it | [metrics](https://marl-battlegrounds.com/#metrics) |

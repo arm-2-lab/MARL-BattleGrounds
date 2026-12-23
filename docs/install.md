@@ -89,7 +89,7 @@ pip install "marl-battlegrounds[all]"           # CPU
 pip install "marl-battlegrounds[all,cuda13]"    # NVIDIA, driver 580+ (or cuda12, rocm, tpu)
 ```
 
-You do not need to install JAX first: the extra installs JAX 0.10.1 for your GPU. pip replaces any other JAX version, so use a fresh environment.
+You do not need to install JAX first: the extra installs JAX 0.12.1 for your GPU. pip replaces any other JAX version, so use a fresh environment.
 `all` adds training, Hydra, notebooks and plots to the core package. For the exact versions we test with, add the release's constraints file for your build (`cpu`, `cuda13`, `cuda12`, `rocm` or `tpu`):
 
 ```bash
