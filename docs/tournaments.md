@@ -116,13 +116,16 @@ print(ranks["rank"], ranks["elo_interval_status"])
 ```
 
 One joint fit rates every entrant from all its wins, draws and losses. The field
-average is always 1,200. Ranks follow the unrounded Elo, and exact ties share a
-rank (1, 1, 3). `matchup_results` holds every pair, `map_results` every entrant on
+average is always 1,200. Ranks follow the unrounded Elo, and equal values share a
+rank (1, 1, 3). Rounding can separate two entrants with equal points by less than
+0.001 Elo; read them as tied. `matchup_results` holds every pair, `map_results` every entrant on
 every map, and `opponent_matrix()` turns one pair column into a grid.
 
 **Watch Out:** an interval needs evidence. When games cannot support one (all
 draws, too few spawn pairs, or methods that never sample), the status says why
-and the interval stays blank instead of a fake zero width.
+and the interval stays blank instead of a fake zero width. One entrant that never
+wins, or never loses, leaves the Elo interval of the whole field blank; the
+expected scores keep theirs.
 
 | Part | What MARL-BGs Does |
 | --- | --- |

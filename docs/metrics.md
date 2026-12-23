@@ -185,11 +185,9 @@ calculation, and it also takes a replay already read with `load_replay`.
 **Watch Out:** a game that never finished is measured up to its last tick, so
 end-of-game columns such as `team_a_win` stay NaN.
 
-| Check | Games | Columns That Differed From Live `evaluate` |
-| --- | --- | --- |
-| CPU | Two 40-tick games of TDM-Alpha against TDM-Beta on map 47 | None of 11,192 |
-| RTX 5090, XLA's deterministic mode | Four 188- to 213-tick games of recurrent IPPO against TDM-Alpha on maps 47 and 48 | None of 11,192 |
-| RTX 5090, normal mode | The same four games | 0 to 24 per game, in the last digits of damage totals only |
+The values equal the ones `evaluate` saves for the same game, up to the last digits of a
+few sums and averages of fractional amounts, such as damage and distances: a CPU or GPU
+may add the same numbers in another order. Counts, kills, scores and outcomes match.
 
 ## The Analysis Notebook
 

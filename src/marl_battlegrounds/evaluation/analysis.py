@@ -1255,13 +1255,11 @@ def replay_metrics(
     When only finished games count, load the file with ``load_replay``, check
     its ``.replay.completion.completion_state`` and pass the loaded replay.
 
-    In our checks every value equaled the one ``evaluate`` saves for the same
-    game: on a CPU, and on a GPU in XLA's deterministic mode. In the GPU's
-    normal mode a few sums of fractional amounts, such as damage, differed in
-    the last digits, because the GPU may add numbers in another order
-    (``docs/evaluation.md``, "Same Seed, Same Game"); counts, kills, scores and
-    outcomes matched. ``docs/metrics.md``, "Measure a Saved Game", lists the
-    checks.
+    The values equal the ones ``evaluate`` saves for the same game, up to the
+    last digits of a few sums and averages of fractional amounts, such as
+    damage and distances, because a CPU or GPU may add the same numbers in
+    another order (``docs/evaluation.md``, "Same Seed, Same Game"). Counts,
+    kills, scores and outcomes match.
 
     Examples
     --------
