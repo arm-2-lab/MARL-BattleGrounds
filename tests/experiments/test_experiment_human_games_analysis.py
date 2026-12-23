@@ -43,8 +43,10 @@ compare_alongside places a game among the partner's own games; field_record
 counts the opposing System's own games, wins, draws and losses on the person's
 maps (each once) and its largest loss, 0 without a loss; main reads a
 series and a field run through the public loaders, screens against all of
-the opponent's wins and its wins by lead_margin or more, refuses an empty series
-and a System without a recorded name, and writes its files. Stand-ins replace
+the opponent's wins and its wins by lead_margin or more, refuses an empty series,
+a System without a recorded name and, before it reads the field, several
+opponents in the against games or several partners or classes in the alongside
+games, and writes its files. Stand-ins replace
 saved runs and replays, so no game is played.
 """
 
@@ -572,6 +574,52 @@ def test_main_reads_the_series_and_the_field(
     empty.mkdir()
     config.series_dir = str(empty)
     with pytest.raises(ValueError, match="no recorded game"):
+        stage.main(config)
+
+
+@pytest.mark.parametrize(
+    ("kind", "change", "message"),
+    [
+        ("against", {"opponent": "PQN"}, "several opponents in the against games"),
+        ("alongside", {"partner": "PQN"}, "several partners in the alongside games"),
+        ("alongside", {"player_class": "priest"}, "several player classes in the"),
+    ],
+)
+def test_main_refuses_a_mixed_series_before_reading_the_field(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    change: dict[str, str],
+    message: str,
+) -> None:
+    game: dict[str, Any] = {
+        "kind": kind,
+        "map_id": 47,
+        "side": "left",
+        "opponent": "Rec",
+        "partner": "Rec" if kind == "alongside" else None,
+        "player_class": "mage" if kind == "alongside" else None,
+        "outcome": "win",
+    }
+    _series(tmp_path / "series", [{"number": 1} | game, {"number": 2} | game | change])
+
+    def load_results(path: object) -> None:
+        raise AssertionError("the field must not be read")
+
+    monkeypatch.setattr(marl_bgs, "load_results", load_results)
+    config = OmegaConf.create(
+        {
+            "series_dir": str(tmp_path / "series"),
+            "field_dir": str(tmp_path / "field"),
+            "names": {"ippo-run": "Rec", "pqn-run": "PQN"},
+            "window_ticks": 10,
+            "lead_margin": 6,
+            "chance_shuffles": 10,
+            "chance_seed": 0,
+            "output_dir": str(tmp_path / "out"),
+        }
+    )
+    with pytest.raises(ValueError, match=message):
         stage.main(config)
 
 

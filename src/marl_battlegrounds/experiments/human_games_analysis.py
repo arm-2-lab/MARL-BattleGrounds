@@ -1783,8 +1783,12 @@ def main(config: DictConfig) -> dict[str, Any]:
     Raises
     ------
     ValueError
-        The series has no recorded game, or a System the series names is not
-        in ``names``.
+        The series has no recorded game; a System the series names is not in
+        ``names``; the against games have more than one opponent; or the
+        alongside games have more than one partner or player class. Each table
+        describes one opponent, or one partner and class, so analyze each in
+        its own series folder. The against games' opponent and the alongside
+        games' opponents may differ.
 
     Notes
     -----
@@ -1849,6 +1853,23 @@ def main(config: DictConfig) -> dict[str, Any]:
             for slot in person_slots(details)
         }
     )
+    mixed = {
+        "opponents in the against games": {
+            game["opponent"] for game, _, _ in series if game["kind"] == "against"
+        },
+        "partners in the alongside games": {
+            game["partner"] for game, _, _ in series if game["kind"] == "alongside"
+        },
+        "player classes in the alongside games": {
+            CLASSES[slot] for slot in alongside_slots
+        },
+    }
+    for what, found in mixed.items():
+        if len(found) > 1:
+            raise ValueError(
+                f"the series has several {what} ({', '.join(sorted(found))}); "
+                "analyze each in its own series folder"
+            )
 
     # 2. The field's games of those Systems, each from its own side.
     field = marl_bgs.load_results(path(settings["field_dir"]))
