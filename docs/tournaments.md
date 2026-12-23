@@ -244,8 +244,8 @@ scripted bots were the first opponents we released. They are not on the
 leaderboard. They stay on
 [Hugging Face](https://huggingface.co/datasets/MARL-BattleGrounds/tdm-season-0-results)
 with their games and ratings, and you may train with them. Every entry sent
-before December 29, 2026 also plays these nine, as the rules said when
-Season 1 opened.
+before December 29, 2026 also plays these nine and is rated against them, as
+the rules said when Season 1 opened.
 
 **Our Machine.** One RTX 5090 (32 GB), an AMD Ryzen 9 9950X3D (16 cores, 32
 threads), 48 GB of RAM and 50 GB of disk for what your run writes (temporary
@@ -317,20 +317,22 @@ rolls forward to the next season and keeps its place in the queue.
   [Read the Ratings](#read-the-ratings), and refit it before each entry. Elo is shown and
   compared as whole numbers.
 - Your entry joins if its Elo is higher than the lowest method's; equal is not
-  enough. The lowest method leaves. If several tie for last, the one with the
+  enough. A method with ten runs has the interquartile mean of its ten teams'
+  Elos, and your entry has its one team's Elo. The lowest method leaves. If several tie for last, the one with the
   lower expected score against the others leaves; if that ties too, the one that
-  joined earliest leaves.
+  joined earliest leaves (among methods that joined together, the one with the
+  lower point margin).
 - Rank follows the whole-number Elo. [Tiers](#tiers) are labels beside it. Elo
   from different seasons cannot be compared, because each season has its own
   nine methods.
-- Rank 1 of each season joins the Hall of Champions. A system that stays Rank 1
+- Rank 1 of each season joins the Hall of Champions. A method that stays Rank 1
   gets one banner showing its reign.
 - Each table shows every entry's type (Learned, Scripted, Hybrid or Language
   Model), how it runs (Execution and Teammate Messages) and five costs from our
   run: Steps to Entry (the game steps of training behind the entered save), Run
   Steps (every game step the run played), Training Time, Play Speed and Play
   Memory. None of these changes rank, rating or admission.
-- If a rule break is found later, the system the entry pushed out returns.
+- If a rule break is found later, the method the entry pushed out returns.
 
 **What We Publish.** For every entry, whether it joins the leaderboard or not,
 we publish its code, results, one saved model per 5 million training steps and
