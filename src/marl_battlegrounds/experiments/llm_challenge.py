@@ -24,7 +24,7 @@ results table in the same format as the scenarios stage.
 Results are saved after every pair of games and every scenario; running the
 same command again skips what is already saved, and refuses to continue if a
 different System (another prompt version, model or setting) made those saved
-games. The stage trains nothing. Run
+games, or they were played with other game settings. The stage trains nothing. Run
 it with JAX_PLATFORMS=cpu so the games use the CPU and the model server keeps
 the GPU.
 """
@@ -61,6 +61,13 @@ COSTS = (
     "fallback_actions",
     "reply_failures",
 )
+
+# Settings that must stay the same for saved games to share one table, by the
+# key that lists those games in runs.json and scenario_runs.json.
+GAME_SETTINGS = {
+    "pairs": ("games_per_map", "seed", "max_steps", "metrics"),
+    "scenarios": ("scenario_games", "scenario_seed", "scenario_envs", "metrics"),
+}
 
 
 def summarize_pair(result: EvaluationResult) -> dict[str, Any]:
@@ -243,6 +250,77 @@ def check_saved_system(system: System, run_dir: str) -> None:
         )
 
 
+def read_saved_runs(
+    system: System, settings: Mapping[str, Any], path: Path, key: str
+) -> list[dict[str, Any]]:
+    """Read one list of saved games and check that this run may add to it.
+
+    Parameters
+    ----------
+    system : System
+        The language-model System this run plays as Team A.
+    settings : mapping
+        The stage settings: those ``GAME_SETTINGS[key]`` names, and
+        ``scenario_ids`` for scenarios.
+    path : pathlib.Path
+        ``runs.json`` or ``scenario_runs.json``. It need not exist.
+    key : {"pairs", "scenarios"}
+        The entry of the file that lists its games: ``pairs`` for a field,
+        ``scenarios`` for scenarios.
+
+    Returns
+    -------
+    list of dict
+        The saved records in playing order, empty when there is no file.
+
+    Raises
+    ------
+    ValueError
+        The file cannot be read; ``check_saved_system`` refuses a record; a
+        setting in ``GAME_SETTINGS[key]`` differs from the saved one, since one
+        table would then mix two kinds of games; or the file names no settings
+        (a scenario list from an older version) and ``scenario_ids`` holds a
+        scenario it does not list. Without a new scenario, such a file is
+        accepted, so its tables can be written again.
+    """
+    if not path.exists():
+        return []
+    try:
+        content = json.loads(path.read_text(encoding="utf-8"))
+        records: list[dict[str, Any]] = list(content[key])
+        run_dirs = [str(record["run_dir"]) for record in records]
+        listed = {record["scenario"] for record in records if key == "scenarios"}
+        older = key == "scenarios" and "settings" not in content
+        saved: dict[str, Any] = {} if older else dict(content["settings"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(
+            f"Cannot read the list of saved games in {path}; use a fresh output_dir"
+        ) from error
+    for run_dir in run_dirs:
+        check_saved_system(system, run_dir)
+    if older:
+        if not listed.issuperset(settings["scenario_ids"]):
+            raise ValueError(
+                f"{path} does not record the settings of its saved games, so no "
+                "scenario can be added to it; use a fresh output_dir"
+            )
+        return records
+    current = json.loads(
+        json.dumps({name: settings[name] for name in GAME_SETTINGS[key]})
+    )
+    changed = [
+        f"{name} (saved {saved.get(name)!r}, now {value!r})"
+        for name, value in current.items()
+        if name not in saved or saved[name] != value
+    ]
+    if changed:
+        raise ValueError(
+            f"The saved games in {path} were played with other settings: "
+            f"{', '.join(changed)}; use the saved settings or a fresh output_dir"
+        )
+    return records
+
+
 def check_saved_runs(
     system: System, settings: Mapping[str, Any], output_dir: Path
 ) -> None:
@@ -253,8 +331,8 @@ def check_saved_runs(
     system : System
         The language-model System this run plays as Team A.
     settings : mapping
-        The stage settings; only ``maps`` and ``scenario_ids`` are read, to
-        check just the modes this run plays.
+        The stage settings. ``maps`` and ``scenario_ids`` choose the modes to
+        check: only those this run plays.
     output_dir : pathlib.Path
         The stage's output folder, holding ``runs.json`` and
         ``scenarios/scenario_runs.json`` from earlier runs, if any.
@@ -262,30 +340,21 @@ def check_saved_runs(
     Raises
     ------
     ValueError
-        A saved list (``runs.json`` or ``scenario_runs.json``) cannot be read,
-        or ``check_saved_system`` refuses a saved entry. Nothing is loaded or
-        played first, so a wrong folder fails at once instead of after hours
-        of field games.
+        ``read_saved_runs`` refuses a saved list: it cannot be read, a
+        different System made a game in it, or its games were played with other
+        settings. Nothing is loaded or played first, so a wrong folder fails at
+        once instead of after hours of field games.
+
+    Notes
+    -----
+    More maps, opponents or scenarios and another ``time_limit_hours`` are
+    allowed. ``play_field`` also checks the opponents' methods.
     """
-    lists: list[tuple[Path, str]] = []
     if settings["maps"]:
-        lists.append((output_dir / "runs.json", "pairs"))
+        read_saved_runs(system, settings, output_dir / "runs.json", "pairs")
     if settings["scenario_ids"]:
-        lists.append((output_dir / "scenarios" / "scenario_runs.json", "scenarios"))
-    for path, key in lists:
-        if not path.exists():
-            continue
-        try:
-            run_dirs = [
-                str(entry["run_dir"])
-                for entry in json.loads(path.read_text(encoding="utf-8"))[key]
-            ]
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            raise ValueError(
-                f"Cannot read the list of saved games in {path}; use a fresh output_dir"
-            ) from error
-        for run_dir in run_dirs:
-            check_saved_system(system, run_dir)
+        path = output_dir / "scenarios" / "scenario_runs.json"
+        read_saved_runs(system, settings, path, "scenarios")
 
 
 def play_field(
@@ -316,43 +385,53 @@ def play_field(
     -------
     list of dict
         Every saved pair, earlier runs' first: ``map``, ``opponent``,
-        ``run_dir``, the ``summarize_pair`` totals and ``seconds``.
+        ``method`` (absent in lists from older versions), ``run_dir``, the
+        ``summarize_pair`` totals and ``seconds``.
 
     Raises
     ------
     ValueError
-        A pair in ``runs.json`` was not made by this System
-        (``check_saved_system``).
+        ``read_saved_runs`` refuses ``runs.json`` (another System, other game
+        settings or an unreadable file), or an opponent's name is saved there
+        with another method.
 
     Notes
     -----
     Every opponent is loaded once, before the first game, so its compiled
     program is reused on every map. Pairs already in ``runs.json`` are
-    skipped, after ``check_saved_system`` confirms, before any opponent loads,
-    that this System made every one of them. No new pair starts once the
-    elapsed time plus the longest pair so far would pass ``time_limit_hours``;
-    a pair already playing finishes. The
-    evaluator opens and closes the System's model client; the model server
-    keeps running.
+    skipped, after ``read_saved_runs`` confirms, before any opponent loads,
+    that this System made every one of them with these game settings. No new
+    pair starts once the elapsed time plus the longest pair so far would pass
+    ``time_limit_hours``; a pair already playing finishes. The evaluator opens
+    and closes the System's model client; the model server keeps running.
     """
     import marl_battlegrounds as marl_bgs
 
     games = int(settings["games_per_map"])
     runs_path = output_dir / "runs.json"
-    pairs: list[dict[str, Any]] = (
-        json.loads(runs_path.read_text(encoding="utf-8"))["pairs"]
-        if runs_path.exists()
-        else []
-    )
-    for pair in pairs:
-        check_saved_system(system, pair["run_dir"])
+    pairs = read_saved_runs(system, settings, runs_path, "pairs")
+    if pairs:
+        # Older lists name the methods only in the settings' systems.
+        content = json.loads(runs_path.read_text(encoding="utf-8"))
+        methods = {
+            entry["name"]: entry["method"]
+            for entry in content["settings"].get("systems", ())
+        } | {pair["opponent"]: pair["method"] for pair in pairs if "method" in pair}
+        played = {pair["opponent"] for pair in pairs}
+        for name, method in opponents:
+            if name in played and methods.get(name, method) != method:
+                raise ValueError(
+                    f"Opponent {name} was {methods[name]} in the saved games in "
+                    f"{runs_path} and is {method} now; use another name or a "
+                    "fresh output_dir"
+                )
     loaded = {name: marl_bgs.load_method(method) for name, method in opponents}
     done = {(pair["map"], pair["opponent"]) for pair in pairs}
     limit = 3600 * float(settings["time_limit_hours"])
     started = time.perf_counter()
     longest = 0.0
     for map_id in settings["maps"]:
-        for name, _ in opponents:
+        for name, method in opponents:
             if (map_id, name) in done:
                 continue
             if time.perf_counter() - started + longest > limit:
@@ -376,7 +455,12 @@ def play_field(
             seconds = time.perf_counter() - pair_started
             longest = max(longest, seconds)
             pairs.append(
-                {"map": map_id, "opponent": name, "run_dir": str(result.run_dir)}
+                {
+                    "map": map_id,
+                    "opponent": name,
+                    "method": method,
+                    "run_dir": str(result.run_dir),
+                }
                 | summarize_pair(result)
                 | {"seconds": round(seconds, 1)}
             )
@@ -410,7 +494,8 @@ def play_scenarios(
         ``scenario_seed`` and ``metrics``.
     output_dir : pathlib.Path
         Existing folder. Each scenario's games go under ``scenario-<id>/``;
-        ``scenario_runs.json`` lists every scenario played, ``results.csv``
+        ``scenario_runs.json`` lists every scenario played and its game
+        settings, ``results.csv``
         and ``results.md`` give wins, draws and losses in the scenarios
         stage's format, and ``costs.csv`` the model costs per scenario.
 
@@ -424,27 +509,24 @@ def play_scenarios(
     Raises
     ------
     ValueError
-        A scenario in ``scenario_runs.json`` was not made by this System
-        (``check_saved_system``), or ``evaluate_scenarios`` saved no folder.
+        ``read_saved_runs`` refuses ``scenario_runs.json`` (another System,
+        other game settings or an unreadable file), or ``evaluate_scenarios``
+        saved no folder.
 
     Notes
     -----
     Each scenario starts from its authored position and meets its own
     scripted opponent, TDM-Alpha or TDM-Beta. Scenarios already in
-    ``scenario_runs.json`` are skipped, after ``check_saved_system`` confirms,
-    before any game starts, that this System made every one of them.
+    ``scenario_runs.json`` are skipped, after ``read_saved_runs`` confirms,
+    before any game starts, that this System made every one of them with these
+    game settings.
     """
     import marl_battlegrounds as marl_bgs
     from marl_battlegrounds import llm
 
     runs_path = output_dir / "scenario_runs.json"
-    records: list[dict[str, Any]] = (
-        json.loads(runs_path.read_text(encoding="utf-8"))["scenarios"]
-        if runs_path.exists()
-        else []
-    )
-    for record in records:
-        check_saved_system(system, record["run_dir"])
+    records = read_saved_runs(system, settings, runs_path, "scenarios")
+    saved = {name: settings[name] for name in GAME_SETTINGS["scenarios"]}
     done = {record["scenario"] for record in records}
     for scenario in settings["scenario_ids"]:
         if scenario in done:
@@ -469,7 +551,8 @@ def play_scenarios(
             | {"seconds": round(time.perf_counter() - started, 1)}
         )
         runs_path.write_text(
-            json.dumps({"scenarios": records}, indent=2) + "\n", encoding="utf-8"
+            json.dumps({"settings": saved, "scenarios": records}, indent=2) + "\n",
+            encoding="utf-8",
         )
         last = records[-1]
         print(
@@ -526,7 +609,8 @@ def main(config: DictConfig) -> dict[str, list[dict[str, Any]]]:
         Both modes are empty; or maps are given and no opponent is left after
         ``skip``, two opponents share a folder name, or ``games_per_map`` is
         not a positive even number; or games already saved in ``output_dir``
-        were made by a different System (``check_saved_system``).
+        were made by a different System or with other game settings
+        (``check_saved_runs``, ``play_field``).
 
     Notes
     -----

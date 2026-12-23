@@ -17,7 +17,12 @@ continue when a saved folder's run_details.json is missing, unreadable or
 records, in any pass, a Team A System whose parameters_digest differs from the
 current System's, or when a saved list itself cannot be read, for field pairs
 and scenarios alike, including a stale scenario folder in a command that also
-plays the field; and the real llm.make_system digest changes when
+plays the field. It also refuses, through the command and through play_field and
+play_scenarios called directly, games saved with another game count, seed, tick
+limit, metrics or side-by-side count, and an opponent name saved with another
+method, while more maps, scenarios or opponents and a new time limit continue; a
+scenario list from an older version, which names no settings, still rebuilds its
+tables but takes no new scenario; and the real llm.make_system digest changes when
 llm.TEXT_VERSION changes. Unit tests use fakes to isolate stage control flow,
 and a tiny unmocked CPU smoke test runs play_scenarios and check_saved_system
 through the real evaluator against a local stub HTTP server.
@@ -275,6 +280,128 @@ def test_stage_refuses_games_made_by_a_different_system(
     (field / "runs.json").write_text("not json", encoding="utf-8")
     with pytest.raises(ValueError, match="Cannot read the list"):
         llm_challenge.main(settings(field))  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    assert len(played) == 5
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("games_per_map", 4), ("seed", 7), ("max_steps", 50), ("metrics", "priority")],
+)
+def test_field_refuses_pairs_saved_with_another_setting(
+    played: list[tuple[int, str]], tmp_path: Path, name: str, value: object
+) -> None:
+    llm_challenge.main(settings(tmp_path))  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    before = (tmp_path / "runs.json").read_bytes()
+    changed = settings(tmp_path, maps=[47, 48, 49], **{name: value})
+    with pytest.raises(ValueError, match=f"other settings: {name} "):
+        llm_challenge.main(changed)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    direct = cast(dict[str, Any], OmegaConf.to_container(changed))
+    with pytest.raises(ValueError, match=f"other settings: {name} "):
+        llm_challenge.play_field(
+            cast(Any, FakeSystem("digest-a")), [("New", "new")], direct, tmp_path
+        )
+    assert len(played) == 4
+    assert (tmp_path / "runs.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("scenario_games", 2),
+        ("scenario_seed", 7),
+        ("scenario_envs", 2),
+        ("metrics", "priority"),
+    ],
+)
+def test_scenarios_refuse_games_saved_with_another_setting(
+    played: list[tuple[int, str]], tmp_path: Path, name: str, value: object
+) -> None:
+    llm_challenge.main(settings(tmp_path, maps=[], scenario_ids=[1]))  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    # The field is asked for too, so the refusal must come before its games.
+    changed = settings(tmp_path, scenario_ids=[1, 3], **{name: value})
+    with pytest.raises(ValueError, match=f"other settings: {name} "):
+        llm_challenge.main(changed)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    direct = cast(dict[str, Any], OmegaConf.to_container(changed))
+    with pytest.raises(ValueError, match=f"other settings: {name} "):
+        llm_challenge.play_scenarios(
+            cast(Any, FakeSystem("digest-a")), direct, tmp_path / "scenarios"
+        )
+    assert played == [(1, "scenario")]
+
+
+def test_more_maps_opponents_and_scenarios_continue_with_a_new_time_limit(
+    played: list[tuple[int, str]], tmp_path: Path
+) -> None:
+    first = settings(tmp_path, maps=[47], scenario_ids=[1])
+    llm_challenge.main(first)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    more = settings(tmp_path, scenario_ids=[1, 3], time_limit_hours=1.0)
+    more.systems.append({"name": "TDM-Gamma", "method": "tdm-gamma"})
+    llm_challenge.main(more)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    assert sorted(played) == [
+        (1, "scenario"),
+        (3, "scenario"),
+        (47, "tdm-alpha"),
+        (47, "tdm-beta"),
+        (47, "tdm-gamma"),
+        (48, "tdm-alpha"),
+        (48, "tdm-beta"),
+        (48, "tdm-gamma"),
+    ]
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_field_refuses_a_saved_opponent_name_with_another_method(
+    played: list[tuple[int, str]], tmp_path: Path, older: bool
+) -> None:
+    llm_challenge.main(settings(tmp_path))  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    if older:
+        path = tmp_path / "runs.json"
+        content = json.loads(path.read_text(encoding="utf-8"))
+        for pair in content["pairs"]:
+            del pair["method"]
+        path.write_text(json.dumps(content), encoding="utf-8")
+    changed = settings(tmp_path)
+    changed.systems[2].method = "another"
+    with pytest.raises(ValueError, match=r"TDM-Beta was tdm-beta .* is another now"):
+        llm_challenge.main(changed)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    # A name with no saved game may still point anywhere.
+    changed = settings(tmp_path, skip=[])
+    changed.systems[1].method = "another"
+    llm_challenge.main(changed)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    assert played[4:] == [(47, "another"), (48, "another")]
+
+
+def test_older_scenario_list_rebuilds_tables_but_takes_no_new_scenario(
+    played: list[tuple[int, str]], tmp_path: Path
+) -> None:
+    config = settings(tmp_path, maps=[], scenario_ids=[1, 3])
+    llm_challenge.main(config)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    folder = tmp_path / "scenarios"
+    path = folder / "scenario_runs.json"
+    content = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({"scenarios": content["scenarios"]}), encoding="utf-8")
+    table = (folder / "results.md").read_text(encoding="utf-8")
+    (folder / "results.md").unlink()
+    llm_challenge.main(config)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    assert (folder / "results.md").read_text(encoding="utf-8") == table
+    with pytest.raises(ValueError, match="does not record the settings"):
+        llm_challenge.main(settings(tmp_path, maps=[], scenario_ids=[1, 5]))  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    assert len(played) == 2
+
+
+@pytest.mark.parametrize("key", ["pairs", "scenarios"])
+@pytest.mark.parametrize("saved", [None, 3, "text"])
+def test_unreadable_saved_settings_are_refused(
+    played: list[tuple[int, str]], tmp_path: Path, key: str, saved: object
+) -> None:
+    config = settings(tmp_path, scenario_ids=[1])
+    llm_challenge.main(config)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
+    name = "runs.json" if key == "pairs" else "scenarios/scenario_runs.json"
+    path = tmp_path / name
+    content = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(content | {"settings": saved}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Cannot read the list"):
+        llm_challenge.main(config)  # pyright: ignore[reportCallIssue] - Hydra passes a given config straight through.
     assert len(played) == 5
 
 
