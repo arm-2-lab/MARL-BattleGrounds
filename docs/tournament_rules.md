@@ -42,6 +42,24 @@ How we run and score entries is in the
 [tournaments guide](tournaments.md#enter-the-leaderboard). Ask us if a rule is
 unclear.
 
+## The Nine That Open the Leaderboard
+
+One trained run of each of our nine baselines opens the leaderboard. An entry is trained only once, so from
+each baseline's ten runs we took the fifth best by point margin per game on the validation maps. The test
+maps played no part in the choice.
+
+| Method | Trained Team | Validation Margin |
+|---|---|---|
+| TarMAC | [`seed-20261207/step-250_675_200`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-tarmac/tree/main/seed-20261207/step-250_675_200) | +7.43 |
+| HAPPO | [`seed-20261207/step-240_156_672`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-happo/tree/main/seed-20261207/step-240_156_672) | +5.56 |
+| Recurrent MAPPO | [`seed-20261201/step-240_156_672`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-recurrent-mappo/tree/main/seed-20261201/step-240_156_672) | +4.22 |
+| Recurrent IPPO | [`seed-20261209/step-219_103_232`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-recurrent-ippo/tree/main/seed-20261209/step-219_103_232) | +3.92 |
+| Feedforward MAPPO | [`seed-20261209/step-240_156_672`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-feedforward-mappo/tree/main/seed-20261209/step-240_156_672) | +3.58 |
+| Feedforward IPPO | [`seed-20261203/step-250_675_200`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-feedforward-ippo/tree/main/seed-20261203/step-250_675_200) | +2.65 |
+| PQN-VDN | [`seed-20261209/step-219_122_688`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-pqn-vdn/tree/main/seed-20261209/step-219_122_688) | +2.63 |
+| QMIX | [`seed-20261206/step-250_675_200`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-qmix/tree/main/seed-20261206/step-250_675_200) | +2.05 |
+| PQN-IQL | [`seed-20261202/step-240_159_744`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-pqn-iql/tree/main/seed-20261202/step-240_159_744) | −0.43 |
+
 ## Execution and Teammate Messages
 
 The leaderboard's What Each Entry Cost table shows how each entry runs, in two
