@@ -38,7 +38,7 @@ import math
 import os
 import shutil
 from collections.abc import Generator, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from functools import lru_cache, partial
 from hashlib import sha256
@@ -1322,6 +1322,8 @@ def save_checkpoint(
     OSError
         Saving or publication fails. Earlier checkpoints remain intact. Caught
         failures remove this call's unfinished payload and ownership receipt.
+        Folders above run_dir that this user may not list are skipped when
+        folder entries are made durable; any other failure there is raised.
         A renamed complete artifact survives later pointer or sync failures.
         The old pointer stays unchanged until its atomic replacement; a failure
         after replacement may leave the new complete checkpoint as latest.
@@ -1483,8 +1485,11 @@ def save_checkpoint(
                 "relative_path": str(destination.relative_to(root)),
             },
         )
-        for ancestor in (root, *root.parents):
-            _sync_dir(ancestor)
+        _sync_dir(root)
+        # A shared parent, such as another user's folder, may not be listable.
+        for ancestor in root.parents:
+            with suppress(PermissionError):
+                _sync_dir(ancestor)
         return destination
 
 

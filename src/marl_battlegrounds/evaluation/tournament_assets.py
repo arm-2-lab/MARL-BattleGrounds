@@ -21,7 +21,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from graphlib import CycleError, TopologicalSorter
@@ -147,8 +147,12 @@ def _sync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def _make_cache_directory(path: Path) -> None:
-    """Create missing cache parents and durably publish each new directory entry."""
+def _make_cache_directory(path: Path, cache_dir: Path) -> None:
+    """Create path's missing folders and durably publish each new directory entry.
+
+    path is cache_dir or a folder inside it. A folder above cache_dir that this
+    user may not list is not synchronized. Every other error is raised.
+    """
     missing: list[Path] = []
     current = path
     while not current.exists():
@@ -156,7 +160,11 @@ def _make_cache_directory(path: Path) -> None:
         current = current.parent
     for directory in reversed(missing):
         directory.mkdir(exist_ok=True)
-        _sync_directory(directory.parent)
+        try:
+            _sync_directory(directory.parent)
+        except PermissionError:
+            if directory.parent.is_relative_to(cache_dir):
+                raise
 
 
 def _asset_descriptor(
@@ -518,6 +526,7 @@ def _download_asset(
 
     Returns downloaded bytes. Hash/length errors leave no complete cache entry.
     Uses bounded reads and only HTTP(S); no archives, code imports or retries.
+    A folder above the cache that this user may not list is not synchronized.
     approval, when supplied by the CLI, limits each transfer to its inspected
     digest, size and URL before creating files and again before the request.
     """
@@ -528,7 +537,7 @@ def _download_asset(
     if approval is not None:
         approval.check(descriptor, claim=True)
     directory = verifier.cache_dir / "sha256"
-    _make_cache_directory(directory)
+    _make_cache_directory(directory, verifier.cache_dir)
     if not directory.resolve().is_relative_to(verifier.cache_dir):
         raise ValueError("Tournament cache directory escapes its declared root")
     destination = directory / descriptor["sha256"]
@@ -551,7 +560,9 @@ def _download_asset(
         size,
     )
     _sync_directory(verifier.cache_dir)
-    _sync_directory(verifier.cache_dir.parent)
+    # The cache may sit in a shared folder that this user may not list.
+    with suppress(PermissionError):
+        _sync_directory(verifier.cache_dir.parent)
     return size
 
 

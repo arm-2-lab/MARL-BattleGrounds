@@ -7,6 +7,8 @@ caller-owned; the token must be saved with its matching numerical checkpoint.
 Child preflight must reject every corrupt parent boundary before output exists,
 prepare each prefix once, and close owned streams if child setup fails. A complete
 marker publishes games still buffered in memory before it checks the schedule.
+A checkpoint works below a parent folder that may be entered but not listed; a
+refusal on the run folder itself still fails it.
 """
 
 import csv
@@ -842,6 +844,43 @@ def test_checkpoint_syncs_new_output_ancestors_before_returning(
             token = writer.checkpoint_recording()
             assert token is not None
             assert synced[-len(expected) :] == expected
+    writer.close()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may list every folder")
+@pytest.mark.parametrize("mode", [0o755, 0o311])
+def test_checkpoint_works_below_a_parent_it_may_not_list(
+    tmp_path: Path, mode: int
+) -> None:
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    writer = RunWriter(parent / "run", phase="training")
+    parent.chmod(mode)
+    try:
+        for _ in range(2):
+            token = writer.checkpoint_recording()
+            assert _bundle(writer.run_dir, token).is_dir()
+    finally:
+        parent.chmod(0o755)
+    writer.close()
+
+
+def test_refusal_on_the_run_folder_still_fails_the_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = RunWriter(tmp_path / "run", phase="training")
+    directory = writer.run_dir.resolve()
+    original = recording_checkpoint._sync_directory  # pyright: ignore[reportPrivateUsage]
+
+    def refuse(path: Path) -> None:
+        if path == directory:
+            raise PermissionError("refused")
+        original(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recording_checkpoint, "_sync_directory", refuse)
+        with pytest.raises(PermissionError, match="refused"):
+            writer.checkpoint_recording()
     writer.close()
 
 

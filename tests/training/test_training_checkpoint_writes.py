@@ -3,6 +3,8 @@
 Shared JSON/tree failure injection protects old pointers and published artifacts.
 A real child-process crash leaves an ownership receipt that recovery can check;
 live, unknown and malformed ownership never authorizes deleting another write.
+A save works below a parent folder that may be entered but not listed; a refusal
+on the run folder itself, or any other error on a parent, still fails the save.
 These host/filesystem checks make no learning or GPU performance claim.
 """
 
@@ -381,6 +383,61 @@ def test_real_learner_publication_failures_preserve_recovery_and_retry(
             assert next(iter(published)).is_dir()
         assert tmp_path / json.loads(pointer.read_text())["relative_path"] == retried
     assert checkpoints.read_checkpoint_details(baseline) == original
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may list every folder")
+@pytest.mark.parametrize("mode", [0o755, 0o311])
+def test_learner_saves_twice_below_a_parent_it_may_not_list(
+    tmp_path: Path,
+    saved_family: tuple[Any, Any, dict[str, Any], dict[str, Any]],
+    mode: int,
+) -> None:
+    collection, state, metadata, settings = saved_family
+    parent = tmp_path / "shared"
+    run = parent / "run"
+    run.mkdir(parents=True)
+    parent.chmod(mode)
+    try:
+        for attempt in ("first", "second"):
+            candidate: dict[str, object] = {**metadata, "attempt_id": attempt}
+            saved = checkpoints.save_checkpoint(
+                run, collection, state, metadata=candidate, **settings
+            )
+            pointer = json.loads((run / "latest_checkpoint.json").read_text())
+            assert run / pointer["relative_path"] == saved
+            assert checkpoints.read_checkpoint_details(saved)["metadata"] == candidate
+    finally:
+        parent.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("place", "error"),
+    [("run", PermissionError(13, "refused")), ("parent", OSError(5, "disk error"))],
+)
+def test_other_folder_sync_errors_still_fail_the_save(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    saved_family: tuple[Any, Any, dict[str, Any], dict[str, Any]],
+    place: str,
+    error: OSError,
+) -> None:
+    collection, state, metadata, settings = saved_family
+    run = tmp_path / "run"
+    run.mkdir()
+    refused = run if place == "run" else tmp_path
+    pointer = run / "latest_checkpoint.json"
+    original = checkpoints._sync_dir
+
+    def sync(path: Path) -> None:
+        if path == refused and pointer.exists():
+            raise error
+        original(path)
+
+    monkeypatch.setattr(checkpoints, "_sync_dir", sync)
+    with pytest.raises(type(error), match=str(error.strerror)):
+        checkpoints.save_checkpoint(
+            run, collection, state, metadata=metadata, **settings
+        )
 
 
 def test_real_actor_export_failures_preserve_published_payload_and_identity(

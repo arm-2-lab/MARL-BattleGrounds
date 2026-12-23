@@ -17,6 +17,7 @@ import os
 import re
 import time
 from collections.abc import Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -161,11 +162,15 @@ def _sync_directory_ancestors(path: Path) -> None:
     inside the run does not persist those directories' names in their parents.
     Resolve the existing local path, then sync each directory once. This work
     belongs only to a requested checkpoint, never to ordinary steps or writes.
-    Filesystem errors propagate; no token may be returned before this succeeds.
+    A parent that this user may not list is skipped. Every other filesystem
+    error propagates, as does a refusal on path itself; no token may be
+    returned before this succeeds.
     """
     directory = path.resolve(strict=True)
-    for ancestor in (directory, *directory.parents):
-        _sync_directory(ancestor)
+    _sync_directory(directory)
+    for ancestor in directory.parents:
+        with suppress(PermissionError):
+            _sync_directory(ancestor)
 
 
 def _hash_prefix(path: Path, size: int) -> HASH:
