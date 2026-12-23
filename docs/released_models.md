@@ -102,7 +102,7 @@ portable file, so share the folder.
 ## Watch the Winner Learn
 
 The Season 0 winner, Recurrent IPPO, at 10 million steps, at 100 million steps and
-at its last save, each playing the same 32 games against the built-in TDM-Alpha
+at its last save, each playing the same 32 games against the built-in TDM-Alpha v2
 team on the five test maps:
 
 ```python
@@ -111,7 +111,7 @@ import marl_battlegrounds as marl_bgs
 name = "MARL-BattleGrounds/tdm-season-0-recurrent-ippo"
 for save in ("@10M", "@100M", "@final"):
     system = marl_bgs.load_method(name + save)
-    games = marl_bgs.evaluate(system, "tdm-alpha", num_episodes=32, seed=0, num_envs=32)
+    games = marl_bgs.evaluate(system, "tdm-alpha-v2", num_episodes=32, seed=0, num_envs=32)
     table = games.head_to_head()
     mine = list(table["system_id"]).index(games.metadata["system_ids"]["team_a"])
     kills = games.priority_metrics["team_a_kills"].mean()
@@ -126,9 +126,9 @@ for save in ("@10M", "@100M", "@final"):
 One run on a CPU (AMD Ryzen 9 9950X3D, JAX 0.12.1) printed:
 
 ```text
-@10M    won 0, drew 0, lost 32; margin -11.4, kills 7.8, deaths 19.7 per game
-@100M   won 13, drew 0, lost 19; margin -0.3, kills 17.4, deaths 15.8 per game
-@final  won 30, drew 0, lost 2; margin +7.4, kills 19.7, deaths 11.4 per game
+@10M    won 0, drew 0, lost 32; margin -13.4, kills 6.2, deaths 19.5 per game
+@100M   won 15, drew 0, lost 17; margin +0.1, kills 17.1, deaths 15.3 per game
+@final  won 28, drew 0, lost 4; margin +5.3, kills 19.4, deaths 12.4 per game
 ```
 
 Another CPU or a GPU can turn a game or two the other way.
