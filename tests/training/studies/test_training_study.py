@@ -9,6 +9,7 @@ backend-free status, duplicate owners and detached launch parity. They prove
 host orchestration, not learner correctness, learning or device throughput.
 Runtime bindings cover every input role, retain aliases and zero-weight members,
 and reach fresh/resumed workers. Panel members and factory code are pinned too.
+A resumed study drops the old controller error, and a second one shows its own.
 """
 
 from __future__ import annotations
@@ -314,6 +315,33 @@ def test_expired_resume_keeps_both_original_clocks(
     assert (root / "launch_time.json").read_bytes() == clock
     assert (root / "cases/small--seed-9/launch_time.json").read_bytes() == case_clock
     assert resumed["cases"][1]["status"] == "pending"
+
+
+def test_resumed_study_drops_the_old_controller_error(
+    host_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _fake_worker(monkeypatch, [0, 0])
+    root = tmp_path / "study"
+    run_cases = study._run_cases
+
+    def fault(message: str) -> Callable[..., None]:
+        def fail(*args: object, **kwargs: object) -> None:
+            assert "error" not in study._read(root / "study.json")
+            raise RuntimeError(message)
+
+        return fail
+
+    monkeypatch.setattr(study, "_run_cases", fault("old fault"))
+    with pytest.raises(RuntimeError, match="old fault"):
+        study.run_study(_declaration(), output_dir=root)
+    assert study._read(root / "study.json")["error"] == "RuntimeError: old fault"
+    monkeypatch.setattr(study, "_run_cases", fault("new fault"))
+    with pytest.raises(RuntimeError, match="new fault"):
+        study.run_study(resume_from=root)
+    assert study._read(root / "study.json")["error"] == "RuntimeError: new fault"
+    monkeypatch.setattr(study, "_run_cases", run_cases)
+    assert study.run_study(resume_from=root)["status"] == "complete"
+    assert "error" not in study._read(root / "study.json")
 
 
 def test_explicit_resume_uses_saved_checkpoint_without_replacement_seed(

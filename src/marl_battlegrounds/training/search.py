@@ -1261,6 +1261,8 @@ def execute_search(root: Path) -> Record:
                 status="incomplete", error="Original numerical deadline reached"
             )
             return study
+        # Work resumes, so an earlier attempt's stop reason no longer holds.
+        study.pop("error", None)
         discovery = [
             _case(root, study, declared, case) for case in budgets["discovery_order"]
         ]

@@ -1068,6 +1068,8 @@ def run_mappo_screen(package: str | Path, *, resume: bool = False) -> Record:
                 )
                 analyze_screen(root)
                 return study
+            # Work resumes, so an earlier attempt's stop reason no longer holds.
+            study.pop("error", None)
             budget_path = root / "budgets.json"
             if not budget_path.exists():
                 calibration: dict[str, Record] = {}
@@ -1229,6 +1231,7 @@ def run_mappo_screen(package: str | Path, *, resume: bool = False) -> Record:
                         raise ValueError("A job's immutable configuration changed")
                     atomic_json(job / "config.json", config)
                     entry = study["cases"][name]
+                    entry.pop("error", None)
                     entry.update(status="training", phase="training")
                     entry.setdefault("started_at", utc_now())
                     _write_study(
@@ -1249,6 +1252,7 @@ def run_mappo_screen(package: str | Path, *, resume: bool = False) -> Record:
                     )
                 if index == 0:
                     _share_initialization(root, name)
+                study["cases"][name].pop("error", None)
                 study["cases"][name].update(
                     status="complete", phase="complete", finished_at=utc_now()
                 )

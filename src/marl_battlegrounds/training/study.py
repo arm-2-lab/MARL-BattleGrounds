@@ -1637,6 +1637,8 @@ def _execute(root: Path, *, resume: bool, handoff: bool = False) -> Record:
             root, declared, create=not resume or not (root / "study.json").exists()
         )
         state = _optional(root / "study.json") or {"schema_version": 1, "cases": {}}
+        # Work resumes, so an earlier attempt's stop reason no longer holds.
+        state.pop("error", None)
         state.update(status="running", **clock)
         process: Record = {
             "schema_version": 1,

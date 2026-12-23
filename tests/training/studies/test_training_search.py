@@ -16,6 +16,8 @@ settings uses host-only config owners and must not import numerical readers.
 The declaration pins red_zone_depth 0.0 (the study's one-point scoring), every
 training config and assessment request carries it, assessment plays at the
 request's depth, and a summary at another depth is rejected unpublished.
+A resumed study drops the old stop reason, a second fault shows its own, and an
+expired resume shows the deadline.
 """
 
 from __future__ import annotations
@@ -519,11 +521,24 @@ def test_infrastructure_failure_stops_before_selection_and_can_resume(
     with pytest.raises(OSError, match="writer"):
         search.execute_search(root)
     assert len(calls) == 2
-    assert search._read(root / "study.json")["status"] == "incomplete"
+    stopped = search._read(root / "study.json")
+    assert stopped["status"] == "incomplete"
+    assert stopped["error"].startswith("OSError: ")
     assert not (root / "final_selection.json").exists()
     original_clock = search._read(root / "launch_time.json")
+
+    def second_fault(*args: object, **kwargs: object) -> None:
+        assert "error" not in search._read(root / "study.json")
+        raise OSError("second fault")
+
+    monkeypatch.setattr(search, "_run_job", second_fault)
+    with pytest.raises(OSError, match="second fault"):
+        search.execute_search(root)
+    stopped = search._read(root / "study.json")
+    assert stopped["error"] == "OSError: second fault"
     monkeypatch.setattr(search, "_run_job", _fake_worker(calls))
     assert search.execute_search(root)["status"] == "complete"
+    assert "error" not in search._read(root / "study.json")
     assert calls.count(order[0]["name"]) == 1
     assert search._read(root / "launch_time.json") == original_clock
 
@@ -582,8 +597,13 @@ def test_changed_or_expired_clock_cannot_start_a_worker(
     for key in ("started_at_seconds", "numerical_deadline", "hard_deadline"):
         clock[key] -= 100_000
     atomic_json(root / "launch_time.json", clock)
-    atomic_json(root / "study.json", {"status": "starting", "jobs": {}, **clock})
-    assert search.execute_search(root)["status"] == "incomplete"
+    atomic_json(
+        root / "study.json",
+        {"status": "incomplete", "error": "OSError: old", "jobs": {}, **clock},
+    )
+    expired = search.execute_search(root)
+    assert expired["status"] == "incomplete"
+    assert expired["error"] == "Original numerical deadline reached"
     assert calls == []
 
 
