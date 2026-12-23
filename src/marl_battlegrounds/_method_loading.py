@@ -305,9 +305,14 @@ def load_method(reference: str) -> Policy | System:
     Parameters
     ----------
     reference : str
-        Checked in this order. A built-in Policy name ("random", "tdm-alpha",
-        "tdm-beta" or "tdm-gamma", as ``policy`` defines them) gives that
-        Policy. A bare module:function invokes that factory, even beside a folder
+        Checked in this order. A built-in Policy name (recommended for new
+        work: ``"random"``, ``"tdm-alpha-v2"``, ``"tdm-beta-v2"``,
+        ``"tdm-gamma-v2"`` or ``"tdm-delta"``, which find their way around
+        obstacles better; deprecated for new work and kept only to reproduce
+        earlier experiments and the packaged scenarios: ``"tdm-alpha"``,
+        ``"tdm-beta"`` and ``"tdm-gamma"``, which emit one ``FutureWarning``
+        per process as ``policy`` defines them) gives that Policy. A bare
+        module:function invokes that factory, even beside a folder
         with the same name. A released model comes next: a local folder in the
         released layout (``steps.csv`` and ``config.json``, for example after
         ``hf download --local-dir``), optionally with an ``@`` step; then, when
@@ -488,11 +493,12 @@ def _read_reference_identity(reference: str) -> dict[str, Any]:
 
     if kind == "builtin":
         from marl_battlegrounds.evaluation.policy_execution import (
+            Policy,
+            builtin_controller_apply,
             controller_identity,
-            policy,
         )
 
-        chosen = policy(reference)
+        chosen = Policy(reference, builtin_controller_apply(reference))
         return {
             "kind": "builtin",
             "name": reference,

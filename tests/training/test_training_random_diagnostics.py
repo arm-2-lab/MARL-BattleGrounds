@@ -8,6 +8,8 @@ initialization reuse and resume; one paired draw per map is not an interval.
 A finished run moved to another folder, its old folder gone, resumes there
 without new games, and the screen analysis reads a copied run's Random evidence
 inside the copy.
+A run continued from one that reused an initialization keeps that record, although its
+own first weights are trained.
 A PQN-VDN run binds initialization reuse to its greedy identity over both
 parameters and BatchNorm statistics (a statistics-only change is a different
 actor), and its results name the method and optimizer count. Initialization
@@ -721,6 +723,20 @@ def test_completed_random_games_resume_without_new_experience(
         root.rename(home)
 
 
+def test_a_continued_run_keeps_its_ancestors_initialization(
+    random_runs: dict[str, Any], tmp_path: Path
+) -> None:
+    child = runner.extend_training(
+        random_runs["reused"].final_checkpoint,
+        additional_env_steps=4,
+        output_dir=tmp_path / "child",
+    )
+    assert child.completed_env_steps == 12
+    saved = checkpoints.read_checkpoint_details(child.final_checkpoint)
+    reference = saved["metadata"]["config"]["random_initialization_result"]
+    assert reference == str(random_runs["shared"])
+
+
 def test_shared_inference_mismatch_rejects_before_output(
     random_runs: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -839,5 +855,11 @@ def test_moved_shared_random_initialization_verifies(
             moved_reused / pointer["relative_path"]
         )
         validate_host_state(moved_reused, description, panel=None)
+        moved = runner.extend_training(
+            moved_reused / pointer["relative_path"],
+            additional_env_steps=4,
+            output_dir=tmp_path / "child",
+        )
+        assert moved.completed_env_steps == 12
     finally:
         hidden.rename(src_dir)

@@ -58,7 +58,7 @@ def first_attack_view(
     map_id : int
         Map to play, such as test map 47.
     team_a, team_b : str
-        Built-in scripted methods for Team A and Team B, such as "tdm-alpha".
+        Built-in scripted methods for Team A and Team B, such as "tdm-alpha-v2".
         Each plays as one shared policy for its whole team.
     seed : int
         Seed of jax.random.key; the reset, the Systems' first memory and each

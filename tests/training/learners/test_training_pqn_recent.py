@@ -466,7 +466,7 @@ def test_a_pqn_learner_pinned_against_a_qmix_export_collects_pqn_rows(
     np.testing.assert_array_equal(snapshot, np.tile((-1, -2, -1, -2), (4, 1)))
     np.testing.assert_array_equal(np.asarray(rows.opponent_update)[snapshot == -2], -2)
     compact, memory = learner._pqn_rows(rows)
-    assert bool(learner._behavior_valid(rollout))
+    assert bool(learner.team_actions_legal(rollout))
     assert compact.valid.shape == (4, 4) and memory.shape == (4, 4, 5, 512)
 
 

@@ -1,7 +1,7 @@
 """Prepare ordinary tournament inputs for the shared configured runner.
 
-Short JSON fields and live entrant lists become checked version-2 descriptions
-with inline metadata. The existing loaders, map, registration and schedule
+Short JSON fields and live entrants, listed or named, become checked version-2
+descriptions with inline metadata. The existing loaders, map, registration and schedule
 owners supply the facts. No games run and no result or asset file is written;
 a released model entrant is saved as its exact ``hf://`` address and is
 downloaded once into the Hugging Face cache when missing.
@@ -33,6 +33,7 @@ from marl_battlegrounds.evaluation._tournaments.tournament_headlines import (
 from marl_battlegrounds.evaluation._tournaments.tournament_schedule import (
     TournamentMatch,
     build_tournament_schedule,
+    valid_policy_name,
 )
 from marl_battlegrounds.evaluation.evaluate import normalize_episode_specs
 from marl_battlegrounds.evaluation.evaluation_conditions import (
@@ -178,8 +179,8 @@ def read_short_tournament_config(
     File inputs use strict JSON and resolve entrant folders, output_dir and
     selection declarations from the file's directory. Mappings are copied as finite
     JSON and use the current directory. Short fields require string entrant
-    references. Unknown fields and invalid input shapes raise ValueError before
-    a factory is loaded.
+    references, in a list or in an object whose keys name them. Unknown fields and
+    invalid input shapes raise ValueError before a factory is loaded.
     The returned mapping retains supplied options; the runner resolves conflicts
     with explicit call arguments. This function never invokes factories or writes.
     """
@@ -196,11 +197,23 @@ def read_short_tournament_config(
     if extra:
         raise ValueError(f"Unknown short tournament fields: {sorted(extra)}")
     entrants = raw.get("entrants")
-    if not isinstance(entrants, list) or not all(
-        isinstance(item, str) and item.strip() for item in cast(list[object], entrants)
+    named = isinstance(entrants, dict)
+    items = list(cast(dict[str, object], entrants).values()) if named else entrants
+    if not isinstance(items, list) or not all(
+        isinstance(item, str) and item.strip() for item in cast(list[object], items)
     ):
-        raise ValueError("Short tournament entrants must be a list of references")
-    raw["entrants"] = [_reference(item, base) for item in cast(list[str], entrants)]
+        raise ValueError(
+            "Short tournament entrants must be a list of references, or an object "
+            "that gives each reference a name"
+        )
+    if named and not all(map(valid_policy_name, cast(dict[str, object], entrants))):
+        raise ValueError("Each entrant's name must be nonempty text")
+    references = [_reference(item, base) for item in cast(list[str], items)]
+    raw["entrants"] = (
+        dict(zip(cast(dict[str, object], entrants), references, strict=True))
+        if named
+        else references
+    )
     if "selection" in raw:
         from marl_battlegrounds.evaluation._tournaments.population_selection import (
             read_selection_request,
@@ -239,9 +252,17 @@ def _inline(assets: dict[str, Any], name: str, value: object, role: str) -> str:
 
 
 def _participant(
-    method: System | Policy, reference: str | None, assets: dict[str, Any]
+    method: System | Policy,
+    reference: str | None,
+    assets: dict[str, Any],
+    *,
+    given_name: str | None = None,
 ) -> dict[str, Any]:
-    """Record one frozen method without claiming unknown executable evidence."""
+    """Record one frozen method without claiming unknown executable evidence.
+
+    given_name is the name the field gave a reference, which the method already
+    carries; loading the saved field gives it again. None records nothing extra.
+    """
     registration = loaded_controller_registration(method)
     identity = sha256(canonical_json(registration)).hexdigest()
     controller: dict[str, Any] = {"content": dict.fromkeys(_CONTENT_FIELDS)}
@@ -249,6 +270,7 @@ def _participant(
         {"kind": "factory", "factory": "unknown:requires_supplied_system"}
         if reference is None
         else {"kind": "reference", "reference": reference}
+        | ({} if given_name is None else {"name": given_name})
     )
     controller_id, _ = controller_content_identity(
         controller, AssetVerifier({"assets": {}})
@@ -266,22 +288,46 @@ def _participant(
     }
 
 
-def _prepare_tournament_method(value: System | Policy | str) -> System | Policy:
+def _named_entrants(
+    entrants: Sequence[System | Policy | str] | Mapping[str, System | Policy | str],
+) -> tuple[tuple[str | None, System | Policy | str], ...]:
+    """Pair each entrant with the name its field gave it, or None in a plain list.
+
+    Raise TypeError for an input that is no sequence or mapping, and ValueError for a
+    name that is not nonempty text, before any method is loaded.
+    """
+    if isinstance(entrants, (str, bytes)) or not isinstance(
+        cast(object, entrants), (Sequence, Mapping)
+    ):
+        raise TypeError(
+            "Tournament entrants must be a sequence of methods, or a mapping that "
+            "names them"
+        )
+    if not isinstance(entrants, Mapping):
+        return tuple((None, item) for item in entrants)
+    if not all(map(valid_policy_name, entrants)):
+        raise ValueError("Each entrant's name must be nonempty text")
+    return tuple(entrants.items())
+
+
+def _prepare_tournament_method(
+    value: System | Policy | str, name: str | None = None
+) -> System | Policy:
     """Load and freeze one entrant without taking ownership of its provider.
 
-    value is a live method or a shared-loader reference. Reference factories run
+    value is a live method or a shared-loader reference. name replaces the method's
+    own name in this tournament; None keeps it. Reference factories run
     on the calling thread. Return the method with its numerical values frozen;
     opaque state remains caller-owned. This helper does not call init, apply or
     resource scopes or cleanup. The runner enters declared scopes when games
     need them. Loading and allocation errors propagate without retries.
     """
-    return freeze_evaluation_method(
-        load_method(value) if isinstance(value, str) else value
-    )
+    method = load_method(value) if isinstance(value, str) else value
+    return freeze_evaluation_method(method, name)
 
 
 def prepare_tournament_inputs(
-    entrants: Sequence[System | Policy | str],
+    entrants: Sequence[System | Policy | str] | Mapping[str, System | Policy | str],
     *,
     maps: Sequence[int | TDMMapInfo] | None = None,
     games_per_opponent: int = 100,
@@ -300,9 +346,10 @@ def prepare_tournament_inputs(
 
     Parameters
     ----------
-    entrants : sequence of System, Policy or reference strings
-        At least two distinct method names. Each reference is loaded once and
-        each method's numerical values are frozen once. Opaque state is retained.
+    entrants : sequence or mapping of System, Policy or reference strings
+        At least two distinct method names; a mapping's keys are the names. Each
+        reference is loaded once and each method's numerical values are frozen once.
+        Opaque state is retained.
     maps : sequence of int or TDMMapInfo, or None
         Distinct current registered maps. None uses the canonical test maps.
     games_per_opponent : int, default=100
@@ -360,10 +407,7 @@ def prepare_tournament_inputs(
     challenger always occupies Team A and starts after incumbent counters.
     Numerical registration hashing may transfer model values to the host.
     """
-    if isinstance(entrants, (str, bytes)) or not isinstance(
-        cast(object, entrants), Sequence
-    ):
-        raise TypeError("Tournament entrants must be a sequence of methods")
+    named = _named_entrants(entrants)
     resolve_tournament_budget(games_per_opponent)
     if (
         isinstance(seed, bool)
@@ -397,7 +441,7 @@ def prepare_tournament_inputs(
     )
     references = [
         _reference(item, Path.cwd()) if isinstance(item, str) else None
-        for item in entrants
+        for _, item in named
     ]
     if type(_retain_references) is not bool:
         raise TypeError("_retain_references must be a Boolean")
@@ -409,11 +453,11 @@ def prepare_tournament_inputs(
     variables: dict[str, Any] = {}
     sampling: dict[str, dict[str, Any]] = {}
     bindings: dict[str, System | Policy] = {}
-    for item, reference in zip(entrants, references, strict=True):
+    for (given_name, item), reference in zip(named, references, strict=True):
         method = _prepare_tournament_method(
-            reference if reference is not None else item,
+            reference if reference is not None else item, given_name
         )
-        participant = _participant(method, reference, assets)
+        participant = _participant(method, reference, assets, given_name=given_name)
         participants.append(participant)
         names.append(method.name)
         scalar_policies[method.name] = isinstance(method, Policy)
@@ -434,6 +478,10 @@ def prepare_tournament_inputs(
         )
     validate_opponent_weights(tuple(names), opponent_weights)
     ids = {row["name"]: row["entrant_id"] for row in participants}
+    requested = [
+        reference if reference is not None else {"entrant_id": ids[name], "name": name}
+        for name, reference in zip(names, references, strict=True)
+    ]
     configurations: dict[str, Any] = {}
     source_ids: dict[int, str] = {}
     resolved_ids: dict[tuple[int, int], str] = {}
@@ -693,12 +741,9 @@ def prepare_tournament_inputs(
             for row in descriptions
         },
         "source_request": {
-            "entrants": [
-                reference
-                if reference is not None
-                else {"entrant_id": ids[name], "name": name}
-                for name, reference in zip(names, references, strict=True)
-            ],
+            "entrants": dict(zip(names, requested, strict=True))
+            if isinstance(entrants, Mapping)
+            else requested,
             "maps": sorted(map_ids),
             "rosters": {"team_a": list(team_a), "team_b": list(team_b)},
             "games_per_opponent": games_per_opponent,

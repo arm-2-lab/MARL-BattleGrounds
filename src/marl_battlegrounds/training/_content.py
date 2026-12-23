@@ -1133,8 +1133,8 @@ def pinned_opponent_evidence(
     from marl_battlegrounds.evaluation.policy_execution import (
         Policy,
         System,
+        builtin_controller_apply,
         controller_identity,
-        policy,
     )
     from marl_battlegrounds.modes.team_deathmatch.bots.gamma import (
         reactive_tdm_gamma_controller_descriptor,
@@ -1160,7 +1160,7 @@ def pinned_opponent_evidence(
     elif isinstance(method, System):
         policies = method._policies  # pyright: ignore[reportPrivateUsage]
     controllers: list[str] = []
-    gamma_apply = policy("tdm-gamma").apply
+    gamma_apply = builtin_controller_apply("tdm-gamma")
     for entry in policies:
         identity = controller_identity(entry)
         if (
@@ -1186,7 +1186,7 @@ def pinned_opponent_evidence(
                 canonical_digest_sha256(inherited),
             ) in pressures:
                 controllers.append(f"{inherited['policy_id']}@{inherited['version']}")
-    random_apply = policy("random").apply
+    random_apply = builtin_controller_apply("random")
     if isinstance(method, Policy) and (controllers or method.apply is random_apply):
         base: dict[str, object] = {"source": "installed"}
         base.update(

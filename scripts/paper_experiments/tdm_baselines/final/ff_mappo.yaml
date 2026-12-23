@@ -1,0 +1,373 @@
+# Feedforward MAPPO: the ten training runs behind the paper's results.
+#
+# One case, 250,675,200 game steps on seeds 20261201 to 20261210. Training opponents are weights
+# (training normalizes them): 60% the learner itself, 20% its 12 newest saved copies, 15% six
+# saved teams and 5% the three scripted bots. The six teams move to later saves four times, at
+# 40,108,032, 60,162,048, 80,216,064 and 100,270,080 steps. Each run is checked 34 times on
+# validation maps 42 to 46. Its two best checks and its last play more games, and the highest
+# point margin picks the model.
+#
+# From the repository root, on one GPU:
+#
+#   python -m marl_battlegrounds study start \
+#     --config scripts/paper_experiments/tdm_baselines/final/ff_mappo.yaml \
+#     --output-dir runs/final-ff_mappo
+#
+# The first start downloads the trained opponents from Hugging Face. Seeds run one after another.
+# To run fewer, copy this file and shorten its seeds or cases.
+schema_version: 1
+name: Team Deathmatch Ten Runs, Feedforward MAPPO
+failure_policy: continue
+cases:
+- id: ff_mappo-agent-reward-agent-state-epochs-10-clip-1e-1
+  seeds:
+  - 20261201
+  - 20261202
+  - 20261203
+  - 20261204
+  - 20261205
+  - 20261206
+  - 20261207
+  - 20261208
+  - 20261209
+  - 20261210
+  runtime:
+    opponents:
+      season0-recurrent-ippo-step-40108032: MARL-BattleGrounds/tdm-season-0-recurrent-ippo@40108032
+      season0-recurrent-mappo-step-40108032: MARL-BattleGrounds/tdm-season-0-recurrent-mappo@40108032
+      season0-feedforward-ippo-step-40108032: MARL-BattleGrounds/tdm-season-0-feedforward-ippo@40108032
+      season0-feedforward-mappo-step-40108032: MARL-BattleGrounds/tdm-season-0-feedforward-mappo@40108032
+      season0-qmix-step-40108032: MARL-BattleGrounds/tdm-season-0-qmix@40108032
+      season0-pqn-vdn-step-40108032: MARL-BattleGrounds/tdm-season-0-pqn-vdn@40108032
+      season0-recurrent-ippo-step-59801600: MARL-BattleGrounds/tdm-season-0-recurrent-ippo@59801600
+      season0-recurrent-mappo-step-59801600: MARL-BattleGrounds/tdm-season-0-recurrent-mappo@59801600
+      season0-feedforward-ippo-step-59801600: MARL-BattleGrounds/tdm-season-0-feedforward-ippo@59801600
+      season0-feedforward-mappo-step-59801600: MARL-BattleGrounds/tdm-season-0-feedforward-mappo@59801600
+      season0-qmix-step-59817984: MARL-BattleGrounds/tdm-season-0-qmix@59817984
+      season0-pqn-vdn-step-59080704: MARL-BattleGrounds/tdm-season-0-pqn-vdn@59080704
+      season0-recurrent-ippo-step-79872000: MARL-BattleGrounds/tdm-season-0-recurrent-ippo@79872000
+      season0-recurrent-mappo-step-79872000: MARL-BattleGrounds/tdm-season-0-recurrent-mappo@79872000
+      season0-feedforward-ippo-step-79872000: MARL-BattleGrounds/tdm-season-0-feedforward-ippo@79872000
+      season0-feedforward-mappo-step-79872000: MARL-BattleGrounds/tdm-season-0-feedforward-mappo@79872000
+      season0-qmix-step-79478784: MARL-BattleGrounds/tdm-season-0-qmix@79478784
+      season0-pqn-vdn-step-78741504: MARL-BattleGrounds/tdm-season-0-pqn-vdn@78741504
+      season0-recurrent-ippo-step-99942400: MARL-BattleGrounds/tdm-season-0-recurrent-ippo@99942400
+      season0-recurrent-mappo-step-99942400: MARL-BattleGrounds/tdm-season-0-recurrent-mappo@99942400
+      season0-feedforward-ippo-step-99942400: MARL-BattleGrounds/tdm-season-0-feedforward-ippo@99942400
+      season0-feedforward-mappo-step-99942400: MARL-BattleGrounds/tdm-season-0-feedforward-mappo@99942400
+      season0-qmix-step-99950592: MARL-BattleGrounds/tdm-season-0-qmix@99950592
+      season0-pqn-vdn-step-98402304: MARL-BattleGrounds/tdm-season-0-pqn-vdn@98402304
+      season0-recurrent-ippo-step-120012800: MARL-BattleGrounds/tdm-season-0-recurrent-ippo@120012800
+      season0-recurrent-mappo-step-120012800: MARL-BattleGrounds/tdm-season-0-recurrent-mappo@120012800
+      season0-feedforward-ippo-step-120012800: MARL-BattleGrounds/tdm-season-0-feedforward-ippo@120012800
+      season0-feedforward-mappo-step-120012800: MARL-BattleGrounds/tdm-season-0-feedforward-mappo@120012800
+      season0-qmix-step-119611392: MARL-BattleGrounds/tdm-season-0-qmix@119611392
+      season0-pqn-vdn-step-118063104: MARL-BattleGrounds/tdm-season-0-pqn-vdn@118063104
+    validation_opponents:
+    - MARL-BattleGrounds/tdm-season-0-recurrent-ippo@250675200
+    - MARL-BattleGrounds/tdm-season-0-recurrent-mappo@219103232
+    - MARL-BattleGrounds/tdm-season-0-feedforward-ippo@219103232
+    - MARL-BattleGrounds/tdm-season-0-feedforward-mappo@208568320
+    - MARL-BattleGrounds/tdm-season-0-qmix@219095040
+    - MARL-BattleGrounds/tdm-season-0-pqn-vdn@240156672
+    matchmaking:
+      factory: marl_battlegrounds.experiments.opponent_schedule:make_opponent_schedule
+      kwargs:
+        stages:
+        - from_env_steps: 0
+          opponents:
+            self: 36
+            past: 12
+            season0-recurrent-ippo-step-40108032: 1.5
+            season0-recurrent-mappo-step-40108032: 1.5
+            season0-feedforward-ippo-step-40108032: 1.5
+            season0-feedforward-mappo-step-40108032: 1.5
+            season0-qmix-step-40108032: 1.5
+            season0-pqn-vdn-step-40108032: 1.5
+            season0-recurrent-ippo-step-59801600: 0
+            season0-recurrent-mappo-step-59801600: 0
+            season0-feedforward-ippo-step-59801600: 0
+            season0-feedforward-mappo-step-59801600: 0
+            season0-qmix-step-59817984: 0
+            season0-pqn-vdn-step-59080704: 0
+            season0-recurrent-ippo-step-79872000: 0
+            season0-recurrent-mappo-step-79872000: 0
+            season0-feedforward-ippo-step-79872000: 0
+            season0-feedforward-mappo-step-79872000: 0
+            season0-qmix-step-79478784: 0
+            season0-pqn-vdn-step-78741504: 0
+            season0-recurrent-ippo-step-99942400: 0
+            season0-recurrent-mappo-step-99942400: 0
+            season0-feedforward-ippo-step-99942400: 0
+            season0-feedforward-mappo-step-99942400: 0
+            season0-qmix-step-99950592: 0
+            season0-pqn-vdn-step-98402304: 0
+            season0-recurrent-ippo-step-120012800: 0
+            season0-recurrent-mappo-step-120012800: 0
+            season0-feedforward-ippo-step-120012800: 0
+            season0-feedforward-mappo-step-120012800: 0
+            season0-qmix-step-119611392: 0
+            season0-pqn-vdn-step-118063104: 0
+            tdm-alpha: 1
+            tdm-beta: 1
+            tdm-gamma: 1
+        - from_env_steps: 40108032
+          opponents:
+            self: 36
+            past: 12
+            season0-recurrent-ippo-step-40108032: 0
+            season0-recurrent-mappo-step-40108032: 0
+            season0-feedforward-ippo-step-40108032: 0
+            season0-feedforward-mappo-step-40108032: 0
+            season0-qmix-step-40108032: 0
+            season0-pqn-vdn-step-40108032: 0
+            season0-recurrent-ippo-step-59801600: 1.5
+            season0-recurrent-mappo-step-59801600: 1.5
+            season0-feedforward-ippo-step-59801600: 1.5
+            season0-feedforward-mappo-step-59801600: 1.5
+            season0-qmix-step-59817984: 1.5
+            season0-pqn-vdn-step-59080704: 1.5
+            season0-recurrent-ippo-step-79872000: 0
+            season0-recurrent-mappo-step-79872000: 0
+            season0-feedforward-ippo-step-79872000: 0
+            season0-feedforward-mappo-step-79872000: 0
+            season0-qmix-step-79478784: 0
+            season0-pqn-vdn-step-78741504: 0
+            season0-recurrent-ippo-step-99942400: 0
+            season0-recurrent-mappo-step-99942400: 0
+            season0-feedforward-ippo-step-99942400: 0
+            season0-feedforward-mappo-step-99942400: 0
+            season0-qmix-step-99950592: 0
+            season0-pqn-vdn-step-98402304: 0
+            season0-recurrent-ippo-step-120012800: 0
+            season0-recurrent-mappo-step-120012800: 0
+            season0-feedforward-ippo-step-120012800: 0
+            season0-feedforward-mappo-step-120012800: 0
+            season0-qmix-step-119611392: 0
+            season0-pqn-vdn-step-118063104: 0
+            tdm-alpha: 1
+            tdm-beta: 1
+            tdm-gamma: 1
+        - from_env_steps: 60162048
+          opponents:
+            self: 36
+            past: 12
+            season0-recurrent-ippo-step-40108032: 0
+            season0-recurrent-mappo-step-40108032: 0
+            season0-feedforward-ippo-step-40108032: 0
+            season0-feedforward-mappo-step-40108032: 0
+            season0-qmix-step-40108032: 0
+            season0-pqn-vdn-step-40108032: 0
+            season0-recurrent-ippo-step-59801600: 0
+            season0-recurrent-mappo-step-59801600: 0
+            season0-feedforward-ippo-step-59801600: 0
+            season0-feedforward-mappo-step-59801600: 0
+            season0-qmix-step-59817984: 0
+            season0-pqn-vdn-step-59080704: 0
+            season0-recurrent-ippo-step-79872000: 1.5
+            season0-recurrent-mappo-step-79872000: 1.5
+            season0-feedforward-ippo-step-79872000: 1.5
+            season0-feedforward-mappo-step-79872000: 1.5
+            season0-qmix-step-79478784: 1.5
+            season0-pqn-vdn-step-78741504: 1.5
+            season0-recurrent-ippo-step-99942400: 0
+            season0-recurrent-mappo-step-99942400: 0
+            season0-feedforward-ippo-step-99942400: 0
+            season0-feedforward-mappo-step-99942400: 0
+            season0-qmix-step-99950592: 0
+            season0-pqn-vdn-step-98402304: 0
+            season0-recurrent-ippo-step-120012800: 0
+            season0-recurrent-mappo-step-120012800: 0
+            season0-feedforward-ippo-step-120012800: 0
+            season0-feedforward-mappo-step-120012800: 0
+            season0-qmix-step-119611392: 0
+            season0-pqn-vdn-step-118063104: 0
+            tdm-alpha: 1
+            tdm-beta: 1
+            tdm-gamma: 1
+        - from_env_steps: 80216064
+          opponents:
+            self: 36
+            past: 12
+            season0-recurrent-ippo-step-40108032: 0
+            season0-recurrent-mappo-step-40108032: 0
+            season0-feedforward-ippo-step-40108032: 0
+            season0-feedforward-mappo-step-40108032: 0
+            season0-qmix-step-40108032: 0
+            season0-pqn-vdn-step-40108032: 0
+            season0-recurrent-ippo-step-59801600: 0
+            season0-recurrent-mappo-step-59801600: 0
+            season0-feedforward-ippo-step-59801600: 0
+            season0-feedforward-mappo-step-59801600: 0
+            season0-qmix-step-59817984: 0
+            season0-pqn-vdn-step-59080704: 0
+            season0-recurrent-ippo-step-79872000: 0
+            season0-recurrent-mappo-step-79872000: 0
+            season0-feedforward-ippo-step-79872000: 0
+            season0-feedforward-mappo-step-79872000: 0
+            season0-qmix-step-79478784: 0
+            season0-pqn-vdn-step-78741504: 0
+            season0-recurrent-ippo-step-99942400: 1.5
+            season0-recurrent-mappo-step-99942400: 1.5
+            season0-feedforward-ippo-step-99942400: 1.5
+            season0-feedforward-mappo-step-99942400: 1.5
+            season0-qmix-step-99950592: 1.5
+            season0-pqn-vdn-step-98402304: 1.5
+            season0-recurrent-ippo-step-120012800: 0
+            season0-recurrent-mappo-step-120012800: 0
+            season0-feedforward-ippo-step-120012800: 0
+            season0-feedforward-mappo-step-120012800: 0
+            season0-qmix-step-119611392: 0
+            season0-pqn-vdn-step-118063104: 0
+            tdm-alpha: 1
+            tdm-beta: 1
+            tdm-gamma: 1
+        - from_env_steps: 100270080
+          opponents:
+            self: 36
+            past: 12
+            season0-recurrent-ippo-step-40108032: 0
+            season0-recurrent-mappo-step-40108032: 0
+            season0-feedforward-ippo-step-40108032: 0
+            season0-feedforward-mappo-step-40108032: 0
+            season0-qmix-step-40108032: 0
+            season0-pqn-vdn-step-40108032: 0
+            season0-recurrent-ippo-step-59801600: 0
+            season0-recurrent-mappo-step-59801600: 0
+            season0-feedforward-ippo-step-59801600: 0
+            season0-feedforward-mappo-step-59801600: 0
+            season0-qmix-step-59817984: 0
+            season0-pqn-vdn-step-59080704: 0
+            season0-recurrent-ippo-step-79872000: 0
+            season0-recurrent-mappo-step-79872000: 0
+            season0-feedforward-ippo-step-79872000: 0
+            season0-feedforward-mappo-step-79872000: 0
+            season0-qmix-step-79478784: 0
+            season0-pqn-vdn-step-78741504: 0
+            season0-recurrent-ippo-step-99942400: 0
+            season0-recurrent-mappo-step-99942400: 0
+            season0-feedforward-ippo-step-99942400: 0
+            season0-feedforward-mappo-step-99942400: 0
+            season0-qmix-step-99950592: 0
+            season0-pqn-vdn-step-98402304: 0
+            season0-recurrent-ippo-step-120012800: 1.5
+            season0-recurrent-mappo-step-120012800: 1.5
+            season0-feedforward-ippo-step-120012800: 1.5
+            season0-feedforward-mappo-step-120012800: 1.5
+            season0-qmix-step-119611392: 1.5
+            season0-pqn-vdn-step-118063104: 1.5
+            tdm-alpha: 1
+            tdm-beta: 1
+            tdm-gamma: 1
+  config:
+    total_env_steps: 250675200
+    curriculum: false
+    score_threshold_curriculum: false
+    red_zone_depth: 5.0
+    shaping: false
+    opponents:
+      self: 36
+      past: 12
+      season0-recurrent-ippo-step-40108032: 1.5
+      season0-recurrent-mappo-step-40108032: 1.5
+      season0-feedforward-ippo-step-40108032: 1.5
+      season0-feedforward-mappo-step-40108032: 1.5
+      season0-qmix-step-40108032: 1.5
+      season0-pqn-vdn-step-40108032: 1.5
+      season0-recurrent-ippo-step-59801600: 0
+      season0-recurrent-mappo-step-59801600: 0
+      season0-feedforward-ippo-step-59801600: 0
+      season0-feedforward-mappo-step-59801600: 0
+      season0-qmix-step-59817984: 0
+      season0-pqn-vdn-step-59080704: 0
+      season0-recurrent-ippo-step-79872000: 0
+      season0-recurrent-mappo-step-79872000: 0
+      season0-feedforward-ippo-step-79872000: 0
+      season0-feedforward-mappo-step-79872000: 0
+      season0-qmix-step-79478784: 0
+      season0-pqn-vdn-step-78741504: 0
+      season0-recurrent-ippo-step-99942400: 0
+      season0-recurrent-mappo-step-99942400: 0
+      season0-feedforward-ippo-step-99942400: 0
+      season0-feedforward-mappo-step-99942400: 0
+      season0-qmix-step-99950592: 0
+      season0-pqn-vdn-step-98402304: 0
+      season0-recurrent-ippo-step-120012800: 0
+      season0-recurrent-mappo-step-120012800: 0
+      season0-feedforward-ippo-step-120012800: 0
+      season0-feedforward-mappo-step-120012800: 0
+      season0-qmix-step-119611392: 0
+      season0-pqn-vdn-step-118063104: 0
+      tdm-alpha: 1
+      tdm-beta: 1
+      tdm-gamma: 1
+    keep_past: 12
+    past_capture_interval: 1376256
+    validation_maps:
+    - 42
+    - 43
+    - 44
+    - 45
+    - 46
+    validation_fractions:
+    - 0.016
+    - 0.032
+    - 0.048
+    - 0.064
+    - 0.08
+    - 0.096
+    - 0.112
+    - 0.128
+    - 0.144
+    - 0.16
+    - 0.202
+    - 0.24
+    - 0.244
+    - 0.286
+    - 0.32
+    - 0.328
+    - 0.37
+    - 0.4
+    - 0.412
+    - 0.454
+    - 0.496
+    - 0.538
+    - 0.58
+    - 0.622
+    - 0.664
+    - 0.706
+    - 0.748
+    - 0.79
+    - 0.832
+    - 0.874
+    - 0.916
+    - 0.958
+    - 1.0
+    routine_seed_pairs: 4
+    confirmation_seed_pairs: 8
+    metrics: priority
+    recording: false
+    retain_all_actors: true
+    reward: marl_battlegrounds.training.reward_recipes:combat_support_reward
+    checkpoint_interval_updates: 25
+    num_envs: 512
+    method: ff_mappo
+    ppo:
+      actor_lr: 0.0003
+      critic_lr: 0.00025
+      rollout_length: 32
+      epochs: 10
+      minibatches: 2
+      groups: 2
+      gamma: 0.999
+      gae_lambda: 0.95
+      clip_epsilon: 0.1
+      entropy_coefficient: 0.01
+      value_coefficient: 0.5
+      max_grad_norm: 0.5
+      adam_epsilon: 1.0e-05
+      input_scale: 0.01
+      spawn_frame: left
+      value_normalization: true
+      parameter_sharing: all
+      agent_specific_state: true

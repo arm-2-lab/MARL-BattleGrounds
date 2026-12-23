@@ -11,14 +11,16 @@ On one RTX 5090 with 1,024 parallel 5v5 games, the simulator alone runs 50,416 g
 ```python
 import time
 import jax
+import jax.numpy as jnp
 import marl_battlegrounds as marl_bgs
 
 env = marl_bgs.make("tdm", map_id=47, num_envs=4)
 
 def one_step(state, key):
     action_key, step_key, reset_key = jax.random.split(key, 3)
-    _, state, reward, _, _ = env.step(step_key, state, env.sample_actions(action_key, state))
-    return env.reset_done(reset_key, state)[1], reward.rewards
+    state = env.step(step_key, state, env.sample_actions(action_key, state))[1]
+    observation, state = env.reset_done(reset_key, state)
+    return state, sum(jnp.sum(leaf, dtype=jnp.float32) for leaf in jax.tree.leaves(observation))
 
 @jax.jit
 def rollout(key):
@@ -31,7 +33,8 @@ print(f"{4 * 100 / (time.perf_counter() - start):,.0f} game steps per second")
 ```
 
 A game step is one tick of one 5v5 game, or ten agent steps. The whole loop, restarts
-included, is one compiled program. Timed this way, speed still rises at 1,024 games:
+included, is one compiled program. It reads every agent's observation on every tick, because
+JAX leaves out work that nothing reads. Speed still rises at 1,024 games:
 
 | Parallel Games | Game Steps per Second | Agent Steps per Second | First Call, Compile Included |
 | --- | --- | --- | --- |
@@ -141,6 +144,7 @@ env = marl_bgs.make("tdm", map_id=0, num_envs=512, metrics="none")
 | Knob | What It Does |
 | --- | --- |
 | `num_envs` | More games at once, more steps per second (GPU runs are timed at 32, 64, 128, 512 and 1,024). A new value compiles a new program; new weights, keys and maps of the same shape do not |
+| `jax.config.update("jax_compilation_cache_dir", "/path/to/folder")` | Keeps compiled programs for your next Python script; set it before the first compilation, in a folder only you can write to. `python -m marl_battlegrounds` commands do this already |
 | `JAX_PLATFORMS=cuda,cpu` | Keeps host setup checks on the CPU while recording sampled training games |
 | QMIX `buffer_size` | Replay memory grows with `num_envs` × `buffer_size`; the default recipe uses 768 games and 172 rows |
 

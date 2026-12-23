@@ -71,7 +71,7 @@ def play_system(
         Display name. It names the folder ``output_dir / folder_name(name)``.
     method : str
         Any reference ``marl_bgs.load_method`` accepts: a built-in name such as
-        ``"tdm-alpha"``, a saved actor folder or a trusted ``module:function``.
+        ``"tdm-alpha-v2"``, a saved actor folder or a trusted ``module:function``.
     scenario_ids : sequence of int
         Distinct scenario IDs from 1 through 8, played in this order.
     num_episodes : int

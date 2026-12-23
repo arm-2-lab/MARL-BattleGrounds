@@ -1,4 +1,34 @@
+# The losses follow sypneiwski/Generalized-Intention-Modeling, under the following
+# MIT terms.
+# See docs/method_sources.md in the source repository for source identities
+# and deliberate changes.
+#
+# MIT License
+#
+# Copyright (c) 2026 Mateusz Odrowaz-Sypniewski, Jasmine Bayrooti, Ajay Shankar,
+# Amanda Prorok
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
 """Shared observation and action modeling losses for MIX.
+
+They give the values of ``sypneiwski/Generalized-Intention-Modeling`` at commit
+``0d9ad449`` (MIT License), computed without its wide output arrays.
 
 Both losses sum errors across modeled agents and feature dimensions, then
 average over active sample rows. Dimensions (slots, actions, observation width)

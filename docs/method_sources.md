@@ -1,6 +1,6 @@
 # Method Sources
 
-Where the six built-in learners' code comes from, its licenses, and what we changed on purpose.
+Where each built-in learner's code comes from, its license, and what we changed on purpose.
 
 Website: https://marl-battlegrounds.com/#method-sources
 
@@ -18,6 +18,19 @@ for module in (ppo, qmix, pqn):
 | Mava | `9f67e612654ecb7b7d45ff8052ce9ccfc6c68d93` | Apache 2.0 | `baselines/ppo.py`, `baselines/qmix.py`, `baselines/config.py` | The four PPO learners and recurrent QMIX |
 | JaxMARL | `976aeb152cb184a5095021968bba94da96eb6394` | Apache 2.0 | `baselines/pqn.py`, `baselines/config.py` | Recurrent PQN-VDN |
 | on-policy (official MAPPO) | `de66d7a4b23fac2513f56f96f73b3f5cb96695ac` | MIT | `baselines/ppo.py`, `baselines/config.py` | ValueNorm for the PPO critics |
+| naht (POAM) | `7599442046d6d55f452e6f7a58a22895f1aadb62` | MIT | `baselines/agent_models/poam.py` | POAM |
+| Generalized-Intention-Modeling (MIX) | `0d9ad4499c98a8e25c78eb8ca4f2be1d5ead77dc` | MIT | `baselines/agent_models/mix.py`, `gate.py`, `losses.py` | MIX |
+| LIAM | `8545b9e4237eb60ad45b7cb8ed6caec6bc4263b5` | MIT | `baselines/agent_models/networks.py` | The encoder and decoder that MIX reuses |
+| axiomatic-rl-naht (BM-POAM) | `929ada56a62ea630b8d4f2d14cee3481568af97e` | Apache 2.0 | `baselines/agent_models/bm_poam.py` | BM-POAM and SM-POAM |
+| HyperMARL | `fffcae6a8714d155899a34d789ce597c16404e36` | Apache 2.0 | `baselines/agent_models/hypermarl.py` | HyperMARL |
+
+Three learners have no donor file. We wrote them ourselves:
+
+| Learner | Written From | Our File | Checked Against |
+| --- | --- | --- | --- |
+| HAPPO | Kuba et al., ICLR 2022 | `baselines/ppo.py`, on recurrent MAPPO | The authors' code, HARL, at `099d29e729a0d5796e141aaac2e862bd25ae0db7` (MIT) |
+| TarMAC | Das et al., ICML 2019 | `baselines/ppo.py`, on recurrent MAPPO | The paper's equations, and XuanCe's attention at `2e3f206c71d303c0c6cf62a919efb038331c616a` (MIT); the authors released no code |
+| PQN-IQL | Independent Q-learning | `baselines/pqn.py`, on recurrent PQN-VDN | Our own tests |
 
 The donors supply the learning math only. MARL-BattleGrounds keeps its own
 environment, actor inputs, action rules, evaluation, recording, checkpoints,
@@ -65,7 +78,7 @@ print(QMIXConfig().reward_scale, QMIXConfig().spawn_frame)                      
 | Memory resets only when a new game starts | Recurrent | Death and respawn are temporary here, so memory carries through them. |
 | A real ending stops bootstrapping; a rollout cutoff does not | All | A time-limit draw is a real ending; a block edge is not. |
 | `parameter_sharing` `"class"` and `"none"`; learner slots beside frozen partners | All | Per-class or per-slot actors and partial teams; each PPO actor group trains on its own standardized advantages and its own loss average (HAPPO standardizes once over all); each PQN-IQL group averages its loss over its own samples. |
-| Training loop, checkpoints (Orbax), validation and recording are ours | All | One owner for each job across all six learners. |
+| Training loop, checkpoints (Orbax), validation and recording are ours | All | One owner for each job across all learners. |
 | GPU autotuning off for built-in training compilations | All | Fixed kernel choices remove one cause of run-to-run differences. |
 | Inactive slots and padding left out; dead agents train only the critic; empty groups add nothing | PPO | A dead agent's forced "stay" carries no policy signal; an optimizer with no samples is skipped. |
 | ValueNorm added, on by default | PPO | The official MAPPO critic-target normalization. |
@@ -88,13 +101,15 @@ JAX_PLATFORMS=cpu python -m pytest tests/baselines/test_baseline_ppo_reference.p
 
 From a checkout, the PPO, QMIX and PQN-VDN tests run the original donor functions on
 fixed synthetic inputs and compare every array with ours (tolerance 0.000002, absolute
-and relative); the ValueNorm test uses an independent NumPy version. The unchanged donor
-files, their licenses and SHA-256 manifests are kept in `tests/fixtures/`.
+and relative); the ValueNorm test uses an independent NumPy version. The unchanged Mava,
+JaxMARL and on-policy files, their licenses and SHA-256 manifests are kept in
+`tests/fixtures/`. HAPPO, TarMAC, POAM, MIX, BM-POAM and HyperMARL are compared with
+saved outputs of the code named above.
 
 **Watch Out:** a match on fixed inputs shows the math is the same. It says nothing
 about how well a learner plays.
 
 ## Next
 
-- [training.md](training.md): train the six learners.
+- [training.md](training.md): train the learners.
 - [api.md](api.md): every public function.

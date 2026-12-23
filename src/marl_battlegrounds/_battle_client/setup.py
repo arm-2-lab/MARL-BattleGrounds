@@ -3,8 +3,8 @@
 Setup validates explicit fixed-scenario overrides before reading content or
 loading a method. Its ``task`` choice is the BattleClient's private route to
 Capture the Flag: the public ``battle_client`` plays Team Deathmatch only until
-v1.1.0, while the DevClient and tests pass ``task="ctf"`` here. It keeps all
-ten physical slots and the exact packaged start.
+that mode is released, while the DevClient and tests pass ``task="ctf"`` here. It
+keeps all ten physical slots and the exact packaged start.
 An ordinary map can start with the two teams' spawn ends swapped; the swap
 reuses ``tasks._swap_spawn_banks``, the owner that ``evaluate`` and the
 canonical tournament call. Nothing here starts a server, runs a controller or
@@ -27,7 +27,7 @@ from marl_battlegrounds._battle_client.model import (
     DebuggerScenario,
 )
 from marl_battlegrounds._config_checks import run_config_check
-from marl_battlegrounds._task_settings import TASK_MODES, TASK_NAMES, TaskName
+from marl_battlegrounds._task_settings import TaskName, check_task_name
 from marl_battlegrounds.core.config import validate_env_config
 from marl_battlegrounds.core.env import reset
 from marl_battlegrounds.evaluation.evaluation_conditions import OMITTED, Omitted
@@ -118,7 +118,7 @@ def prepare_battle_setup(
         red_zone_depth but 0.0, and its score_threshold counts captures. Maps
         and defaults come from the task's own catalog (maps_for_task,
         make_standard_config). The public battle_client offers only 'tdm'
-        until v1.1.0.
+        until Capture the Flag is released.
     map_id, scenario_id : int or Omitted
         Exactly one packaged source. Maps are 0 through 51 in the task's own
         catalog; scenarios 1 through 8 (Team Deathmatch only).
@@ -158,8 +158,8 @@ def prepare_battle_setup(
     Raises
     ------
     TypeError, ValueError
-        task is not a task name, or source selection, controller shape,
-        spawn_mode or a task rule is invalid.
+        task is not a task name or its mode is not released yet, or source
+        selection, controller shape, spawn_mode or a task rule is invalid.
         Any explicit scenario opponent, map, roster, seed, rule or spawn_mode
         override is rejected, even when its value equals the fixed setting.
         Content validation errors propagate.
@@ -169,10 +169,7 @@ def prepare_battle_setup(
     Uses only installed task content. It never reads mutable authoring drafts or
     compacts dead agents. A System remains the caller's exact object.
     """
-    if task not in TASK_MODES:
-        raise ValueError(
-            f"task must be one of {', '.join(map(repr, TASK_NAMES))}, not {task!r}"
-        )
+    task = check_task_name(task)
     fixed = not isinstance(scenario_id, Omitted)
     if fixed and task != "tdm":
         raise ValueError(

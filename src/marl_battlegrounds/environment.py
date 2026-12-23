@@ -1858,8 +1858,8 @@ def make(
     Raises
     ------
     ValueError
-        An unsupported task name (the message lists the supported ones; for
-        ``"koth"`` it says King of the Hills arrives in v1.2.0), an
+        An unsupported task name (the message lists the supported ones), a game
+        mode that is not released yet (the message says when it arrives), an
         env_config in another mode than the task's, invalid batch or selection
         IDs (a map with spawn balance on needs an even num_envs; the message
         for one game shows the call with balance_spawn_locations=False),

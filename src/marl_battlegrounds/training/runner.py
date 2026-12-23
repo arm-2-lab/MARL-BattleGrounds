@@ -23,7 +23,7 @@ import time
 import uuid
 from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -548,9 +548,14 @@ def _bind_training_population(
                 raise ValueError(f"Resume needs a live {kind} binding for {name!r}")
         if changes is None and set(supplied) - set(parent_bindings):
             raise ValueError(f"Resume cannot add {kind}s; use extend_training")
-    population, references = _population_bindings(
-        selection, parent_bindings, saved_names=saved_names, commits=commits
+    from marl_battlegrounds.evaluation.policy_execution import (
+        without_deprecated_policy_warnings,
     )
+
+    with without_deprecated_policy_warnings() if saved is not None else nullcontext():
+        population, references = _population_bindings(
+            selection, parent_bindings, saved_names=saved_names, commits=commits
+        )
     additions: dict[str, Any] = {}
     added_references: dict[str, str] = {}
     if changes is not None:
@@ -665,7 +670,8 @@ def _validation_setup(
         None keeps all five held-out maps (42 through 46).
     collection : TrainingCollection
         The prepared training collection. Its partners, learner slots and last
-        curriculum stage decide the deployed team and rosters.
+        curriculum stage decide the deployed team and rosters. In a continued run
+        that is the last stage of the run's own segment, not the parent's.
     bindings : mapping or None
         Live validation partners from train(validation_partners=...). None
         adds none.
@@ -690,8 +696,8 @@ def _validation_setup(
         Partner names overlap, labels name an unknown partner, partners lack
         learner_slots, validate_training_partners is False without additional
         partners, the saved deployment differs (a resume that would play
-        other partners, rosters or maps), or slot_diagnostic is used with a
-        custom deployment.
+        other partners, rosters or maps; the message names both ways on), or
+        slot_diagnostic is used with a custom deployment.
 
     Notes
     -----
@@ -717,10 +723,12 @@ def _validation_setup(
     from marl_battlegrounds.training.validation import freeze_validation_partners
 
     extras: dict[str, Any] = dict(config.validation_partners or {})
+    saved_partner_names: set[str] = set()
     if saved is not None:
         for name, reference in (
             saved["metadata"].get("validation_partner_references", {}).items()
         ):
+            saved_partner_names.add(name)
             extras.setdefault(name, reference)
     if bindings is not None:
         extras.update(bindings)
@@ -736,10 +744,22 @@ def _validation_setup(
         for name, value in extras.items()
         if isinstance(value, str)
     }
-    extras = {
-        name: load_method(references[name]) if isinstance(value, str) else value
-        for name, value in extras.items()
-    }
+    from marl_battlegrounds.evaluation.policy_execution import (
+        without_deprecated_policy_warnings,
+    )
+
+    loaded_extras: dict[str, Any] = {}
+    for name, value in extras.items():
+        if isinstance(value, str):
+            with (
+                without_deprecated_policy_warnings()
+                if name in saved_partner_names
+                else nullcontext()
+            ):
+                loaded_extras[name] = load_method(references[name])
+        else:
+            loaded_extras[name] = value
+    extras = loaded_extras
     labels = dict(config.validation_partner_labels or {})
     if set(labels) - set(extras):
         raise ValueError("Validation partner labels must name an additional partner")
@@ -770,6 +790,9 @@ def _validation_setup(
         )
     schedule = collection.schedule.arrays
     last = int(schedule.stage_count) - 1
+    if schedule.distribution_offset is not None:
+        # A continued run counts its own stages from 0; the tables keep the parent's.
+        last += int(schedule.distribution_offset)
     canonical, _ = canonical_tournament_rosters()
     class_ids = schedule.roster_class_ids
     if class_ids is not None and bool(class_ids[last].any()):
@@ -797,7 +820,9 @@ def _validation_setup(
     ):
         raise ValueError(
             "Validation deployment differs from the saved run; "
-            "rebind its original partners"
+            "rebind its original partners. A continued curriculum saved by an "
+            "earlier version may have validated the wrong team: extend its parent "
+            "again, or start from a saved actor with initial_actor"
         )
     if config.slot_diagnostic and declaration is not None:
         raise ValueError(
@@ -1692,6 +1717,40 @@ def _train(
         early_history_capture=setup_config.pinned_opponent_share > 0,
         task=setup_config.task,
     )
+    child_schedule: Any = None
+    if saved_continuation is not None:
+        from marl_battlegrounds.training.curriculum import (
+            _restore_continuation_schedule,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        child_schedule = _restore_continuation_schedule(saved_continuation["segment"])
+        if changes := saved_continuation["segment"].get("curriculum_changes"):
+            # The template's opponents and partners must fit the teams of the child's
+            # first stage. It keeps every winning score of the root, so its maps match.
+            arrays = child_schedule.arrays
+            stage = changes[-1]["curriculum"][
+                int(arrays.distribution_offset) - int(arrays.distribution_count)
+            ]
+            teams = {
+                key: stage[key] for key in ("team_size", "rosters") if key in stage
+            }
+            scores = schedule.score_thresholds
+            share = 1 / 32  # Exact in binary and decimal; at most 17 scores exist.
+            schedule = make_training_schedule(
+                total_env_steps=max(schedule.total_env_steps, 32 * config.num_envs),
+                num_envs=config.num_envs,
+                curriculum=[
+                    {
+                        "share": share if index else 1 - share * (len(scores) - 1),
+                        "maps": tuple(range(42)),
+                        "score_threshold": score,
+                        **teams,
+                    }
+                    for index, score in enumerate(scores)
+                ],
+                early_history_capture=setup_config.pinned_opponent_share > 0,
+                task=config.task,
+            )
     # Prepare the content (every map checks the depth against its width)
     # before a new panel can be published, so a bad setting leaves no file.
     setup_stage_started = time.monotonic()
@@ -1808,7 +1867,10 @@ def _train(
             checkpoints.artifact_identity(slot_actor)
 
     with ExitStack() as stack:
-        from marl_battlegrounds.evaluation.policy_execution import System
+        from marl_battlegrounds.evaluation.policy_execution import (
+            System,
+            without_deprecated_policy_warnings,
+        )
 
         opened_members: set[int] = set()
         for member in (
@@ -1827,93 +1889,102 @@ def _train(
         # Setup performs no real action. Resume replaces all template numerical values.
         setup_stage_started = time.monotonic()
         state: Any
-        if config.qmix is not None:
-            from marl_battlegrounds.training import qmix_learner
+        with (
+            without_deprecated_policy_warnings() if saved is not None else nullcontext()
+        ):
+            if config.qmix is not None:
+                from marl_battlegrounds.training import qmix_learner
 
-            collection, state = qmix_learner.init_qmix_learner(
-                schedule=schedule,
-                seed=config.seed,
-                initial_actor=initial_actor,
-                prepared=prepared,
-                shaping=config.shaping,
-                shaping_coefficient=config.shaping_coefficient,
-                shaping_mode=config.shaping_mode,
-                metrics=config.metrics,
-                recording=config.recording,
-                pinned_opponent_share=config.pinned_opponent_share,
-                pinned_opponent=config.pinned_opponent,
-                opponent_population=population,
-                opponent_selection=selection,
-                learner_slots=config.learner_slots,
-                partner_population=partner_population,
-                partner_selection=partner_selection,
-                keep_past=history_options["keep_past"],
-                history_capture_capacity=history_options["history_capture_capacity"],
-                minimum_capture_rounds=history_options["minimum_capture_rounds"],
-                capture_interval_rounds=history_options["capture_interval_rounds"],
-                reward=reward,
-                reward_identity=reward_identity,
-                qmix=config.qmix,
-                task=config.task,
-            )
-        elif config.pqn is not None:
-            from marl_battlegrounds.training import pqn_learner
+                collection, state = qmix_learner.init_qmix_learner(
+                    schedule=schedule,
+                    seed=config.seed,
+                    initial_actor=initial_actor,
+                    prepared=prepared,
+                    shaping=config.shaping,
+                    shaping_coefficient=config.shaping_coefficient,
+                    shaping_mode=config.shaping_mode,
+                    metrics=config.metrics,
+                    recording=config.recording,
+                    pinned_opponent_share=config.pinned_opponent_share,
+                    pinned_opponent=config.pinned_opponent,
+                    opponent_population=population,
+                    opponent_selection=selection,
+                    learner_slots=config.learner_slots,
+                    partner_population=partner_population,
+                    partner_selection=partner_selection,
+                    keep_past=history_options["keep_past"],
+                    history_capture_capacity=history_options[
+                        "history_capture_capacity"
+                    ],
+                    minimum_capture_rounds=history_options["minimum_capture_rounds"],
+                    capture_interval_rounds=history_options["capture_interval_rounds"],
+                    reward=reward,
+                    reward_identity=reward_identity,
+                    qmix=config.qmix,
+                    task=config.task,
+                )
+            elif config.pqn is not None:
+                from marl_battlegrounds.training import pqn_learner
 
-            collection, state = pqn_learner.init_pqn_learner(
-                schedule=schedule,
-                seed=config.seed,
-                initial_actor=initial_actor,
-                prepared=prepared,
-                shaping=config.shaping,
-                shaping_coefficient=config.shaping_coefficient,
-                shaping_mode=config.shaping_mode,
-                metrics=config.metrics,
-                recording=config.recording,
-                pinned_opponent_share=config.pinned_opponent_share,
-                pinned_opponent=config.pinned_opponent,
-                opponent_population=population,
-                opponent_selection=selection,
-                learner_slots=config.learner_slots,
-                partner_population=partner_population,
-                partner_selection=partner_selection,
-                keep_past=history_options["keep_past"],
-                history_capture_capacity=history_options["history_capture_capacity"],
-                minimum_capture_rounds=history_options["minimum_capture_rounds"],
-                capture_interval_rounds=history_options["capture_interval_rounds"],
-                reward=reward,
-                reward_identity=reward_identity,
-                pqn=config.pqn,
-                task=config.task,
-                independent=config.method == "pqn_iql",
-            )
-        else:
-            collection, state = learner.init_learner(
-                schedule=schedule,
-                seed=config.seed,
-                initial_actor=initial_actor,
-                prepared=prepared,
-                ppo=config.ppo,
-                method=config.method,
-                shaping=config.shaping,
-                shaping_coefficient=config.shaping_coefficient,
-                shaping_mode=config.shaping_mode,
-                metrics=config.metrics,
-                recording=config.recording,
-                pinned_opponent_share=config.pinned_opponent_share,
-                pinned_opponent=config.pinned_opponent,
-                opponent_population=population,
-                opponent_selection=selection,
-                learner_slots=config.learner_slots,
-                partner_population=partner_population,
-                partner_selection=partner_selection,
-                keep_past=history_options["keep_past"],
-                history_capture_capacity=history_options["history_capture_capacity"],
-                minimum_capture_rounds=history_options["minimum_capture_rounds"],
-                capture_interval_rounds=history_options["capture_interval_rounds"],
-                reward=reward,
-                reward_identity=reward_identity,
-                task=config.task,
-            )
+                collection, state = pqn_learner.init_pqn_learner(
+                    schedule=schedule,
+                    seed=config.seed,
+                    initial_actor=initial_actor,
+                    prepared=prepared,
+                    shaping=config.shaping,
+                    shaping_coefficient=config.shaping_coefficient,
+                    shaping_mode=config.shaping_mode,
+                    metrics=config.metrics,
+                    recording=config.recording,
+                    pinned_opponent_share=config.pinned_opponent_share,
+                    pinned_opponent=config.pinned_opponent,
+                    opponent_population=population,
+                    opponent_selection=selection,
+                    learner_slots=config.learner_slots,
+                    partner_population=partner_population,
+                    partner_selection=partner_selection,
+                    keep_past=history_options["keep_past"],
+                    history_capture_capacity=history_options[
+                        "history_capture_capacity"
+                    ],
+                    minimum_capture_rounds=history_options["minimum_capture_rounds"],
+                    capture_interval_rounds=history_options["capture_interval_rounds"],
+                    reward=reward,
+                    reward_identity=reward_identity,
+                    pqn=config.pqn,
+                    task=config.task,
+                    independent=config.method == "pqn_iql",
+                )
+            else:
+                collection, state = learner.init_learner(
+                    schedule=schedule,
+                    seed=config.seed,
+                    initial_actor=initial_actor,
+                    prepared=prepared,
+                    ppo=config.ppo,
+                    method=config.method,
+                    shaping=config.shaping,
+                    shaping_coefficient=config.shaping_coefficient,
+                    shaping_mode=config.shaping_mode,
+                    metrics=config.metrics,
+                    recording=config.recording,
+                    pinned_opponent_share=config.pinned_opponent_share,
+                    pinned_opponent=config.pinned_opponent,
+                    opponent_population=population,
+                    opponent_selection=selection,
+                    learner_slots=config.learner_slots,
+                    partner_population=partner_population,
+                    partner_selection=partner_selection,
+                    keep_past=history_options["keep_past"],
+                    history_capture_capacity=history_options[
+                        "history_capture_capacity"
+                    ],
+                    minimum_capture_rounds=history_options["minimum_capture_rounds"],
+                    capture_interval_rounds=history_options["capture_interval_rounds"],
+                    reward=reward,
+                    reward_identity=reward_identity,
+                    task=config.task,
+                )
         setup_seconds["learner_initialization"] = time.monotonic() - setup_stage_started
         from marl_battlegrounds.training.collection import (
             _bind_opponent_references,  # pyright: ignore[reportPrivateUsage]
@@ -1945,11 +2016,9 @@ def _train(
             from marl_battlegrounds.training.collection import (
                 _expanded_stage_sources,  # pyright: ignore[reportPrivateUsage]
             )
-            from marl_battlegrounds.training.curriculum import (
-                _restore_continuation_schedule,  # pyright: ignore[reportPrivateUsage]
-            )
 
-            schedule = _restore_continuation_schedule(saved_continuation["segment"])
+            assert child_schedule is not None
+            schedule = child_schedule
             binding, tracking = _expanded_stage_sources(
                 collection, state.carry, schedule
             )
@@ -1975,7 +2044,9 @@ def _train(
         validation_options, deployment, validation_references = _validation_setup(
             config, collection, validation_partners, saved
         )
-        if config.random_initialization_result is not None:
+        # A saved run's record is checked where its lineage is read (_run_io), against
+        # its first ancestor's team and maps and wherever the study folder now lies.
+        if config.random_initialization_result is not None and saved is None:
             from marl_battlegrounds.evaluation.recording_identity import tree_digest
 
             current = state.carry.history.current_variables

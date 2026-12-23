@@ -128,9 +128,9 @@ from marl_battlegrounds.evaluation.policy_execution import (
     PolicyTree,
     System,
     SystemState,
+    _policy,  # pyright: ignore[reportPrivateUsage] - silent internal wire mapping
     apply_policies,
     init_systems,
-    policy,
     shared_policy,
 )
 from marl_battlegrounds.evaluation.recording_identity import (
@@ -624,13 +624,14 @@ def _configured_policy(
     del session, team_identity
     if controller == "manual":
         return Policy("manual", _manual_policy)
-    return policy(
+    return _policy(
         {
             "reactive_tdm": "tdm-alpha",
             "random_valid": "random",
             "scenario_5": "tdm-beta",
             "tdm_gamma": "tdm-gamma",
-        }[controller]
+        }[controller],
+        warn=False,
     )
 
 
@@ -677,13 +678,14 @@ def _prepare_session_systems(
         else:
             methods.append(
                 shared_policy(
-                    policy(
+                    _policy(
                         {
                             "reactive_tdm": "tdm-alpha",
                             "random_valid": "random",
                             "scenario_5": "tdm-beta",
                             "tdm_gamma": "tdm-gamma",
-                        }[controller]
+                        }[controller],
+                        warn=False,
                     )
                 )
             )

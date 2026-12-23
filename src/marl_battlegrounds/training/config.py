@@ -135,6 +135,9 @@ def _validate_shaping_number(value: float, *, name: str) -> None:
 class TrainConfig:
     """Declare one experiment without opening files or starting a backend.
 
+    ``training.tuned_config(method)`` returns a method's settings from the paper's ten
+    training runs.
+
     Parameters
     ----------
     seed : int, default=42
@@ -168,13 +171,6 @@ class TrainConfig:
         no replay or target network), configured by pqn. "pqn_iql" is recurrent
         PQN-IQL (independent per-agent Q-learning, no replay or target network),
         configured by pqn.
-    task : str, default="tdm"
-        The game mode every training and validation game of this run plays: a
-        task name that ``make`` accepts: "tdm" (Team Deathmatch) or "ctf"
-        (Capture the Flag).
-        Saved configs leave it out when it is "tdm", so every Team Deathmatch
-        run keeps the bytes it had before the setting existed, and a saved
-        config without it reads as "tdm". A continuation cannot change it.
     num_envs : int, default=32
         Fixed even environment batch. Recurrent PPO methods require
         divisibility by PPO groups times minibatches. Feedforward methods
@@ -282,11 +278,6 @@ class TrainConfig:
     validation_partner_labels : mapping of str to str or None, default=None
         Declared familiar, held_out or unknown labels for additional validation
         partners; missing labels mean unknown. Labels do not prove nonexposure.
-    validate_training_partners : bool, default=True
-        True gives each training partner its own familiar validation rows.
-        False skips them, so validation, and the checkpoint choice it makes,
-        plays only validation_partners, which must then be declared or bound.
-        Any method with partners accepts it; a resume keeps the saved value.
     reward : str or None, default=None
         Optional pure ``module:function`` returning float32 (10,) training
         adjustments from before state, transition facts, after state and the
@@ -304,7 +295,9 @@ class TrainConfig:
     pinned_opponent : str or None, default=None
         None keeps the pinned share playing that first-update actor. Otherwise
         a method reference that plays the pinned share instead: a built-in name
-        ("random", "tdm-alpha", "tdm-beta", "tdm-gamma"), an absolute path to
+        ("random", "tdm-alpha-v2", "tdm-beta-v2", "tdm-gamma-v2" or "tdm-delta";
+        "tdm-alpha", "tdm-beta" and "tdm-gamma" are deprecated and remain only
+        to reproduce earlier experiments), an absolute path to
         an actor export, complete learner checkpoint directory or portable
         model file (relative paths fail), a released model name such as
         ``"MARL-BattleGrounds/tdm-season-0-qmix@100M"`` or its exact ``hf://``
@@ -402,21 +395,6 @@ class TrainConfig:
         resume config that names other maps is refused. Custom maps need a
         panel made with ``opponents=`` (or ``validation_opponents``); a
         historical two-actor panel refuses them.
-    validation_num_envs : int or None, default=None
-        Parallel validation game count used by ``train`` for routine and
-        confirmation validation passes. None keeps the default: ``32`` on GPU
-        and ``min(32, num_envs)`` on CPU. A given value must be a positive
-        Python integer (booleans rejected); GPU validation accepts ``32`` or
-        ``64``. None is omitted from ``config_to_dict`` so runs that do not set
-        it keep their historical saved bytes. Resumes and continuations keep
-        the saved setting so one run lineage never mixes validation batch
-        widths.
-    validation_chunk_size : int or None, default=None
-        Number of ticks per recording block during training validation passes.
-        None keeps the default ``128``. A given value must be a positive Python
-        integer (booleans rejected). None is omitted from ``config_to_dict`` so
-        runs that do not set it keep their historical saved bytes. Resumes and
-        continuations keep the saved setting.
     checkpoint_interval_updates : int or None, default=None
         Recovery-save interval in completed updates: PPO updates for PPO,
         optimizer steps for QMIX, PQN-VDN and PQN-IQL. A save happens whenever
@@ -466,6 +444,33 @@ class TrainConfig:
         Adds no numerical calls or device transfers. Full-run use is qualified by
         the separate measured reporting-cost check. False skips display and extra
         ETA calculation while retaining required counters, timings and status.
+    task : str, default="tdm"
+        The game mode every training and validation game of this run plays: a
+        task name that ``make`` accepts: "tdm" (Team Deathmatch) or "ctf"
+        (Capture the Flag).
+        Saved configs leave it out when it is "tdm", so every Team Deathmatch
+        run keeps the bytes it had before the setting existed, and a saved
+        config without it reads as "tdm". A continuation cannot change it.
+    validate_training_partners : bool, default=True
+        True gives each training partner its own familiar validation rows.
+        False skips them, so validation, and the checkpoint choice it makes,
+        plays only validation_partners, which must then be declared or bound.
+        Any method with partners accepts it; a resume keeps the saved value.
+    validation_num_envs : int or None, default=None
+        Parallel validation game count used by ``train`` for routine and
+        confirmation validation passes. None keeps the default: ``32`` on GPU
+        and ``min(32, num_envs)`` on CPU. A given value must be a positive
+        Python integer (booleans rejected); GPU validation accepts ``32`` or
+        ``64``. None is omitted from ``config_to_dict`` so runs that do not set
+        it keep their historical saved bytes. Resumes and continuations keep
+        the saved setting so one run lineage never mixes validation batch
+        widths.
+    validation_chunk_size : int or None, default=None
+        Number of ticks per recording block during training validation passes.
+        None keeps the default ``128``. A given value must be a positive Python
+        integer (booleans rejected). None is omitted from ``config_to_dict`` so
+        runs that do not set it keep their historical saved bytes. Resumes and
+        continuations keep the saved setting.
 
     Raises
     ------
@@ -476,7 +481,6 @@ class TrainConfig:
 
     seed: int = 42
     method: TrainingMethod = "mappo"
-    task: TaskName = "tdm"
     num_envs: int = 32
     total_env_steps: int = 10_000_000
     curriculum: bool | Sequence[Mapping[str, object]] = False
@@ -491,7 +495,6 @@ class TrainConfig:
     partners: Mapping[str, float] | Sequence[str] | None = None
     validation_partners: Mapping[str, str] | None = None
     validation_partner_labels: Mapping[str, str] | None = None
-    validate_training_partners: bool = True
     keep_past: int = 20
     past_capture_interval: int | None = None
     history_capture_env_steps: tuple[int, ...] | None = None
@@ -511,8 +514,6 @@ class TrainConfig:
     routine_seed_pairs: int = 10
     confirmation_seed_pairs: int = 50
     validation_maps: tuple[int, ...] | None = None
-    validation_num_envs: int | None = None
-    validation_chunk_size: int | None = None
     checkpoint_interval_updates: int | None = None
     checkpoint_env_steps: tuple[int, ...] = ()
     random_diagnostic_seed_pairs: int | None = None
@@ -520,6 +521,11 @@ class TrainConfig:
     slot_diagnostic: bool = False
     purpose: Literal["development", "demonstration"] = "development"
     verbose: bool = True
+    # Newer settings stay last, so every setting keeps its place when given by position.
+    task: TaskName = "tdm"
+    validate_training_partners: bool = True
+    validation_num_envs: int | None = None
+    validation_chunk_size: int | None = None
 
     def __post_init__(self) -> None:
         """Reject invalid host settings without allocating numerical arrays.

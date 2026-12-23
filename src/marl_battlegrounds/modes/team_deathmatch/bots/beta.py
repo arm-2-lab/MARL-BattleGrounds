@@ -1,5 +1,11 @@
 """Run ALPHA with specialized Rogue pursuit and observed-body bypass choices.
 
+Deprecated for new work: do not choose ``"tdm-beta"`` for new experiments. Use
+``"tdm-beta-v2"`` instead (or one of ``"tdm-alpha-v2"``, ``"tdm-gamma-v2"`` and
+``"tdm-delta"`` in ``fast_bots.py``), which find their way around obstacles
+better. ``"tdm-beta"`` remains unchanged only to reproduce earlier experiments
+and the packaged scenarios whose verified winning lines play against it.
+
 BETA's Rogues pursue a visible living Priest first, otherwise a Mage, otherwise
 a Hunter. The movement helper checks observed stationary bodies and wall ends.
 Combat chooses legal enemies within Basic radius independently of that pursuit.
@@ -260,6 +266,11 @@ def reactive_tdm_beta_policy(
 
     Notes
     -----
+    Deprecated for new work: prefer ``policy("tdm-beta-v2")`` (or
+    ``"tdm-alpha-v2"``, ``"tdm-gamma-v2"``, ``"tdm-delta"``), which find their
+    way around obstacles better. ``"tdm-beta"`` stays unchanged only to
+    reproduce earlier experiments and the packaged scenarios.
+
     Preferred prey order is Priest, Mage, then Hunter; lowest current health and
     then row order resolve ties within that class. Rogue combat independently
     chooses legal enemies within Basic radius, preferring Ultimate when available.

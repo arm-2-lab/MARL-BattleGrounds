@@ -139,6 +139,7 @@ if TYPE_CHECKING:
     from marl_battlegrounds.training.study import start_study as start_study
     from marl_battlegrounds.training.study import stop_study as stop_study
     from marl_battlegrounds.training.study import study_status as study_status
+    from marl_battlegrounds.training.tuned_recipes import tuned_config as tuned_config
     from marl_battlegrounds.training.validation import create_panel as create_panel
     from marl_battlegrounds.training.validation import load_panel as load_panel
     from marl_battlegrounds.training.validation import (
@@ -159,6 +160,7 @@ _OWNERS = {
     "combat_support_reward": "reward_recipes",
     "combat_support_team_reward": "reward_recipes",
     "TrainConfig": "config",
+    "tuned_config": "tuned_recipes",
     "make_wandb_callback": "callbacks",
     "TrainResult": "runner",
     "train": "runner",
@@ -266,6 +268,7 @@ __all__ = [
     "train_psro",
     "training_keys",
     "training_summary",
+    "tuned_config",
     "validate_checkpoint",
     "validate_shaping",
     "validate_training_distribution",

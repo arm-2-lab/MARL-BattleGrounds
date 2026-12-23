@@ -287,10 +287,18 @@ def _controller(value: object, assets: Mapping[str, Any], *, version: int = 1) -
     kind = raw.get("kind")
     if not isinstance(kind, str) or kind not in variants:
         raise ValueError("Unsupported controller kind for this descriptor version")
-    row = _object(raw, "controller", {"kind", "content", *variants[kind]})
+    row = _object(
+        raw,
+        "controller",
+        {"kind", "content", *variants[kind]},
+        # A name the field gave this entrant; absent when the method names itself.
+        optional={"name"} if kind == "reference" else frozenset(),
+    )
     if kind == "builtin":
         _text(row["name"], "builtin name")
     elif kind == "reference":
+        if "name" in row:
+            _text(row["name"], "entrant name")
         reference = _text(row["reference"], "controller reference")
         if reference.startswith("hf://"):
             from marl_battlegrounds.released_models import (
@@ -380,6 +388,12 @@ def _participants(
         _digest(row["controller_id"], "controller_id")
         _asset_ref(row["registration_asset"], assets, "registration_asset")
         _controller(row["controller"], assets, version=version)
+        controller = cast(dict[str, Any], row["controller"])
+        if (
+            controller["kind"] == "reference"
+            and controller.get("name", row["name"]) != row["name"]
+        ):
+            raise ValueError("A named entrant's controller has another name")
         rating = row["elo"]
         if rating is not None and (
             type(rating) not in (int, float) or not isfinite(rating)

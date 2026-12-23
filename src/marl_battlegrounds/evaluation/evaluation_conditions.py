@@ -34,6 +34,9 @@ from marl_battlegrounds.core.config import (
 )
 from marl_battlegrounds.core.types import EnvConfig, ResolvedAgentProfile
 from marl_battlegrounds.evaluation.run_writer import (
+    _config_bytes_key,
+    _ConfigBytesKey,
+    _remember_verification,
     configuration_content_identity,
     configuration_identity,
 )
@@ -565,6 +568,31 @@ def map_layout(config: EnvConfig, pads: object) -> MapLayout:
     )
 
 
+# The spawn choice spawn_locations_for_source found for two matching configs, by
+# their exact content. A tournament asks about the same few maps in every matchup.
+# Only matches are kept, and only the last few hundred (_remember_verification).
+_SPAWN_CHOICES: dict[tuple[_ConfigBytesKey, _ConfigBytesKey, bool], int] = {}
+
+
+def _spawn_choice(resolved: EnvConfig, source: EnvConfig) -> int:
+    """Return which spawn order of source gives resolved, or refuse the pair.
+
+    0 is the source's order, 1 the exchanged one and -1 a source whose exchange
+    changes nothing. Raise ValueError when resolved matches neither order. Host-only.
+    """
+    first, second = _config_bytes_key(resolved), _config_bytes_key(source)
+    x64 = bool(cast(Any, jax.config).jax_enable_x64)
+    pair = None if first is None or second is None else (first, second, x64)
+    if pair is not None and pair in _SPAWN_CHOICES:
+        return _SPAWN_CHOICES[pair]
+    matched, selected = jax.device_get(spawn_locations_for_source(resolved, source))
+    if not bool(matched):
+        raise ValueError("resolved configuration differs from its declared source")
+    if pair is not None:
+        _remember_verification(_SPAWN_CHOICES, pair, int(selected))
+    return int(selected)
+
+
 def prepare_schedule(
     specs: Sequence[EpisodeSpec],
     *,
@@ -628,14 +656,14 @@ def prepare_schedule(
     ("verified_spawn_pair"); other comparisons are "custom". Map evidence
     checks the config's own mode's registry and map geometry (map_layout), so
     every rule and Red Zone depth passes that check. Host-only: each distinct
-    live config is hashed once, and source checks read device values to the
-    host.
+    live config is hashed once. Source checks read device values to the host, and
+    a match is remembered by the exact content of both configs.
     """
     records: dict[str, dict[str, object]] = {}
     cached: dict[int, str] = {}
     comparisons: dict[str, list[int]] = {}
     declarations: dict[int, dict[str, object]] = {}
-    relationships: dict[tuple[int, int], tuple[bool, int]] = {}
+    relationships: dict[tuple[int, int], int] = {}
     map_keys: dict[tuple[int, str], list[dict[str, Any]]] = {}
 
     def remember(config: EnvConfig) -> str:
@@ -655,16 +683,9 @@ def prepare_schedule(
             source_id = remember(spec.source_config)
             pair = (id(spec.env_config), id(spec.source_config))
             if pair not in relationships:
-                matched, selected = jax.device_get(
-                    spawn_locations_for_source(spec.env_config, spec.source_config)
-                )
-                relationships[pair] = bool(matched), int(selected)
-            matches, choice = relationships[pair]
-            if not bool(matches):
-                raise ValueError(
-                    "resolved configuration differs from its declared source"
-                )
-            reported = int(choice) if int(choice) >= 0 else None
+                relationships[pair] = _spawn_choice(spec.env_config, spec.source_config)
+            choice = relationships[pair]
+            reported = choice if choice >= 0 else None
         if spec.spawn_locations is not None:
             if (
                 isinstance(spec.spawn_locations, bool)

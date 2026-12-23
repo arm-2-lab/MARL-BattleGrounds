@@ -88,11 +88,22 @@ def _capture_ids(text: str) -> tuple[int, ...]:
     return tuple(_integer(value) for value in _tokens(text, empty=True))
 
 
+def _worker_option(parser: argparse.ArgumentParser) -> None:
+    """Add the number of matchups a tournament plays at once."""
+    parser.add_argument(
+        "--max-workers",
+        type=_integer,
+        default=argparse.SUPPRESS,
+        help="Matchups to play at once, each in its own process, on one GPU "
+        "(default: 1); above 1 needs --output-dir or --resume-from",
+    )
+
+
 def _execution_options(parser: argparse.ArgumentParser) -> None:
     """Add recording and execution flags without asserting absent science.
 
     Evaluation and tournaments use at most 128 parallel games by default, with
-    16 ticks per compiled chunk. Tournaments run one matchup at a time. Omitted
+    16 ticks per compiled chunk. Omitted
     scientific settings inherit saved run settings.
     """
     for flag, choices, kind, meaning in (
@@ -339,6 +350,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicitly rerun the whole field; omission inherits on resume",
     )
     _execution_options(canonical)
+    _worker_option(canonical)
     tournament = commands.add_parser(
         "tournament", allow_abbrev=False, help="Run an entrant list or saved field"
     )
@@ -405,6 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicitly rerun the whole field; omission inherits on resume",
     )
     _execution_options(tournament)
+    _worker_option(tournament)
 
     population_selection = commands.add_parser(
         "select-population",
@@ -791,6 +804,11 @@ def _run_experiment(command: str, arguments: dict[str, Any]) -> None:
     challenger loading, including capacity checks, so their references reach
     those APIs unchanged. No parser path imports a researcher factory.
     """
+    import os
+
+    if arguments.get("max_workers", 1) > 1:
+        # Before JAX starts, so this process leaves the card's memory to its workers.
+        os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     import marl_battlegrounds as marl_bgs
 
     if command == "evaluate":

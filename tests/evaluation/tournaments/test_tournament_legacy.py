@@ -11,10 +11,11 @@ and never gain canonical plan files or invented physical-pair claims.
 
 import json
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -50,7 +51,7 @@ def test_job_dispatch_preserves_arguments_and_releases_before_yield(
     events: list[object] = []
     first, second = _entrants()
     result = cast(EvaluationResult, object())
-    writer = object()
+    writer = SimpleNamespace(_saving_when_due=nullcontext)
     maps = {12: {"name": "Pinned"}}
 
     @contextmanager

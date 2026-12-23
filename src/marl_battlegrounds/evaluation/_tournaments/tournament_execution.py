@@ -12,7 +12,7 @@ It creates no workers, memory manager or provider lifecycle.
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterable, Mapping
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -126,35 +126,42 @@ def execute_tournament_jobs(
     All loading and host calls stay on the calling thread. The evaluator owns
     action execution, episode memory, random streams, captures and recovery.
     This loop does not change model placement or scientific settings.
+    With a writer, the run record on disk may lag the finished matchups by up to
+    three minutes, or by one longer matchup, and is current again when the loop
+    ends (RunWriter._saving_when_due). The results then hold only this call's
+    games and no file paths. The code version is read once for all matchups.
     """
     from marl_battlegrounds.evaluation.evaluate import (
         _evaluate_tournament_episodes,
         _run_evaluation,
     )
+    from marl_battlegrounds.evaluation.revision import keep_code_revision
 
-    for job in jobs:
-        with load_pair(job) as (first, second):
-            execute = (
-                _run_evaluation
-                if job.legacy_contract
-                else _evaluate_tournament_episodes
-            )
-            result = execute(
-                first,
-                second,
-                job.episodes,
-                seed=job.seed,
-                num_envs=num_envs,
-                keep_batch_size=keep_batch_size,
-                metrics=metrics,
-                full_metrics_episodes=job.full_metrics_episodes,
-                replay_episodes=job.replay_episodes,
-                writer=writer,
-                phase=job.phase,
-                pass_id=job.pass_id,
-                chunk_size=chunk_size,
-                run_id=run_id,
-                registered_maps=None if job.legacy_contract else registered_maps,
-            )
-        del first, second
-        yield job, result
+    revision: list[Any] = []
+    with nullcontext() if writer is None else writer._saving_when_due():
+        for job in jobs:
+            with load_pair(job) as (first, second), keep_code_revision(revision):
+                execute = (
+                    _run_evaluation
+                    if job.legacy_contract
+                    else _evaluate_tournament_episodes
+                )
+                result = execute(
+                    first,
+                    second,
+                    job.episodes,
+                    seed=job.seed,
+                    num_envs=num_envs,
+                    keep_batch_size=keep_batch_size,
+                    metrics=metrics,
+                    full_metrics_episodes=job.full_metrics_episodes,
+                    replay_episodes=job.replay_episodes,
+                    writer=writer,
+                    phase=job.phase,
+                    pass_id=job.pass_id,
+                    chunk_size=chunk_size,
+                    run_id=run_id,
+                    registered_maps=None if job.legacy_contract else registered_maps,
+                )
+            del first, second
+            yield job, result

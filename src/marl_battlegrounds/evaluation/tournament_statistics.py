@@ -341,6 +341,51 @@ def _objective(
     return loss, result
 
 
+def _newton_steps(
+    parameters: FloatArray, counts: FloatArray, contrasts: FloatArray, pairs: IntArray
+) -> tuple[FloatArray, bool]:
+    """Finish a nearly converged fit; return the parameters and whether it converged.
+
+    parameters is a float64 vector of N entrants' N - 1 contrast weights and the draw
+    parameter; counts is (P,3) float64 wins, draws and losses of P pairs; contrasts is
+    (N,N-1) and pairs (P,2) entrant indices. No argument is changed.
+
+    Each step solves the exact Hessian of _objective and halves until the largest
+    gradient entry falls. The penalty keeps the Hessian positive definite. Stops at the
+    shared gradient tolerance, or after 50 steps or a step that no longer helps.
+    """
+    total = counts.sum(axis=1)
+    design = (contrasts[pairs[:, 0]] - contrasts[pairs[:, 1]]) / 2
+    _, gradient = _objective(parameters, counts, contrasts, pairs)
+    for _ in range(50):
+        size = np.max(np.abs(gradient))
+        if size <= _GRADIENT_TOLERANCE:
+            return parameters, True
+        difference = design @ parameters[:-1]
+        logits = np.column_stack(
+            (difference, np.full_like(difference, parameters[-1]), -difference)
+        )
+        win, draw, loss = special.softmax(logits, axis=1).T
+        cross = design.T @ (-total * (win - loss) * draw)
+        hessian = np.empty((len(parameters), len(parameters)))
+        hessian[:-1, :-1] = design.T @ (
+            (total * (4 * win * loss + draw * (win + loss)))[:, None] * design
+        )
+        hessian[:-1, -1] = hessian[-1, :-1] = cross
+        hessian[-1, -1] = total @ (draw * (win + loss))
+        hessian[np.diag_indices_from(hessian)] += 1 / _LOG_TEN**2
+        step = np.linalg.solve(hessian, gradient)
+        for scale in 0.5 ** np.arange(30):
+            candidate = parameters - scale * step
+            _, trial = _objective(candidate, counts, contrasts, pairs)
+            if np.max(np.abs(trial)) < size:
+                parameters, gradient = candidate, trial
+                break
+        else:
+            break
+    return parameters, False
+
+
 def _fit(
     counts: FloatArray,
     contrasts: FloatArray,
@@ -349,15 +394,21 @@ def _fit(
     *,
     context: str,
 ) -> FloatArray:
-    # Subtract the saturated model's NLL inside each term, before summation.
-    # This parameter-independent constant preserves the approved estimator and
-    # gradient while avoiding subtraction of almost equal large NLL totals.
     """Fit the fixed regularized rating model and require numerical convergence.
 
     Use BFGS with the shared tolerance/iteration limit and a stable saturated-model
-    offset. Return a finite parameter vector only when the solver and gradient check
-    agree; otherwise raise RuntimeError with the point/bootstrap context.
+    offset. On a large field BFGS can stop just short of the tolerance, because its line
+    search runs out of floating-point precision; Newton steps then finish the fit. The
+    loss is strictly convex, so both reach the same single minimum. Return a finite
+    parameter vector only when the gradient check passes; otherwise raise RuntimeError
+    with the point/bootstrap context.
+
+    counts, contrasts and pairs are _newton_steps' arguments, initial is the float64
+    parameter vector to start from and context the words the error names the fit with.
     """
+    # Subtract the saturated model's NLL inside each term, before summation.
+    # This parameter-independent constant preserves the estimator and gradient while
+    # avoiding subtraction of almost equal large NLL totals.
     log_reference = np.log(
         np.divide(
             counts,
@@ -378,9 +429,12 @@ def _fit(
         ),
     )
     parameters = np.asarray(result.x, dtype=np.float64)
+    finished = bool(result.success)
+    if not finished and np.all(np.isfinite(parameters)):
+        parameters, finished = _newton_steps(parameters, counts, contrasts, pairs)
     value, gradient = _objective(parameters, counts, contrasts, pairs, log_reference)
     if (
-        not result.success
+        not finished
         or not np.isfinite(value)
         or not np.all(np.isfinite(parameters))
         or not np.all(np.isfinite(gradient))

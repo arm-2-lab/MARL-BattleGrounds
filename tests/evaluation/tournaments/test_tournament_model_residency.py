@@ -352,8 +352,8 @@ def test_public_challenger_copies_host_parameters_once(
     snapshots: list[System | Policy] = []
     freeze = tournament_inputs.freeze_evaluation_method
 
-    def tracked(method: System | Policy) -> System | Policy:
-        result = freeze(method)
+    def tracked(method: System | Policy, name: str | None = None) -> System | Policy:
+        result = freeze(method, name)
         if method.name == "live":
             snapshots.append(result)
         return result
@@ -374,11 +374,14 @@ def test_public_challenger_copies_host_parameters_once(
     participant = tournament_inputs._participant
 
     def reference_identity(
-        method: System | Policy, reference: str | None, assets: dict[str, Any]
+        method: System | Policy,
+        reference: str | None,
+        assets: dict[str, Any],
+        **options: str | None,
     ) -> dict[str, Any]:
         if reference == "research:challenger":
             identity(method)
-        return participant(method, reference, assets)
+        return participant(method, reference, assets, **options)
 
     monkeypatch.setattr(tournament_inputs, "load_method", load)
     monkeypatch.setattr(tournament_inputs, "freeze_evaluation_method", tracked)

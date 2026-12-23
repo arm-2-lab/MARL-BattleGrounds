@@ -2834,7 +2834,12 @@ def load_panel(
         target /= "panel.json"
     content = _json(target)
     if content.get("schema_version") == 2:
-        return _load_system_panel(target, content, bindings, red_zone_depth)
+        from marl_battlegrounds.evaluation.policy_execution import (
+            without_deprecated_policy_warnings,
+        )
+
+        with without_deprecated_policy_warnings():
+            return _load_system_panel(target, content, bindings, red_zone_depth)
     if bindings is not None:
         raise ValueError("Historical panels use their saved actor paths")
     raw_entries: object = content.get("members", [])

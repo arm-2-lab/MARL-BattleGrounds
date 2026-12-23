@@ -1,7 +1,9 @@
 """Check tournament estimates, pairing, weights and unavailable uncertainty.
 
 Each tournament, matchup and map row reports the sampling evidence of exactly
-its own games, in schedule order.
+its own games, in schedule order. A fit that the solver leaves short of the
+tolerance is finished to the same minimum, for two entrants, one-sided and drawn
+counts and a pair that never met; any fit that does not converge fails loudly.
 """
 
 # Private reduced-replicate plumbing keeps semantic tests bounded; the public
@@ -448,7 +450,7 @@ def test_failed_fit_is_loud_and_no_bootstrap_replicate_is_discarded(
         calls += 1
         if calls == fail_at:
             return SimpleNamespace(
-                x=np.zeros(2), success=False, message="injected failure"
+                x=np.full(2, np.nan), success=False, message="injected failure"
             )
         return original(*args, **kwargs)
 
@@ -691,3 +693,104 @@ def test_unknown_sampling_does_not_bypass_too_few_declared_groups() -> None:
         assert row["supported_independent_sampling_units"] is None
         assert row["elo_ci_low"] is row["expected_score_ci_low"] is None
         assert row["elo_interval_status"] == "Insufficient Blocks"
+
+
+@pytest.mark.parametrize(
+    ("entrants", "row"),
+    [
+        (2, (80, 0, 0)),
+        (2, (0, 80, 0)),
+        (3, (80, 20, 0)),
+        (3, (0, 0, 0)),
+    ],
+)
+def test_newton_steps_reach_the_minimum_from_far_away(
+    entrants: int, row: tuple[int, int, int]
+) -> None:
+    contrasts = cast(FloatArray, stats.linalg.helmert(entrants, full=False)).T
+    pairs = np.asarray(np.triu_indices(entrants, 1), np.int64).T
+    counts = np.tile(np.asarray([30, 20, 30], np.float64), (len(pairs), 1))
+    counts[0] = row
+    fitted = stats._fit(counts, contrasts, pairs, np.zeros(entrants), context="test")
+    far = np.full(entrants, 5.0)
+    found, converged = stats._newton_steps(far, counts, contrasts, pairs)
+    assert converged
+    assert (far == 5).all()
+    # One-sided counts leave the minimum flat; 2e-4 is under 0.1 Elo.
+    np.testing.assert_allclose(found, fitted, atol=2e-4)
+    again, converged = stats._newton_steps(found, counts, contrasts, pairs)
+    assert converged
+    assert again is found
+
+
+ARANGE = np.arange
+
+
+def only_full_steps(*args: int) -> NDArray[np.int64]:
+    # The step sizes are the only range of 30; the Hessian's indices use another.
+    return ARANGE(1 if args == (30,) else args[0], *args[1:])
+
+
+def test_a_step_that_overshoots_is_halved(monkeypatch: pytest.MonkeyPatch) -> None:
+    contrasts = cast(FloatArray, stats.linalg.helmert(3, full=False)).T
+    pairs = np.asarray(np.triu_indices(3, 1), np.int64).T
+    counts = np.tile(np.asarray([500, 5, 0], np.float64), (len(pairs), 1))
+    solve = (np.full(3, 3.0), counts, contrasts, pairs)
+    assert stats._newton_steps(*solve)[1]
+    with monkeypatch.context() as patch:
+        patch.setattr(stats.np, "arange", only_full_steps)
+        assert not stats._newton_steps(*solve)[1]
+
+
+@pytest.mark.parametrize("stopped", [0.0, 1.7e308])
+def test_a_summary_uses_the_finished_fit_or_fails(
+    monkeypatch: pytest.MonkeyPatch, stopped: float
+) -> None:
+    schedule = build_tournament_schedule(("a", "b"), (1,), episodes_per_pair=8)
+    outcomes = _outcomes(schedule, ((1, 1), (2, 2), (1, 3), (3, 2)))
+    expected = _summary(schedule, outcomes)
+
+    def short(*_: object, **__: object) -> object:
+        return SimpleNamespace(
+            x=np.full(2, stopped), success=False, message="stopped short"
+        )
+
+    monkeypatch.setattr(stats.optimize, "minimize", short)
+    if stopped:
+        with pytest.raises(RuntimeError, match="stopped short"):
+            _summary(schedule, outcomes)
+        return
+    found = _summary(schedule, outcomes)
+    for old, new in zip(
+        expected.tournament_results, found.tournament_results, strict=True
+    ):
+        assert new["elo"] == pytest.approx(old["elo"], abs=0.01)
+
+
+@pytest.mark.parametrize("entrants", [3, 90])
+def test_a_fit_that_stops_short_is_finished_to_the_same_minimum(
+    monkeypatch: pytest.MonkeyPatch, entrants: int
+) -> None:
+    rng = np.random.default_rng(entrants)
+    contrasts = cast(FloatArray, stats.linalg.helmert(entrants, full=False)).T
+    pairs = np.asarray(np.triu_indices(entrants, 1), np.int64).T
+    strength = rng.normal(size=entrants)
+    chance = 1 / (1 + np.exp(strength[pairs[:, 1]] - strength[pairs[:, 0]]))
+    wins = rng.binomial(80, chance)
+    counts = np.stack([wins, np.full(len(pairs), 20), 80 - wins], 1).astype(np.float64)
+    start = np.zeros(entrants)
+    expected = stats._fit(counts, contrasts, pairs, start, context="test")
+    solve = cast(Callable[..., Any], stats.optimize.minimize)
+
+    def short(*args: object, **kwargs: object) -> object:
+        found = solve(*args, **kwargs)
+        found.x = found.x + rng.normal(size=entrants) / 10
+        found.success = False
+        return found
+
+    monkeypatch.setattr(stats.optimize, "minimize", short)
+    fitted = stats._fit(counts, contrasts, pairs, start, context="test")
+    # Both stop at the same gradient tolerance; 1e-5 is under 0.01 Elo.
+    np.testing.assert_allclose(fitted, expected, atol=1e-5)
+    gradient = stats._objective(fitted, counts, contrasts, pairs)[1]
+    assert np.max(np.abs(gradient)) <= stats._GRADIENT_TOLERANCE

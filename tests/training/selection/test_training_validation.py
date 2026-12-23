@@ -945,7 +945,7 @@ def test_task_descriptions_record_another_mode_and_keep_team_deathmatch_bytes(
         } == {key: value for key, value in team_deathmatch.items() if key != "task_id"}
         with pytest.raises(ValueError, match=r"red_zone_depth must be 0\.0"):
             describe(**{**options, "red_zone_depth": 5.0}, task="ctf")
-        with pytest.raises(ValueError, match="task must be one of"):
+        with pytest.raises(ValueError, match="King of the Hills is not released"):
             describe(**options, task="koth")
     declarations = {
         task: run_validation_declaration(

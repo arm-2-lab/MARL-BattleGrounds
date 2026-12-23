@@ -3,6 +3,7 @@
 opponent_pool:
   self: 0.6
   past: 0.2
-  tdm-alpha: 0.06666666666666667
-  tdm-beta: 0.06666666666666667
-  tdm-gamma: 0.06666666666666667
+  tdm-alpha-v2: 0.05
+  tdm-beta-v2: 0.05
+  tdm-gamma-v2: 0.05
+  tdm-delta: 0.05

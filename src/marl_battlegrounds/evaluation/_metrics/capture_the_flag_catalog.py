@@ -20,7 +20,7 @@ as their required class (the class rule). This module also owns the sizes the
 columns are cut by (MAX_ALLIES_NEAR, DEATH_WINDOWS, escort_split), which the
 measuring code in _metrics/capture_the_flag.py imports. It imports no JAX, so the
 result readers and writers can name a Capture the Flag file's columns without it.
-Capture the Flag stays out of the public exports until version 1.1.0.
+Capture the Flag stays out of the public exports until its release.
 """
 
 from functools import cache

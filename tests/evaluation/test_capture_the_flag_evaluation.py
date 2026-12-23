@@ -8,7 +8,7 @@ Deathmatch pass records no task key, so an explicit task="tdm" gives the same
 options as an omitted one. Before any game or file: a schedule mixing modes, a
 neutral or King of the Hills config, an exact config of another mode (the error
 names the task to pass), an unknown task ("koth" is told King of the Hills
-arrives in v1.2.0), a Capture the Flag depth other than
+is not released), a Capture the Flag depth other than
 exactly 0.0, an exact source whose winning score conflicts with
 score_threshold are refused. These run in memory on CPU; saving and resuming
 Capture the Flag passes is checked in test_capture_the_flag_saved_evaluation.py,
@@ -95,8 +95,7 @@ def test_a_team_deathmatch_pass_records_no_task() -> None:
         ({"maps": [_CTF]}, r"which task 'tdm' does not play; pass task='ctf'$"),
         (
             {"task": "koth"},
-            r"^task must be one of 'tdm', 'ctf', not 'koth' "
-            r"\(King of the Hills arrives in v1\.2\.0\)$",
+            r"^King of the Hills is not released yet\. It arrives in March 2027",
         ),
         ({"task": "ctf", "red_zone_depth": 5.0}, r"ctf takes only 0.0$"),
         ({"task": "ctf", "red_zone_depth": -0.0}, r"ctf takes only 0.0$"),

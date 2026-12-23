@@ -1097,7 +1097,11 @@ def duplicate_controller_id(
     controller descriptors are compared by ``controller_content_identity`` by the
     resolver. No factory, initializer or action callback runs here.
     """
-    from marl_battlegrounds.evaluation.policy_execution import Policy, System, policy
+    from marl_battlegrounds.evaluation.policy_execution import (
+        Policy,
+        System,
+        builtin_controller_apply,
+    )
 
     def known_policy(value: Mapping[str, Any]) -> dict[str, Any] | None:
         """Keep only complete built-in behavior facts and numerical ownership."""
@@ -1128,7 +1132,7 @@ def duplicate_controller_id(
             expected = registrations[participant["entrant_id"]]
             if (
                 descriptor["kind"] == "builtin"
-                and method.apply is policy(descriptor["name"]).apply
+                and method.apply is builtin_controller_apply(descriptor["name"])
                 and expected.get("kind") == "policy"
                 and all(
                     actual.get(field) is not None
@@ -1239,7 +1243,8 @@ def load_tournament_controller(
     """Load and freeze one declared competitor, then verify its actual evidence.
 
     Builtins use the existing registry. Factories take no arguments. Version-2
-    references use the shared built-in/factory/actor-folder/model loader. Bundle
+    references use the shared built-in/factory/actor-folder/model loader, then take
+    the name the field gave them, if any; the other evidence is checked as usual. Bundle
     loaders receive a read-only asset-ID-to-path mapping. Factories are trusted
     installed code and may have their own effects; exceptions propagate without
     retries. Construction stays on the calling thread. Researchers own provider
@@ -1248,12 +1253,16 @@ def load_tournament_controller(
     address), which load_method fetches into Hugging Face's standard cache when
     it is not cached yet.
     """
+    from marl_battlegrounds.evaluation.policy_execution import (
+        without_deprecated_policy_warnings,
+    )
     from marl_battlegrounds.evaluation.system_evaluation import freeze_evaluation_method
 
     controller = participant["controller"]
     kind = controller["kind"]
     if kind == "builtin":
-        method = freeze_evaluation_method(controller["name"])
+        with without_deprecated_policy_warnings():
+            method = freeze_evaluation_method(controller["name"])
     elif kind == "factory":
         method = freeze_evaluation_method(
             cast("System | Policy", _installed_callable(controller["factory"])())
@@ -1263,7 +1272,9 @@ def load_tournament_controller(
             raise ValueError("Reference controllers need descriptor version 2")
         from marl_battlegrounds._method_loading import load_method
 
-        method = freeze_evaluation_method(load_method(controller["reference"]))
+        with without_deprecated_policy_warnings():
+            method = load_method(controller["reference"])
+        method = freeze_evaluation_method(method, controller.get("name"))
     elif kind == "bundle":
         paths = verifier.require(controller["asset_ids"])
         method = freeze_evaluation_method(

@@ -1,5 +1,11 @@
 """Choose deterministic TDM actions from current permitted SharedObs inputs.
 
+Deprecated for new work: do not choose ``"tdm-alpha"`` for new experiments. Use
+``"tdm-alpha-v2"`` instead (or one of ``"tdm-beta-v2"``, ``"tdm-gamma-v2"`` and
+``"tdm-delta"`` in ``fast_bots.py``), which find their way around obstacles
+better. ``"tdm-alpha"`` remains unchanged only to reproduce earlier experiments
+and the packaged scenarios whose verified winning lines play against it.
+
 ALPHA supports all five classes. Priests follow and heal allies; the other
 classes approach or keep a class-specific distance from enemies. A Hunter keeps
 its distance only while it can shoot the nearest enemy; otherwise it approaches.
@@ -489,6 +495,11 @@ def reactive_tdm_alpha_policy(
 
     Notes
     -----
+    Deprecated for new work: prefer ``policy("tdm-alpha-v2")`` (or
+    ``"tdm-beta-v2"``, ``"tdm-gamma-v2"``, ``"tdm-delta"``), which find their
+    way around obstacles better. ``"tdm-alpha"`` stays unchanged only to
+    reproduce earlier experiments and the packaged scenarios.
+
     The controller uses permitted shared unit sightings and its own exact masks.
     It has no history, global actor-ID input or access to hidden state. Class
     thresholds are defined by this module's constants; the descriptor records

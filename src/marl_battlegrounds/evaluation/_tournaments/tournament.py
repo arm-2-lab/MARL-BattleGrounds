@@ -629,7 +629,9 @@ def _saved_tournament(
 
 
 def _resume_legacy_tournament(
-    policies: Sequence[System | Policy | str] | None = None,
+    policies: Sequence[System | Policy | str]
+    | Mapping[str, System | Policy | str]
+    | None = None,
     *,
     save_replays: int | Omitted = OMITTED,
     maps: Sequence[int | TDMMapInfo] | None | Omitted = OMITTED,
@@ -651,10 +653,11 @@ def _resume_legacy_tournament(
 
     Parameters
     ----------
-    policies : sequence of System, Policy or str
-        Original frozen entrants, in any order. Their identities must match the
-        saved registrations. Each distinct System needed by unfinished jobs keeps
-        one resource scope until execution ends, closing before the writer.
+    policies : sequence or mapping of System, Policy or str
+        Original frozen entrants, in any order; a mapping's keys are their names.
+        Their identities must match the saved registrations. Each distinct System
+        needed by unfinished jobs keeps one resource scope until execution ends,
+        closing before the writer.
         Opaque external providers remain caller-owned.
     resume_from : path
         Exact old-format run folder. Required; this adapter cannot start a run.
@@ -760,10 +763,14 @@ def _resume_legacy_tournament(
         method_sampling_fact,
     )
     from marl_battlegrounds.evaluation._tournaments.tournament_inputs import (
+        _named_entrants,
         _prepare_tournament_method,
     )
 
-    entrants = tuple(_prepare_tournament_method(item) for item in policies)
+    entrants = tuple(
+        _prepare_tournament_method(item, name)
+        for name, item in _named_entrants(policies)
+    )
     frozen = {entrant.name: entrant for entrant in entrants}
     schedule = build_tournament_schedule(
         [entrant.name for entrant in entrants],
@@ -1149,7 +1156,9 @@ def _resume_legacy_tournament(
 
 
 def run_tournament(
-    policies: Sequence[System | Policy | str] | None = None,
+    policies: Sequence[System | Policy | str]
+    | Mapping[str, System | Policy | str]
+    | None = None,
     *,
     config: str | Path | Mapping[str, Any] | None = None,
     challenger: System | Policy | str | None | Omitted = OMITTED,
@@ -1171,18 +1180,23 @@ def run_tournament(
     red_zone_depth: float | Omitted = OMITTED,
     rerun_existing: bool | Omitted = OMITTED,
     chunk_size: int = 16,
+    max_workers: int = 1,
 ) -> TournamentResult:
     """Run one round robin from methods, a short config or a saved full field.
 
     Parameters
     ----------
-    policies : sequence of System, Policy or str, optional
+    policies : sequence or mapping of System, Policy or str, optional
         At least two entrants with distinct names. Strings use the shared loader:
         built-in names, actor export/checkpoint folders or trusted module:function
         factories. Live objects stay in this process and are never serialized.
-        Use this sequence or config, not both.
+        A mapping gives each entrant its name in every table, for example
+        ``{"run 1": "runs/a/actor", "run 2": "runs/b/actor"}``; use it for several
+        runs of one method, which otherwise share a name. Use this or config,
+        not both.
     config : path or mapping, optional
-        Short field with entrants and optional maps, rosters, rules, budget,
+        Short field with entrants (a list, or an object that names each one) and
+        optional maps, rosters, rules, budget,
         seed/seeds, output settings and a pre-game selection declaration; or a
         complete saved tournament descriptor. Selection freezes the candidate
         field and budget before validation, and a frozen population before tests.
@@ -1210,7 +1224,7 @@ def run_tournament(
         Short configs may instead declare distinct roots in seeds; the total
         budget is shared equally across them, not multiplied.
     num_envs : int, default=128
-        Maximum parallel games in the active matchup. Matchups run in sequence.
+        Maximum parallel games in one matchup, in every worker.
         Execution settings may change on resume without changing planned games.
     metrics : {'priority', 'full', 'none'}, optional
         Default priority. None-mode is the string 'none'; outcomes and ratings
@@ -1224,6 +1238,11 @@ def run_tournament(
     output_dir, resume_from : path or None
         Parent for a new run or the exact saved run to resume; choose at most one.
         With neither, results stay in memory and no run files are created.
+        Ctrl-C and errors in play keep every finished matchup. After a kill, a
+        power loss, a stop signal (SIGTERM) or a full disk, a resume plays again
+        the matchups since the last run record: at most about three minutes of
+        them, or one longer matchup. A matchup with a language model writes the
+        record when it ends. A folder opened during the run shows that record.
     opponent_weights : mapping or None, optional
         Positive weight per entrant name for rate/tail summaries. None gives
         equal weights. It does not change the joint rating fit.
@@ -1241,6 +1260,15 @@ def run_tournament(
         Extra lanes are padding, not recorded games. This may change on resume.
     chunk_size : int, default=16
         Decisions per evaluator chunk. An explicit value is honored.
+    max_workers : int, default=1
+        How many matchups to play at once, each in its own process, on the one GPU
+        this process uses. The games and scores are the same for every value, and it
+        may change on resume. Above 1 it needs output_dir or resume_from, and every
+        entrant must be a name, saved folder, model file or factory, not a live
+        object or a language model. Start with 4 on a large field: each worker needs
+        several GB of RAM. Set XLA_PYTHON_CLIENT_PREALLOCATE=false before Python
+        starts, and run NVIDIA's sharing service (MPS); without it the workers take
+        turns on the card. Ctrl-C lets each worker end its matchup and saves the run.
 
     Returns
     -------
@@ -1258,6 +1286,9 @@ def run_tournament(
     OSError, RuntimeError
         Loading, evaluation, recording or analysis fails. Durable earlier games
         remain available for explicit resume. Factories are trusted installed code.
+    KeyboardInterrupt, SystemExit
+        With max_workers above 1, after Ctrl-C, SIGTERM or SIGHUP: each worker has ended
+        its matchup and the run is saved.
 
     Notes
     -----
@@ -1277,7 +1308,7 @@ def run_tournament(
     --------
     >>> import marl_battlegrounds as marl_bgs
     >>> result = marl_bgs.run_tournament(
-    ...     ["random", "tdm-alpha"], maps=[47], games_per_opponent=2,
+    ...     ["random", "tdm-alpha-v2"], maps=[47], games_per_opponent=2,
     ...     max_steps=16, seed=7,
     ... )
     >>> len(result.matches)
@@ -1288,18 +1319,21 @@ def run_tournament(
         _saved_plan,
     )
     from marl_battlegrounds.evaluation._tournaments.tournament_inputs import (
+        _named_entrants,
         _prepare_tournament_method,
         _reference,
         prepare_tournament_inputs,
         read_short_tournament_config,
         resolve_tournament_budget,
     )
+    from marl_battlegrounds.evaluation._tournaments.workers import check_workers
     from marl_battlegrounds.evaluation.results import _read_manifest
 
     if type(keep_batch_size) is not bool:
         raise TypeError("keep_batch_size must be Boolean")
     num_envs = positive_int(num_envs, "num_envs")
     chunk_size = positive_int(chunk_size, "chunk_size")
+    max_workers = check_workers(max_workers)
     if output_dir is not None and resume_from is not None:
         raise ValueError("output_dir and resume_from are mutually exclusive")
     if policies is not None and config is not None:
@@ -1314,6 +1348,8 @@ def run_tournament(
             not isinstance(challenger, Omitted) and challenger is not None
         ):
             raise ValueError("Historical list runs resume with their original policies")
+        if max_workers > 1:
+            raise ValueError("Runs saved in the oldest format need max_workers=1")
         if not isinstance(rerun_existing, Omitted) and rerun_existing:
             raise ValueError("Historical resume cannot replace saved games")
         return _resume_legacy_tournament(
@@ -1507,7 +1543,10 @@ def run_tournament(
             if key in raw and raw[key] != generic.get(key):
                 raise ValueError(f"{key} differs from the saved tournament conditions")
         if policies is not None:
-            frozen = tuple(_prepare_tournament_method(value) for value in policies)
+            frozen = tuple(
+                _prepare_tournament_method(value, name)
+                for name, value in _named_entrants(policies)
+            )
             by_name = {method.name: method for method in frozen}
             expected = {row["name"] for row in saved[1]["participants"]}
             if len(by_name) != len(frozen) or set(by_name) != expected:
@@ -1544,10 +1583,12 @@ def run_tournament(
             selection=raw.get("selection"),
             rosters=raw.get("rosters"),
             challenger=None if isinstance(challenger, Omitted) else challenger,
+            # With workers this process plays little, so it keeps no entrant loaded.
+            _retain_references=max_workers == 1,
         )
     else:
         if config is None:
-            raise ValueError("Supply a policies sequence or a tournament config")
+            raise ValueError("Supply policies or a tournament config")
         conflicts = [
             key
             for key, value in rules.items()
@@ -1571,6 +1612,7 @@ def run_tournament(
         num_envs=num_envs,
         keep_batch_size=keep_batch_size,
         chunk_size=chunk_size,
+        max_workers=max_workers,
         bindings=bindings,
         input_metadata=input_metadata,
     )

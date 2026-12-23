@@ -9,12 +9,13 @@ Mage "Burst on a Go": a Mage activates Burst on the tick after it and at least
 one visible teammate both landed a Basic attack on the same living, non-Trapped
 enemy.
 
-Use these v2 and DELTA controllers for new Team Deathmatch experiments; the
-original ``tdm-alpha``, ``tdm-beta`` and ``tdm-gamma`` controllers stay
-unchanged for comparability with existing runs. ``policy(name)`` loads shared
-tables for all 52 installed Team Deathmatch maps from a content-hashed disk
-cache; ``make_fast_tdm_policy`` builds a ``Policy`` for custom ``EnvConfig``
-maps while preserving exact controller identity.
+Use these four controllers for new Team Deathmatch experiments: they find their
+way around obstacles better than ``tdm-alpha``, ``tdm-beta`` and ``tdm-gamma``,
+which are deprecated and stay unchanged only to reproduce earlier experiments
+and the packaged scenarios. ``policy(name)`` loads shared tables for all 52
+installed Team Deathmatch maps from a content-hashed disk cache;
+``make_fast_tdm_policy`` builds a ``Policy`` for custom ``EnvConfig`` maps
+while preserving exact controller identity.
 """
 
 from __future__ import annotations

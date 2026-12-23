@@ -37,6 +37,7 @@ from typing import Any, cast
 # Import the optional adapter first for its clear installation error.
 # isort: off
 from marl_battlegrounds.experiments.hydra import prepare_hydra, resolve_training_config
+from marl_battlegrounds.policies import BUILTIN_POLICY_NAMES
 
 import hydra
 from hydra.utils import to_absolute_path
@@ -305,7 +306,7 @@ def prepare_software_check(opponent_bundle: str | Path, output_dir: str | Path) 
         panel = training.create_panel(opponents=[validator], output_dir=temporary)
     relative = {
         name: os.path.relpath(value, destination)
-        if name not in ("tdm-alpha", "tdm-beta", "tdm-gamma")
+        if name not in BUILTIN_POLICY_NAMES
         else value
         for name, value in references.items()
     }

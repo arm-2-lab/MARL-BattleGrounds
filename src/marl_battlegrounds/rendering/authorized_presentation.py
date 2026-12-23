@@ -2905,9 +2905,9 @@ class AuthorizedBattlefieldSceneV1:
     respawn_waves: tuple[AuthorizedRespawnWaveV1, ...]
     """Team A then Team B lifecycle countdowns."""
     team_sight: AuthorizedTeamSightV1 | None = None
+    """Agent POV merged team sight for the Night Veil, else None."""
     capture_the_flag: AuthorizedCaptureTheFlagV1 | None = None
     """Both flags in a Capture the Flag game; None in every other mode."""
-    """Agent POV merged team sight for the Night Veil, else None."""
 
     def __post_init__(self) -> None:
         """Validate this row after construction.

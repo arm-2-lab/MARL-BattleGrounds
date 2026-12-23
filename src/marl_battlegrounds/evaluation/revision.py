@@ -1,8 +1,9 @@
 """Record source identity from a checkout or an installed package.
 
 These host-only helpers read Git metadata and source bytes. A checkout is read
-at every call; an installed package's files are hashed once a process, at its first
-call. They return digests and versions, without embedding local paths. Dirty
+at every call, or once for all the matchups of a tournament (keep_code_revision).
+An installed package's files are hashed once a process, at its first call. The
+helpers return digests and versions, without embedding local paths. Dirty
 checkout identity includes non-ignored untracked content as well as tracked
 changes. They do not modify the repository or invent a Git commit for a wheel.
 """
@@ -14,12 +15,18 @@ import hashlib
 import os
 import stat
 import subprocess
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from marl_battlegrounds.evaluation.models import CodeRevisionV1, CodeRevisionV2
 
 _PACKAGE_DISTRIBUTION = "marl-battlegrounds"
+_KEPT: ContextVar[list[CodeRevisionV1 | CodeRevisionV2] | None] = ContextVar(
+    "marl_code_revision", default=None
+)
 
 
 def _git(repository_root: Path, *arguments: str) -> bytes:
@@ -189,7 +196,8 @@ def discover_code_revision_v2() -> CodeRevisionV1 | CodeRevisionV2:
     -------
     CodeRevisionV1 | CodeRevisionV2
         CodeRevisionV1 when this module is inside a detectable source checkout,
-        read at this call. Otherwise CodeRevisionV2 hashes installed package
+        read at this call, or the caller's first answer inside
+        keep_code_revision. Otherwise CodeRevisionV2 hashes installed package
         files in sorted relative path order, excluding __pycache__, and records
         the installed version; a process keeps the record its first call made.
 
@@ -203,7 +211,8 @@ def discover_code_revision_v2() -> CodeRevisionV1 | CodeRevisionV2:
     Notes
     -----
         Takes no arguments. This host-only read may invoke Git or read package
-        files. A checkout's edits during a process reach the next call's record.
+        files. A checkout's edits during a process reach the next call's record,
+        except inside keep_code_revision, which keeps the first answer.
         Installed files are expected not to change while a process runs, so an
         installed package is hashed once a process and later calls return that
         record: a change to installed files during a process is not detected. A
@@ -212,13 +221,53 @@ def discover_code_revision_v2() -> CodeRevisionV1 | CodeRevisionV2:
         SHA. Keep files stable while capturing provenance; this function does
         not lock or edit them.
     """
+    kept = _KEPT.get()
+    if kept:
+        return kept[0]
     package = Path(__file__).resolve().parents[1]
+    revision: CodeRevisionV1 | CodeRevisionV2 | None = None
     for parent in package.parents:
         if (parent / "src" / "marl_battlegrounds") == package and (
             parent / ".git"
         ).exists():
-            return discover_code_revision_v1(parent)
-    return _installed_revision(package)
+            revision = discover_code_revision_v1(parent)
+            break
+    if revision is None:
+        revision = _installed_revision(package)
+    if kept is not None:
+        kept.append(revision)
+    return revision
+
+
+@contextmanager
+def keep_code_revision(
+    kept: list[CodeRevisionV1 | CodeRevisionV2],
+) -> Generator[None]:
+    """Let every read of the code version inside reuse the caller's first one.
+
+    Parameters
+    ----------
+    kept : list
+        Empty before the first read, which adds its answer; later reads return it.
+        A tournament passes one list to all its matchups, so Git runs once. The
+        record then names the source the process imported at the start, not a file
+        edited while it plays.
+
+    Yields
+    ------
+    None
+        The reads inside the block share the list.
+
+    Notes
+    -----
+    Applies to this thread and Python context only. Nothing is kept after the
+    caller drops the list, so another run reads the version again.
+    """
+    token = _KEPT.set(kept)
+    try:
+        yield
+    finally:
+        _KEPT.reset(token)
 
 
 @functools.cache

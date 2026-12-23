@@ -210,8 +210,10 @@ def test_factory_is_loaded_once_and_frozen_values_are_reused(
         calls.append(reference)
         return original if reference == "research:make" else load(reference)
 
-    def frozen(method: System | Policy | str) -> System | Policy:
-        result = freeze(method)
+    def frozen(
+        method: System | Policy | str, name: str | None = None
+    ) -> System | Policy:
+        result = freeze(method, name)
         freezes.append(result.name)
         return result
 

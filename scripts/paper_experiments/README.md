@@ -1,20 +1,116 @@
 # Reproduce the Paper
 
 This folder holds everything needed to repeat the paper's experiments with the
-public MARL-BGs API: the frozen search declarations, four launch scripts, the
-result tables and the write-ups. The [Hydra guide](../../docs/hydra.md) teaches
+public MARL-BGs API: the ten training runs of nine methods, the six-method
+search, their launch files, the result tables and the write-ups. The [Hydra guide](../../docs/hydra.md) teaches
 the settings, overrides and studies these commands use.
 
 | Path | What It Holds |
 |---|---|
+| [`tdm_baselines/`](tdm_baselines/) | Ten training runs of nine methods: launch files, scripts and result tables |
 | [`hyperparameter_search.md`](hyperparameter_search.md) | The six-method search: design, every decision and the results |
 | [`findings.md`](findings.md) | The five experiments that run as Hydra stages: method, results, limits |
+| [`speed/`](speed/) | Speed and memory of the simulator, of training and of a whole run |
 | [`results/`](results/) | The result tables those write-ups cite |
 | [`hyperparameter_search/`](hyperparameter_search/) | The search's frozen declarations (never edited) |
 | `prepare.py`, `train.py`, `select_checkpoints.py`, `analyze.py` | Launchers for the search's protocol, training, selection and analysis |
 
 Install the `training` and `hydra` extras. Every launcher prints its settings
 without starting work: `python scripts/paper_experiments/train.py --help`.
+
+## The Ten Training Runs of Nine Methods
+
+[`tdm_baselines/`](tdm_baselines/) holds the settings searches, the 90 training
+runs, their games on the test maps and every table and figure made from them.
+This rebuilds the ranking from our saved results, without a GPU:
+
+```bash
+python scripts/paper_experiments/tdm_baselines/make_tables.py ranking
+```
+
+Other names build the other tables, and `--output FOLDER` also saves CSV files
+and the figures:
+
+| Name | What It Builds |
+|---|---|
+| `ranking` | The ranking, every run's margin and Elo, the tests between methods and the ranking figure |
+| `matchups` | Every two methods' games |
+| `teamwork`, `teamwork-controls` | Which team behavior goes with winning, the figure, and the same with activity held fixed |
+| `scenarios`, `scenario-targets` | The eight scenarios, how often each key step happened, and who did what to whom |
+| `strangers` | What one teammate from another run costs |
+| `messages` | What TarMAC's messages are worth: its games as trained, with changed messages and without any |
+| `learning-curves` | The 34 validation checks of all 90 runs, and the figure |
+| `search` | The settings searches of the six methods built on PPO |
+
+### Play the Games Again
+
+Our trained teams are on Hugging Face. These commands download them, play the
+games and read them into result files of your own, here under `/data/ten-runs`:
+
+```bash
+cd scripts/paper_experiments/tdm_baselines
+export XLA_FLAGS=--xla_gpu_deterministic_ops=true
+python make_field.py /data/ten-runs/teams
+python round_robin.py /data/ten-runs/teams/field.json /data/ten-runs/round-robin
+python collect_games.py round-robin /data/ten-runs/round-robin \
+  /data/ten-runs/teams/field.json /data/ten-runs/results
+python make_tables.py ranking --results /data/ten-runs/results
+```
+
+| Games | Command | RTX 5090 Time | Disk Space |
+|---|---|---|---|
+| Round robin, 400,500 games | `round_robin.py FIELD OUTPUT` | 5.1 hours | 24 GB |
+| Scenarios, 204,800 games | `extra_games.py scenarios FIELD OUTPUT` | 0.1 hours | 5 GB |
+| Strangers, 891,000 games | `extra_games.py strangers FIELD OUTPUT` | 0.6 hours | 3 GB |
+| Messages, 280,000 games | `extra_games.py messages FIELD OUTPUT` | 0.2 hours | 17 GB |
+
+`collect_games.py` reads each of them under the same name as `extra_games.py`.
+`make_field.py` also writes `tournament.json`, which plays the same field with
+`python -m marl_battlegrounds tournament --config` and keeps its Elo table.
+A stopped command starts again where it stopped, and `--part 1/2` with
+`--part 2/2` shares the work between two processes or cards. In XLA's
+deterministic mode the same card model, code and JAX version repeat every game;
+another card can turn some games the other way.
+
+### Train the Methods Again
+
+`tdm_baselines/final/` has one launch file per method with its ten seeds, and
+`tdm_baselines/search/` has the settings searches:
+
+```bash
+XLA_PYTHON_CLIENT_PREALLOCATE=false python -m marl_battlegrounds study start \
+  --config scripts/paper_experiments/tdm_baselines/final/happo.yaml \
+  --output-dir /data/ten-runs/happo
+python -m marl_battlegrounds study status /data/ten-runs/happo --progress --follow
+```
+
+A run of 250,675,200 game steps takes 1.3 to 2.4 hours on one RTX 5090, by
+method, and a study trains its seeds one after another. The training opponents
+are saves of the six Season 0 models, which the first start downloads. Training
+runs in XLA's normal mode, so a new run follows the same recipe but does not end
+with the same weights. `collect_games.py curves RESULTS happo=/data/ten-runs/happo`
+reads the validation checks of finished studies.
+
+### Measure the Speed Again
+
+[`speed/`](speed/) times the simulator, training and a whole run on your card and adds
+its rows to one CSV file. Ours is
+[`results/speed_rtx5090.csv`](results/speed_rtx5090.csv).
+
+```bash
+cd scripts/paper_experiments/speed
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+python measure_simulator.py 1024 speed.csv
+python measure_training.py mappo 512 speed.csv --run-dir /data/speed/mappo
+python measure_training.py happo 512 speed.csv --run-dir /data/speed/happo \
+  --full-run --updates 611 --warm-up 90
+```
+
+The first command plays 1,024 parallel games with random legal actions and reads every
+agent's observation at every tick. The second trains recurrent MAPPO for 40 updates with
+the paper's settings and opponents. The third also keeps the paper's saves and
+validation checks and computes the time of a whole run. Start each measurement in its
+own process, because the memory column is the peak of the whole process.
 
 ## The Six-Method Hyperparameter Search
 

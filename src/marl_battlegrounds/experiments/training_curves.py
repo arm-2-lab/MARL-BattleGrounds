@@ -16,9 +16,10 @@ validation check of every run through marl_battlegrounds.training.list_runs
 with progress=True and writes curves.csv, crossings.csv (the first check with
 a point margin above zero and the first that won half its games), curves.png
 and summary.md. Add
-'opponents=[tdm-alpha,tdm-beta,tdm-gamma]' to draw the curves against those
-validation opponents only, for example to see how long a method takes to beat
-the scripted bots. It plays no games and needs no GPU; the plot needs
+'opponents=[tdm-alpha-v2,tdm-beta-v2,tdm-gamma-v2,tdm-delta]' to draw the
+curves against those validation opponents only, for example to see how long a
+method takes to beat the scripted bots. It plays no games and needs no GPU;
+the plot needs
 matplotlib (the viz extra).
 """
 
@@ -55,7 +56,7 @@ def read_lineage(
         run that continued the one before it. One folder is a complete history.
     opponents : sequence of str or None, default=None
         Validation opponent names as the run saved them (for example
-        ``"tdm-alpha"``). None keeps every opponent of each check. Given names
+        ``"tdm-alpha-v2"``). None keeps every opponent of each check. Given names
         restrict every value to those opponents, each opponent weighted
         equally.
 

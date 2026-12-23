@@ -26,6 +26,7 @@ from marl_battlegrounds.evaluation._recording.sampling_evidence import (
     combine_sampling_facts,
     method_sampling_fact,
 )
+from marl_battlegrounds.evaluation._tournaments import workers
 from marl_battlegrounds.evaluation._tournaments.tournament_records import (
     TournamentRecords,
     origin_key,
@@ -791,6 +792,7 @@ def _run_resolved_tournament(
     _input_metadata: Mapping[str, Any] | None = None,
     _explicit_config: bool = True,
     _official_snapshot_verified: bool = False,
+    max_workers: int = 1,
 ) -> CanonicalTournamentResult:
     """Execute one fully resolved custom, official or admission population.
 
@@ -810,7 +812,9 @@ def _run_resolved_tournament(
     output_dir and resume_from are mutually exclusive; neither means no files.
     num_envs is the positive maximum number of parallel game lanes per matchup;
     keep_batch_size=True keeps that many lanes with padding for shorter jobs;
-    chunk_size is a positive tick count. Pair scheduling stays sequential.
+    chunk_size is a positive tick count. max_workers above one plays unfinished
+    matchups in that many processes (workers.play_shares); with one, this process plays
+    them in turn. In a worker process this function plays its share and returns None.
     _bindings borrows already frozen local entrants. _system_prepared=True
     borrows the challenger frozen by list preparation, without another model copy.
     _system_reference keeps that method's original resolved loader reference.
@@ -1221,6 +1225,24 @@ def _run_resolved_tournament(
         and any(challenger_id in (job["team_a"], job["team_b"]) for job in pending_jobs)
     ):
         method = load_tournament_controller(participants[challenger_id], verifier)
+    share = workers.current_share()
+    live_challenger = None if metadata["challenger_loadable"] else challenger_id
+    if max_workers > 1:
+        if output_dir is None and resume_from is None:
+            raise ValueError(
+                "max_workers above 1 needs output_dir or resume_from, because the "
+                "workers hand over their games through the run folder"
+            )
+        workers.check_loadable(
+            participants, registrations, live_challenger=live_challenger
+        )
+    elif share is None:
+        workers.suggest_workers(
+            len(pending_jobs),
+            participants,
+            registrations,
+            live_challenger=live_challenger,
+        )
     with ExitStack() as cleanup:
         writer = None
         if output_dir is not None or resume_from is not None:
@@ -1313,6 +1335,10 @@ def _run_resolved_tournament(
                 memory=memory_rows,
             )
             for job in plan.jobs:
+                if share is not None and job["job_id"] not in share.jobs:
+                    continue
+                if share is not None and share.stopped():
+                    return
                 if all(
                     current.completed(by_id[identifier])
                     for identifier in job["logical_game_ids"]
@@ -1374,6 +1400,21 @@ def _run_resolved_tournament(
                     )
                 yield first, second
 
+        settled = {game["logical_game_id"] for game in completed_games}
+        if writer is not None and share is None:
+            joined = workers.play_shares(
+                writer,
+                pending_jobs,
+                max_workers=max_workers,
+                official=require_reuse,
+                settings={"num_envs": num_envs, "chunk_size": chunk_size}
+                | ({} if require_reuse else {"keep_batch_size": keep_batch_size}),
+            )
+            manifest = writer._details
+            for job in plan.jobs:
+                if job["pass_id"] in joined:
+                    settled.update(job["logical_game_ids"])
+                    executed += len(specs_by_job[job["job_id"]])
         for task, result in execute_tournament_jobs(
             pending(),
             load_pair,
@@ -1430,9 +1471,10 @@ def _run_resolved_tournament(
                             }
                         )
                 replays.extend(result.replays)
-            else:
-                writer.flush()
-                manifest = writer._details
+        if writer is not None:
+            manifest = writer._details
+        if share is not None:
+            return cast("CanonicalTournamentResult", None)
         records = TournamentRecords(
             record_config,
             plan.games,
@@ -1471,7 +1513,7 @@ def _run_resolved_tournament(
                 records,
                 participants,
                 observed_sampling,
-                {game["logical_game_id"] for game in completed_games},
+                settled,
             ),
         )
         headline = None if metrics == "none" else summarize_headlines(matches, evidence)
@@ -1591,6 +1633,7 @@ def run_canonical_tournament(
     resume_from: str | Path | None = None,
     num_envs: int = 128,
     chunk_size: int = 16,
+    max_workers: int = 1,
 ) -> CanonicalTournamentResult:
     """Compare the released field, optionally adding one challenger.
 
@@ -1626,8 +1669,11 @@ def run_canonical_tournament(
         no files. Omitted scientific/capture settings inherit saved conditions;
         explicit conflicts fail before recovery or output creation.
     num_envs : int, default=128
-        Fixed maximum parallel games within the current matchup. Matchups run
-        one at a time. This execution setting may change on resume.
+        Fixed maximum parallel games within one matchup, in every worker. This
+        execution setting may change on resume.
+    max_workers : int, default=1
+        Matchups to play at once, each in its own process on this process's GPU, as in
+        run_tournament. It changes no planned game and may change on resume.
     chunk_size : int, default=16
         Decisions per evaluator chunk. Explicit values are honored; changing it
         does not change the declared scientific schedule.
@@ -1651,6 +1697,9 @@ def run_canonical_tournament(
         scopes across unfinished matchups and close before the writer. Supplied
         clients and independent model servers remain caller-owned. Lowering
         num_envs does not reduce model weights.
+    KeyboardInterrupt, SystemExit
+        With max_workers above 1, after Ctrl-C, SIGTERM or SIGHUP: each worker has ended
+        its matchup and the run is saved.
 
     Notes
     -----
@@ -1660,6 +1709,7 @@ def run_canonical_tournament(
     "none", not Python None. The signature's private omission marker preserves
     explicit resume assertions; the ordinary defaults above remain unchanged.
     """
+    max_workers = workers.check_workers(max_workers)
     saved = _saved_plan(resume_from)
     previous = None if saved is None else saved[0]["details"]
     if previous is not None and previous.get("official_snapshot_verified") is not True:
@@ -1723,6 +1773,7 @@ def run_canonical_tournament(
         resume_from=resume_from,
         num_envs=num_envs,
         chunk_size=chunk_size,
+        max_workers=max_workers,
         _explicit_config=config is not None,
         _official_snapshot_verified=True,
     )
@@ -1743,6 +1794,7 @@ def _run_configured_tournament(
     num_envs: int,
     keep_batch_size: bool = False,
     chunk_size: int,
+    max_workers: int = 1,
     bindings: Mapping[str, System | Policy] | None = None,
     input_metadata: Mapping[str, Any] | None = None,
     challenger_prepared: bool = False,
@@ -1763,7 +1815,8 @@ def _run_configured_tournament(
     it does not replace or weaken its checked registration.
     keep_batch_size keeps the requested execution batch using padding when true;
     false uses only needed lanes. num_envs and chunk_size set execution capacity
-    and ticks per chunk. They do not change planned games.
+    and ticks per chunk; max_workers is how many matchups play at once, each in its own
+    process. None of them changes planned games.
     Invalid settings fail before writer recovery. This call does not grant
     official release qualification or publish/admit any method.
     """
@@ -1823,6 +1876,7 @@ def _run_configured_tournament(
         num_envs=num_envs,
         keep_batch_size=keep_batch_size,
         chunk_size=chunk_size,
+        max_workers=max_workers,
         _bindings=bindings,
         _system_prepared=challenger_prepared,
         _system_reference=challenger_reference,

@@ -295,11 +295,11 @@ def test_each_mode_lists_its_maps_through_one_dispatcher() -> None:
     assert ctf != tdm
     assert maps_for_task("ctf") == list_ctf_maps()
     assert maps_for_task("tdm") == list_tdm_maps()
-    with pytest.raises(ValueError, match=r"^task must be one of 'tdm', 'ctf'"):
+    with pytest.raises(ValueError, match=r"^King of the Hills is not released yet"):
         maps_for_task("koth")  # pyright: ignore[reportArgumentType]
     assert scenarios_for_task("tdm") == list_tdm_scenarios()
     assert scenarios_for_task("ctf") == ()
-    with pytest.raises(ValueError, match=r"^task must be one of 'tdm', 'ctf'"):
+    with pytest.raises(ValueError, match=r"^King of the Hills is not released yet"):
         scenarios_for_task("koth")  # pyright: ignore[reportArgumentType]
 
 
@@ -398,7 +398,7 @@ def test_one_dispatcher_builds_each_tasks_standard_config() -> None:
                 team_a_roster=_TEAM_A,
                 team_b_roster=_TEAM_B,
             )
-    with pytest.raises(ValueError, match=r"^task must be one of 'tdm', 'ctf'"):
+    with pytest.raises(ValueError, match=r"^King of the Hills is not released yet"):
         make_standard_config(
             "koth",  # pyright: ignore[reportArgumentType]
             map_id=29,

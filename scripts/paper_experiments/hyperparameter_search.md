@@ -1478,9 +1478,9 @@ built-in shaping off; weights shared across all five agents; the left spawn
 frame; validation on maps 42, 43, 44 and 46 with checkpoints chosen by point
 margin. The PPO methods also use Adam epsilon 1e-5 and 2 groups. The same
 values, with every remaining saved setting and each policy's file paths, are in
-`final_policies.csv`. The training scripts' default recipe (`recipe=default`
-in [Hydra training](../../docs/hydra.md)) applies each method's settings and seed from
-this table.
+`final_policies.csv`. Training by name (`method=happo` in
+[Hydra training](../../docs/hydra.md)) uses the settings of the
+[ten training runs](tdm_baselines/final/), not this table's.
 
 ## Our Reading
 

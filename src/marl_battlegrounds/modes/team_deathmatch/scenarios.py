@@ -1,7 +1,10 @@
 """Bind the eight packaged TDM scenarios to reproducible evaluation records.
 
 These host helpers record the approved layout, exact initial state, fixed opposing
-controller, and seed schedule. The measured endpoint is terminal Team A reward.
+controller, and seed schedule. The eight packaged scenarios intentionally keep
+the earlier ``tdm-alpha`` and ``tdm-beta`` controllers unchanged because their
+verified winning lines were found and re-checked against those exact controllers.
+The measured endpoint is terminal Team A reward.
 A win supports that endpoint; it does not by itself prove the proposed tactical
 skill was learned. The two-coordinate qualification schedule checks recording
 plumbing and is not a manuscript sampling plan.
@@ -72,7 +75,9 @@ def tdm_scenario_pressure_identity(scenario_id: int) -> ContentAddressedIdentity
     -------
     ContentAddressedIdentityV1
         Controller identifier, version, and SHA-256 digest of its complete current
-        rule descriptor. Scenarios 3, 5, and 8 use BETA; the others use ALPHA.
+        rule descriptor. Scenarios 3, 5, and 8 use ``tdm-beta``; the others use
+        ``tdm-alpha`` (kept unchanged because each scenario's verified winning
+        line was found against that exact controller).
 
     Raises
     ------

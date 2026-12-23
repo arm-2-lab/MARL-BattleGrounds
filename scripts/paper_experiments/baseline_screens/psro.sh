@@ -15,8 +15,13 @@
 set -euo pipefail
 bundle="$1"
 root="$2"
+# The search's settings and its checks: every 1.6% of the steps up to 16%, then every 4.2%.
+checks=$(python -c 'print([round(0.016 * i, 3) for i in range(1, 11)] +
+  [round(0.16 + 0.042 * i, 3) for i in range(1, 21)])' | tr -d ' ')
 for seed in 12259871 20261001 20261002; do
   python -m marl_battlegrounds.experiments.psro method=ippo recipe=default \
+    ppo.epochs=4 ppo.clip_epsilon=0.2 "validation_maps=[42,43,44,46]" \
+    "validation_fractions=${checks}" \
     total_env_steps=40108032 seed="${seed}" \
     psro.opponent_bundle="${bundle}" output_dir="${root}/seed-${seed}"
 done

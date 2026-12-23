@@ -34,10 +34,52 @@ maps), or the call fails before any game. Every entrant needs its own name.
 | --- | --- | --- |
 | `games_per_opponent` | 100 | Total games per pair over all maps and both spawn ends |
 | `maps` | Test maps 47-51 | Map IDs |
-| `num_envs` | 128 | Games at once inside one matchup; matchups run one after another |
+| `num_envs` | 128 | Games at once inside one matchup |
+| `max_workers` | 1 | Matchups at once, each in its own process on one GPU |
 | `metrics` | `"priority"` | `"none"` still gives outcomes and ratings ([Metrics](metrics.md)) |
 | `seed` | 0 | Root of the games' random numbers and of the rating resamples |
 | `output_dir`, `resume_from` | None | Save a new run, or continue a saved one |
+
+## Stop and Continue
+
+```python
+result = marl_bgs.run_tournament(
+    ["random", "tdm-alpha-v2"], maps=[47], games_per_opponent=4, max_steps=16, num_envs=4, output_dir="runs/field"
+)
+same = marl_bgs.run_tournament(resume_from=result.run_dir)  # plays only what is missing
+```
+
+A saved tournament writes its result tables after every matchup, and its run record
+every few matchups. After Ctrl-C or an error in a method, every finished matchup is kept.
+After a kill, a power loss, a cluster's stop signal or a full disk, the run continues from
+its last record and plays the later matchups again: at most about three minutes of them,
+or one longer matchup. A matchup with a language model writes the record as soon as it
+ends, so no finished matchup is paid for twice.
+
+**Watch Out:** a tournament opened while it runs shows its last record, which can be a few
+matchups old. Leave out table rows that the record does not count yet; `load_results` does.
+
+## Play Several Matchups at Once
+
+```bash
+export XLA_PYTHON_CLIENT_PREALLOCATE=false        # leave the card's memory to the workers
+export CUDA_MPS_PIPE_DIRECTORY=$HOME/.nvidia-mps  # a folder of your own on a shared machine
+nvidia-cuda-mps-control -d                        # NVIDIA's sharing service (MPS)
+python -m marl_battlegrounds tournament --config field.json --output-dir runs/field --max-workers 4
+echo quit | nvidia-cuda-mps-control               # stop the service afterward
+```
+
+One matchup leaves most of a modern GPU idle. `max_workers` plays several matchups at
+once, each in its own process on the same GPU. The number of workers changes the time,
+never a game, and it may change when you resume. Start with 4 if you have 20 GB of RAM
+free: each worker needs about 5 GB. `run_tournament` and `run_canonical_tournament` take
+it; `evaluate` does not, because it plays one matchup.
+
+**Watch Out:** workers load every entrant themselves, so enter names, saved folders, model
+files or `module:function` factories, not live objects. Language models need one worker.
+Without the sharing service the workers take turns on the card. In a notebook, set
+`XLA_PYTHON_CLIENT_PREALLOCATE` before the first JAX call. Press Ctrl-C once: each worker
+ends its matchup and the run is saved. A second Ctrl-C kills them.
 
 ## Save a Field and Reuse It
 
@@ -50,6 +92,14 @@ Save it as `field.json`, then run `run_tournament(config="field.json")` or
 `python -m marl_battlegrounds tournament --config field.json`. MARL-BGs builds the
 identities and a balanced schedule. A field also takes `rosters`, `seeds`, `metrics`,
 `score_threshold`, `max_steps`, `red_zone_depth`, `opponent_weights` and `output_dir`.
+
+To enter several runs of one method, name them, because a trained model is named by its
+method and step. The tables then show your names. In Python, pass the names and folders
+alone: `run_tournament({"mappo run 1": "runs/a/actor", "mappo run 2": "runs/b/actor"})`.
+
+```json
+{"entrants": {"mappo run 1": "runs/a/actor", "mappo run 2": "runs/b/actor"}}
+```
 
 **Watch Out:** model folders and output paths in a field file are relative to
 that file, not to where you run the command (a Python mapping uses the current

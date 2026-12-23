@@ -17,18 +17,20 @@ recovery-save interval later rose from 25 to 400 PPO updates and from 1600 to
 TrainConfig.task defaults to "tdm" and is left out of the saved config when it
 is "tdm", so saved bytes stay unchanged; a saved config without it reads back
 as "tdm"; a name that make() does not accept is refused with the accepted
-names, and "koth" is told King of the Hills arrives in v1.2.0. The Red Zone
+names, and "koth" is told King of the Hills is not released. The Red Zone
 depth defaults to the task's: a default config saves 5.0, and a "ctf" config
 resolves to 0.0, saves its task and depth and reads back equal, while a "ctf"
 depth of 5.0 or the score-threshold curriculum is refused. Learner slot
 shares are saved as slots-and-weight rows with sorted subsets and read back
-equal; one subset is fixed slots, and bad rows, slots and shares are refused.
+equal; one subset is fixed slots, and bad rows, slots and shares are refused. The 42
+settings of version 1.0.4 keep their order, with newer settings after them.
 """
 
 import json
 import os
 import subprocess
 import sys
+from dataclasses import fields
 from fractions import Fraction
 from pathlib import Path
 
@@ -246,8 +248,7 @@ def test_task_defaults_to_tdm_and_is_left_out_of_the_saved_config() -> None:
     assert config_from_dict(saved).task == "tdm"
     with pytest.raises(
         ValueError,
-        match=r"^task must be one of 'tdm', 'ctf', not 'koth' "
-        r"\(King of the Hills arrives in v1\.2\.0\)$",
+        match=r"^King of the Hills is not released yet\. It arrives in March 2027",
     ):
         TrainConfig(task="koth")  # pyright: ignore[reportArgumentType]
     assert (
@@ -267,3 +268,57 @@ def test_task_defaults_to_tdm_and_is_left_out_of_the_saved_config() -> None:
         ValueError, match="score_threshold_curriculum is Team Deathmatch"
     ):
         TrainConfig(task="ctf", score_threshold_curriculum=True)
+
+
+def test_settings_of_version_1_0_4_keep_their_places() -> None:
+    names = [item.name for item in fields(TrainConfig)]
+    assert names[:42] == [
+        "seed",
+        "method",
+        "num_envs",
+        "total_env_steps",
+        "curriculum",
+        "score_threshold_curriculum",
+        "red_zone_depth",
+        "shaping",
+        "reward",
+        "shaping_coefficient",
+        "shaping_mode",
+        "opponents",
+        "learner_slots",
+        "partners",
+        "validation_partners",
+        "validation_partner_labels",
+        "keep_past",
+        "past_capture_interval",
+        "history_capture_env_steps",
+        "pinned_opponent_share",
+        "pinned_opponent",
+        "initial_actor",
+        "ppo",
+        "qmix",
+        "pqn",
+        "metrics",
+        "recording",
+        "retain_all_actors",
+        "validation_panel",
+        "validation_opponents",
+        "slot_diagnostic_actor",
+        "validation_fractions",
+        "routine_seed_pairs",
+        "confirmation_seed_pairs",
+        "validation_maps",
+        "checkpoint_interval_updates",
+        "checkpoint_env_steps",
+        "random_diagnostic_seed_pairs",
+        "random_initialization_result",
+        "slot_diagnostic",
+        "purpose",
+        "verbose",
+    ]
+    assert set(names[42:]) == {
+        "task",
+        "validate_training_partners",
+        "validation_num_envs",
+        "validation_chunk_size",
+    }

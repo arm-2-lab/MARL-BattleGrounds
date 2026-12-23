@@ -21,6 +21,7 @@ the reused source is itself a canonical run whose pass IDs repeat the new run's.
 import copy
 import hashlib
 import json
+import os
 import re
 
 # pyright: reportPrivateUsage=false
@@ -34,7 +35,7 @@ from tests.helpers.canonical_record_fixtures import build_record_bundle
 
 import marl_battlegrounds as marl_bgs
 from marl_battlegrounds.evaluation import tournament_config as configs
-from marl_battlegrounds.evaluation._tournaments import canonical
+from marl_battlegrounds.evaluation._tournaments import canonical, workers
 
 
 def _pin(monkeypatch: pytest.MonkeyPatch, value: dict[str, Any]) -> dict[str, Any]:
@@ -808,3 +809,36 @@ def test_reuse_reads_sampling_only_from_verified_original_method_identities(
     resumed = marl_bgs.run_tournament(resume_from=result.run_dir)
     assert resumed.metadata["method_sampling"] == result.metadata["method_sampling"]
     assert saved == {path: path.read_bytes() for path in saved}
+
+
+def test_workers_resume_through_the_official_function(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = build_record_bundle(tmp_path / "inputs", max_steps=1)
+    selected = _pin(monkeypatch, {**bundle["config"], "version": 2})
+    shares: list[int] = []
+
+    def in_this_process(folders: list[Path], stop: Path) -> tuple[None, int]:
+        for folder in folders:
+            share = json.loads((folder / workers._SHARE_FILE).read_text())
+            assert share["official"]
+            shares.append(len(share["jobs"]))
+            jobs = workers.Share(frozenset(share["jobs"]), stop, os.getppid())
+            with monkeypatch.context() as patch:
+                patch.setattr(workers, "_share", jobs)
+                marl_bgs.run_canonical_tournament(
+                    resume_from=folder, **share["settings"]
+                )
+        return None, 0
+
+    monkeypatch.setattr(workers, "_run", in_this_process)
+    result = marl_bgs.run_canonical_tournament(
+        "tdm-delta",
+        config=selected,
+        output_dir=tmp_path / "out",
+        max_workers=2,
+    )
+    assert shares == [6, 6]
+    assert result.status == "complete"
+    assert result.executed_games == result.metadata["executed_this_call"] == 120
+    assert result.metadata["official_snapshot_verified"]

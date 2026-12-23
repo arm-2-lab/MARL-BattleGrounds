@@ -59,7 +59,9 @@ def _freeze_host_variables(variables: PolicyTree) -> PolicyTree:
     return jax.tree.map(snapshot, variables)
 
 
-def freeze_evaluation_method(value: System | Policy | str) -> System | Policy:
+def freeze_evaluation_method(
+    value: System | Policy | str, name: str | None = None
+) -> System | Policy:
     """Snapshot evaluation parameters without losing the original descriptor kind.
 
     Parameters
@@ -72,6 +74,8 @@ def freeze_evaluation_method(value: System | Policy | str) -> System | Policy:
         the Hugging Face cache) or a ``module:function`` factory (called once).
         Policy parameters and templates must remain numerical. Generic host
         Systems may also contain opaque provider leaves.
+    name : str or None, default=None
+        Name of the returned method. None keeps the method's own; value never changes.
 
     Returns
     -------
@@ -108,6 +112,7 @@ def freeze_evaluation_method(value: System | Policy | str) -> System | Policy:
         raise TypeError(
             "evaluation methods must be Systems, Policies or method references"
         )
+    name = value.name if name is None else name
     transform = (
         _freeze_host_variables
         if isinstance(value, System)
@@ -118,11 +123,14 @@ def freeze_evaluation_method(value: System | Policy | str) -> System | Policy:
     if isinstance(value, Policy):
         return replace(
             value,
+            name=name,
             variables=transform(value.variables),
             initial_carry=transform(value.initial_carry),
         )
     variables = transform(value.variables)
-    result = replace(value, variables=variables, components=deepcopy(value.components))
+    result = replace(
+        value, name=name, variables=variables, components=deepcopy(value.components)
+    )
     if value._policies:
         entries = tuple(
             replace(

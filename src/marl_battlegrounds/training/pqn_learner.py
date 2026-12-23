@@ -36,7 +36,6 @@ from jax import Array
 
 from marl_battlegrounds._task_settings import TaskName
 from marl_battlegrounds.baselines.actions import (
-    NUM_ACTIONS,
     categorical_action_mask,
     encode_actions,
     mirror_action_indices,
@@ -119,6 +118,7 @@ from marl_battlegrounds.training.learner import (
     _cond,  # pyright: ignore[reportPrivateUsage]
     _finite,  # pyright: ignore[reportPrivateUsage]
     _summary,  # pyright: ignore[reportPrivateUsage]
+    team_actions_legal,
 )
 from marl_battlegrounds.training.opponents import (
     OpponentHistory,
@@ -1095,20 +1095,6 @@ def _boundary_valid(
     )
 
 
-def _behavior_valid(rollout: TrainingRollout) -> Array:
-    """Check that every real Team A action is a legal categorical choice."""
-    rows = rollout.transitions
-    native = ActorAction(*(head[..., :TEAM_SLOTS] for head in rows.actions))
-    indices = encode_actions(native)
-    in_range = (indices >= 0) & (indices < NUM_ACTIONS)
-    legal = jnp.take_along_axis(
-        categorical_action_mask(rows.action_mask),
-        jnp.clip(indices, 0, NUM_ACTIONS - 1)[..., None],
-        axis=-1,
-    )[..., 0]
-    return jnp.all(jnp.where(rows.valid[..., None], in_range & legal, True))
-
-
 def _sequence_valid(rows: PQNRow, learning: Array) -> Array:
     """Check a window's real rows follow one another in each game's order.
 
@@ -1565,7 +1551,7 @@ def update_pqn_learner(
         ~_finite(rollout.transitions),
         LEARNER_ERROR_NONFINITE_BATCH,
         jnp.where(
-            ~_behavior_valid(rollout),
+            ~team_actions_legal(rollout),
             LEARNER_ERROR_ACTION,
             jnp.where(
                 _sequence_valid(window_rows, learning),

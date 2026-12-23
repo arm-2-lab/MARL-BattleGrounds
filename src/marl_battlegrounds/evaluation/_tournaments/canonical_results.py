@@ -94,6 +94,7 @@ def _saved_qualification(
         or budget["protocol_compliant"] != decision["protocol_compliant"]
     ):
         raise ValueError("Saved tournament qualification differs from its budget")
+    checked: set[bytes] = set()
     for details in copies:
         if (
             "official_snapshot_verified" in details
@@ -107,6 +108,10 @@ def _saved_qualification(
         if declared is None:
             continue
         try:
+            encoded = canonical_json(declared)
+            if encoded in checked:
+                continue
+            checked.add(encoded)
             declared = load_tournament_config(declared, official=False)
             scientific = {
                 key: value

@@ -50,7 +50,9 @@ from marl_battlegrounds._task_settings import (
     DEFAULT_SCORE_THRESHOLDS,
     TASK_MODES,
     TaskName,
+    check_mode_released,
     check_task_name,
+    released_task_names,
 )
 from marl_battlegrounds.core import env as core
 from marl_battlegrounds.core.config import (
@@ -130,6 +132,7 @@ from marl_battlegrounds.evaluation.policy_execution import (
     apply_policy_batch,
     initial_policy_carry,
     select_policy_carry,
+    without_deprecated_policy_warnings,
 )
 from marl_battlegrounds.evaluation.recording_identity import (
     normalize_system_registration,
@@ -1104,15 +1107,19 @@ def _played_task(specs: Sequence[EpisodeSpec]) -> TaskName:
 
     specs is a nonempty EpisodeSpec sequence. Every config must be in one
     task's mode: Team Deathmatch ("tdm") or Capture the Flag ("ctf"). Raise
-    ValueError for a neutral or King of the Hills config ("evaluation plays
+    ValueError for a mode that is not released yet (check_mode_released), for a
+    neutral or King of the Hills config ("evaluation plays
     only 'tdm' and 'ctf' configs, not task_mode 0") and for a schedule that
     mixes the two modes. Host-only; reads each config's task_mode int.
     """
     modes = {int(spec.env_config.task_mode) for spec in specs}
+    for mode in sorted(modes):
+        check_mode_released(mode)
     tasks = {task_for_mode(mode) for mode in modes}
     if None in tasks:
         raise ValueError(
-            "evaluation plays only 'tdm' and 'ctf' configs, "
+            f"evaluation plays only {' and '.join(map(repr, released_task_names()))} "
+            "configs, "
             f"not task_mode {min(m for m in modes if task_for_mode(m) is None)}"
         )
     if len(tasks) > 1:
@@ -1707,6 +1714,8 @@ def _run_evaluation(
                 writer.mark_pass_result(
                     "complete", schedule_digest=str(metadata["schedule_digest"])
                 )
+            if writer is not None and writer._waiting:
+                return EvaluationResult({}, {}, (), metadata, tuple(sorted(previous)))
             return EvaluationResult(
                 {},
                 {},
@@ -1728,6 +1737,9 @@ def _run_evaluation(
             if resource_scopes
             else None
         )
+        if writer is not None:
+            writer._evidence_watches = evidence is not None
+            cleanup.callback(setattr, writer, "_evidence_watches", False)
         if evidence is not None:
             cleanup.enter_context(evidence.scope())
         for scope in resource_scopes:
@@ -2083,7 +2095,8 @@ def _run_evaluation(
         if evidence is not None:
             evidence.flush()
         if writer is not None:
-            writer.flush()
+            if evidence is not None or contract is None:
+                writer._save()
             if evidence is not None:
                 evidence.completed(writer.completed_episode_ids)
             if contract is not None:
@@ -2093,6 +2106,16 @@ def _run_evaluation(
         if writer is not None and writer.host_evidence:
             metadata["host_evidence"] = writer.host_evidence
         metadata["completion_order"] = list(results)
+        if writer is not None and writer._waiting:
+            # A tournament reads its files once, at the end. The record on disk may
+            # still be older than this pass.
+            return EvaluationResult(
+                {},
+                {},
+                tuple(results[value] for value in sorted(results)),
+                metadata,
+                tuple(sorted(previous | results.keys())),
+            )
         return EvaluationResult(
             priority.columns(spec_by_id, identity, config_ids),
             full.columns(spec_by_id, identity, config_ids),
@@ -2110,7 +2133,7 @@ def _run_evaluation(
 
 
 def evaluate_scenarios(
-    system: str | System | Policy = "tdm-alpha",
+    system: str | System | Policy = "tdm-alpha-v2",
     scenario_ids: Sequence[int] = (1,),
     *,
     opponent: str | System | Policy | None = None,
@@ -2126,7 +2149,7 @@ def evaluate_scenarios(
 
     Parameters
     ----------
-    system : str or System or Policy, default='tdm-alpha'
+    system : str or System or Policy, default='tdm-alpha-v2'
         Team A method. Strings use load_method: a built-in policy, saved actor
         directory or trusted module:function factory. Live methods keep their
         normal information limits; caller-owned external sessions stay open.
@@ -2216,16 +2239,15 @@ def evaluate_scenarios(
         challenger = load_method(system) if isinstance(system, str) else system
         opponents: list[System | Policy] = []
         for identifier in scenario_ids:
-            reference = (
-                opponent
-                if opponent is not None
-                else (
-                    "tdm-beta" if identifier in TDM_BETA_SCENARIO_IDS else "tdm-alpha"
+            if opponent is None:
+                # Each scenario keeps the opponent that its winning line was found on.
+                own = "tdm-beta" if identifier in TDM_BETA_SCENARIO_IDS else "tdm-alpha"
+                with without_deprecated_policy_warnings():
+                    opponents.append(load_method(own))
+            else:
+                opponents.append(
+                    load_method(opponent) if isinstance(opponent, str) else opponent
                 )
-            )
-            opponents.append(
-                load_method(reference) if isinstance(reference, str) else reference
-            )
     options: dict[str, Any] = {}
     if seed is not None:
         options["seed"] = seed
@@ -2679,7 +2701,7 @@ def evaluate(
 
     >>> import marl_battlegrounds as marl_bgs
     >>> result = marl_bgs.evaluate(
-    ...     "random", "tdm-alpha", num_episodes=2, maps=[47],
+    ...     "random", "tdm-alpha-v2", num_episodes=2, maps=[47],
     ...     num_envs=2, max_steps=16, red_zone_depth=6.0,
     ... )
     >>> result.metadata["evaluation_contract"]["options"]["red_zone_depth"]

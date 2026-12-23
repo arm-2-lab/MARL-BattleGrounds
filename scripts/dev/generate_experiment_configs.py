@@ -3,14 +3,9 @@
 Run ``python scripts/dev/generate_experiment_configs.py`` from the checkout, or add
 ``--check`` to reject drift without writing. Requires the hydra extra. Only packaged
 YAML changes. This tool starts no numerical backend or training; software_check values
-exercise wiring and are not paper hyperparameters. The default recipe holds the settings
-of each method's tournament policy run (HAPPO and TarMAC, which have none yet, take
-recurrent MAPPO's, reward included; HAPPO adds one actor per class and TarMAC its
-messages, in the paper's two rounds)
-(SELECTED_RECIPES;
-scripts/paper_experiments/hyperparameter_search.md, Final Policies): its seed, learner
-settings, games, reward and 250,675,200-transition budget, and the search's training and
-validation settings. The dataclass defaults are unchanged.
+exercise wiring and are not paper hyperparameters. The default recipe of each method is
+its entry in marl_battlegrounds.training.tuned_recipes, which training.tuned_config also
+reads. The dataclass defaults are unchanged.
 """
 
 from __future__ import annotations
@@ -35,193 +30,11 @@ from marl_battlegrounds.baselines.config import (
 from marl_battlegrounds.baselines.methods import TRAINING_METHODS, method_settings_field
 from marl_battlegrounds.training.config import TrainConfig
 from marl_battlegrounds.training.psro import train_psro
+from marl_battlegrounds.training.tuned_recipes import TUNED_RECIPES
 
 ROOT = (
     Path(__file__).resolve().parents[2] / "src/marl_battlegrounds/experiments/configs"
 )
-_PPO_SELECTED = {
-    "actor_lr": 0.0001,
-    "critic_lr": 0.00025,
-    "rollout_length": 32,
-    "epochs": 4,
-    "minibatches": 2,
-    "groups": 2,
-    "gamma": 0.999,
-    "gae_lambda": 0.95,
-    "clip_epsilon": 0.2,
-    "entropy_coefficient": 0.01,
-    "value_coefficient": 0.5,
-    "max_grad_norm": 0.5,
-    "adam_epsilon": 1e-05,
-    "input_scale": 0.01,
-    "value_normalization": True,
-}
-_PER_AGENT_REWARD = "marl_battlegrounds.training.reward_recipes:combat_support_reward"
-_TEAM_REWARD = "marl_battlegrounds.training.reward_recipes:combat_support_team_reward"
-# Training and validation settings shared by every tournament policy run. Each
-# ran 250,675,200 transitions: 40,108,032 with routine checks every 10%, then
-# a continuation with 20 checks, one every 5% of the added budget. As shares of
-# the whole budget those are 0.016 to 0.16 in steps of 0.016, then 0.202 to 1.0
-# in steps of 0.042 (30 checks). The six fixed recurrent MAPPO training models
-# and the pooled 250M validation model are not packaged, so the opponents and
-# the validation panel keep the API defaults.
-_TOURNAMENT_PROTOCOL: dict[str, Any] = {
-    "total_env_steps": 250675200,
-    "keep_past": 12,
-    "past_capture_interval": 1376256,
-    "validation_maps": [42, 43, 44, 46],
-    "validation_fractions": [
-        *(round(0.016 * i, 3) for i in range(1, 11)),
-        *(round(0.16 + 0.042 * i, 3) for i in range(1, 21)),
-    ],
-    "routine_seed_pairs": 4,
-    "confirmation_seed_pairs": 8,
-    "retain_all_actors": True,
-}
-# The settings of each method's tournament policy run, with its seed
-# (scripts/paper_experiments/hyperparameter_search.md, Final Policies). recipe=default
-# applies them over the dataclass defaults; every value is that run's saved
-# one, including its recovery-save interval (25 PPO updates, 1600 QMIX and
-# PQN-VDN optimizer steps). These presets export an actor at every save, so
-# pinning it keeps them exporting one at least every 5 million steps, as the
-# tournament rules ask (every 409,600 steps for PPO, 819,200 for QMIX and
-# 3,276,800 for PQN-VDN), whatever the TrainConfig default. For QMIX that
-# run's recipe differs from the method's final recipe
-# (target copies every 128 updates instead of reward scale 10).
-SELECTED_RECIPES: dict[str, dict[str, Any]] = {
-    "mappo": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 25,
-        "seed": 20261002,
-        "num_envs": 512,
-        "reward": _PER_AGENT_REWARD,
-        "ppo": _PPO_SELECTED,
-    },
-    "ippo": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 25,
-        "seed": 20261001,
-        "num_envs": 512,
-        "reward": _PER_AGENT_REWARD,
-        "ppo": _PPO_SELECTED,
-    },
-    "ff_mappo": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 25,
-        "seed": 12259871,
-        "num_envs": 512,
-        "reward": _TEAM_REWARD,
-        "ppo": {**_PPO_SELECTED, "actor_lr": 0.0003},
-    },
-    "ff_ippo": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 25,
-        "seed": 20261001,
-        "num_envs": 512,
-        "reward": _PER_AGENT_REWARD,
-        "ppo": _PPO_SELECTED,
-    },
-    # HAPPO has no tournament run yet, so it reuses recurrent MAPPO's recipe,
-    # seed and reward without tuning of its own, with one actor per class.
-    "happo": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 25,
-        "seed": 20261002,
-        "num_envs": 512,
-        "reward": _PER_AGENT_REWARD,
-        "ppo": {**_PPO_SELECTED, "parameter_sharing": "class"},
-    },
-    # TarMAC has no tournament run yet, so it reuses recurrent MAPPO's recipe,
-    # seed and reward without tuning of its own: messages, in the paper's two
-    # rounds, are the only change.
-    "tarmac": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 25,
-        "seed": 20261002,
-        "num_envs": 512,
-        "reward": _PER_AGENT_REWARD,
-        "ppo": {**_PPO_SELECTED, "message_rounds": 2},
-    },
-    "qmix": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 1600,
-        "seed": 12259871,
-        "num_envs": 768,
-        "reward": _TEAM_REWARD,
-        "qmix": {
-            "rollout_length": 32,
-            "buffer_size": 172,
-            "min_buffer_size": 32,
-            "sample_sequence_length": 20,
-            "sample_batch_size": 128,
-            "epochs": 48,
-            "q_lr": 0.0001,
-            "hard_update": True,
-            "update_period": 128,
-            "tau": 0.01,
-            "gamma": 0.99,
-            "eps_min": 0.05,
-            "eps_decay": 2000000,
-            "input_scale": 0.01,
-            "reward_scale": 1.0,
-        },
-    },
-    "pqn_vdn": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 1600,
-        "seed": 12259871,
-        "num_envs": 768,
-        "reward": _TEAM_REWARD,
-        "pqn": {
-            "rollout_length": 128,
-            "memory_window": 4,
-            "epochs": 4,
-            "num_minibatches": 12,
-            "q_lr": 0.00025,
-            "lr_linear_decay": True,
-            "max_grad_norm": 1.0,
-            "gamma": 0.99,
-            "td_lambda": 0.85,
-            "eps_start": 1.0,
-            "eps_finish": 0.01,
-            # The tournament run explored over 5% of its 40M run's 407 planned
-            # learning blocks (20.35 blocks, about 2M transitions); this is the
-            # share of a 250M run's 2,549 blocks that gives the same span.
-            "eps_decay_fraction": 0.00798352295017654,
-            "input_scale": 1.0,
-            "reward_scale": 10.0,
-            "normalization": "batch_norm",
-        },
-    },
-    # PQN-IQL has no tournament run yet, so it reuses PQN-VDN's schedule and
-    # seed with per-agent rewards and LayerNorm on the input and hidden layers.
-    "pqn_iql": {
-        **_TOURNAMENT_PROTOCOL,
-        "checkpoint_interval_updates": 1600,
-        "seed": 12259871,
-        "num_envs": 768,
-        "reward": _PER_AGENT_REWARD,
-        "pqn": {
-            "rollout_length": 128,
-            "memory_window": 4,
-            "epochs": 4,
-            "num_minibatches": 12,
-            "q_lr": 0.00025,
-            "lr_linear_decay": True,
-            "max_grad_norm": 1.0,
-            "gamma": 0.99,
-            "td_lambda": 0.85,
-            "eps_start": 1.0,
-            "eps_finish": 0.01,
-            "eps_decay_fraction": 0.00798352295017654,
-            "input_scale": 1.0,
-            "reward_scale": 10.0,
-            "normalization": "all_layer_norm",
-        },
-    },
-}
-
-
 # The Season 0 field in rank order: the six tournament actors (relative to models_dir,
 # the hyperparameter-search root; scripts/paper_experiments/hyperparameter_search.md,
 # "The six tournament policies") and the three scripted systems, then Random as a
@@ -508,9 +321,10 @@ def presets() -> dict[str, dict[str, Any]]:
             "opponent_pool": {
                 "self": 0.6,
                 "past": 0.2,
-                "tdm-alpha": 1 / 15,
-                "tdm-beta": 1 / 15,
-                "tdm-gamma": 1 / 15,
+                "tdm-alpha-v2": 0.05,
+                "tdm-beta-v2": 0.05,
+                "tdm-gamma-v2": 0.05,
+                "tdm-delta": 0.05,
             }
         },
         "curriculum_preset/none.yaml": {},
@@ -563,7 +377,7 @@ def presets() -> dict[str, dict[str, Any]]:
     result["evaluate.yaml"] = {
         "defaults": ["_self_", {"evaluation": "default"}, {"resources": "inherit"}],
         "checkpoint": "???",
-        "opponent": "tdm-alpha",
+        "opponent": "tdm-alpha-v2",
         "preview": False,
         "name": "evaluation",
         "hydra": evaluation_hydra,
@@ -928,7 +742,7 @@ def presets() -> dict[str, dict[str, Any]]:
             # agent-specific state choice; centralized critics do.
             del result[f"method/{method}.yaml"]["ppo"]["agent_specific_state"]
         result[f"recipe_settings/default_{method}.yaml"] = deepcopy(
-            SELECTED_RECIPES[method]
+            dict(TUNED_RECIPES[method])
         )
         software: dict[str, Any] = {
             "seed": 710,

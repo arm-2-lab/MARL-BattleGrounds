@@ -1,5 +1,10 @@
 """Choose TDM-GAMMA actions: BETA plus spawn search, Trap holds and Trap order.
 
+Deprecated for new work: do not choose ``"tdm-gamma"`` for new experiments. Use
+``"tdm-gamma-v2"`` instead (or one of ``"tdm-alpha-v2"``, ``"tdm-beta-v2"`` and
+``"tdm-delta"`` in ``fast_bots.py``), which find their way around obstacles
+better. ``"tdm-gamma"`` remains unchanged only to reproduce earlier experiments.
+
 GAMMA plays exactly like BETA except for three rules:
 
 1. Search. With no enemy in view, Warriors, Mages, Hunters and Rogues walk to
@@ -522,6 +527,11 @@ def reactive_tdm_gamma_policy(
 
     Notes
     -----
+    Deprecated for new work: prefer ``policy("tdm-gamma-v2")`` (or
+    ``"tdm-alpha-v2"``, ``"tdm-beta-v2"``, ``"tdm-delta"``), which find their
+    way around obstacles better. ``"tdm-gamma"`` stays unchanged only to
+    reproduce earlier experiments.
+
     The body re-expresses ALPHA's rules and BETA's Rogue override in one pass
     so the three GAMMA rules can reach every class; everything else keeps
     ALPHA/BETA's thresholds, tie-breaks and steering. Every choice is

@@ -1,9 +1,35 @@
+# The encoder and decoder follow uoe-agents/LIAM, under the following MIT terms.
+# See docs/method_sources.md in the source repository for source identities
+# and deliberate changes.
+#
+# MIT License
+#
+# Copyright (c) 2021 Autonomous Agents Research Group (University of Edinburgh)
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
 """Shared PyTorch-compatible neural layers for agent-modeling baselines.
 
 ``Linear``, ``LSTMCell``, and ``GRUCell`` implement PyTorch's gate equations,
 two biases per gate, and uniform ``[-1/sqrt(fan_in), 1/sqrt(fan_in)]`` default
 initialization. ``RecurrentEncoder`` and ``Decoder`` match the encoder-decoder
-architecture reused by MIX (from ``uoe-agents/LIAM``, MIT License).
+architecture that MIX reuses from ``uoe-agents/LIAM`` at commit ``8545b9e4``
+(MIT License).
 
 This module has no imports from ``marl_battlegrounds.core``.
 """

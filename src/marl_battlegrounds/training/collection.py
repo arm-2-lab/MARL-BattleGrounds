@@ -80,6 +80,7 @@ from marl_battlegrounds.evaluation.policy_execution import (
     _initial_memory,
     _initialization_keys,
     _member_keys,
+    _SystemExecution,
     _validate_adapter_roster,
     init_systems,
     pool,
@@ -398,6 +399,8 @@ class TrainingCollection:
     binding contract. host_partners holds separate full-batch A/B memories.
     Named opponents control their whole team; only native self/past/permanent
     actor copies use the mirrored learner slots and a separate partner draw.
+    pinned_execution describes the pinned opponent as declared, before a host adapter or
+    oracle wrapper replaces it in pinned_system; a continued run checks its team size.
     task is the run's mode name, "tdm" by default; training_state_schema
     follows from it and sets the encoded training-state width.
     current_action_oracle is "off" (the default, the unchanged step) or a key
@@ -444,6 +447,7 @@ class TrainingCollection:
     host_partners: tuple[HostOpponent, HostOpponent] | None = None
     partner_trace_rows: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
     pinned_system: System | None = None
+    pinned_execution: _SystemExecution | None = None
     reward_component_keys: tuple[str, ...] = ()
     task: TaskName = "tdm"
     current_action_oracle: str = "off"
@@ -527,20 +531,25 @@ def _team_layouts(memory: Tree, pinned: bool) -> tuple[Array, Array]:
     return memory.team_a.choice, native.choice
 
 
+def _playing_stages(schedule: TrainingSchedule) -> range:
+    """Return the rows of the stages this schedule still plays.
+
+    A child run's tables also keep its ancestors' finished stages, before these.
+    """
+    offset = schedule.arrays.distribution_offset
+    first = 0 if offset is None else int(offset)
+    return range(first, first + int(schedule.arrays.stage_count))
+
+
 def _stage_active_masks(schedule: TrainingSchedule) -> np.ndarray:
-    """Read both declared roster masks for every preserved distribution."""
-    stages = int(
-        schedule.arrays.stage_count
-        if schedule.arrays.distribution_count is None
-        else schedule.arrays.distribution_count
-    )
+    """Read both teams' declared roster masks for every stage still to play."""
     roster = schedule.arrays.roster_class_ids
     return np.stack(
         [
             (np.asarray(roster[stage]).reshape(2, 5) != 0)
             if roster is not None and np.any(np.asarray(roster[stage]))
             else np.tile(np.arange(5) < int(schedule.arrays.team_sizes[stage]), (2, 1))
-            for stage in range(stages)
+            for stage in _playing_stages(schedule)
         ]
     )
 
@@ -1409,6 +1418,8 @@ def _begin_training_segment(  # pyright: ignore[reportUnusedFunction]
     ValueError
         Parent validation fails, the declaration describes another boundary,
         a history change drops a pending request, or child accounting is invalid.
+        A child stage has a team size that an independent_policies opponent or a
+        fixed partner cannot fill, or no active learner slot.
 
     Notes
     -----
@@ -1509,6 +1520,10 @@ def _begin_training_segment(  # pyright: ignore[reportUnusedFunction]
     if collection.learner_slots is not None:
         for member in collection.partner_systems:
             _check_partner_rosters(member, schedule, collection.learner_slots)
+    for system in collection.opponent_systems:
+        _check_opponent_rosters(_execution(system), schedule)
+    if collection.pinned_execution is not None:
+        _check_opponent_rosters(collection.pinned_execution, schedule)
     history = carry.history
     if not same_history:
         old_active = (
@@ -1852,27 +1867,24 @@ def change_training_reward(
     ), changed
 
 
-def _check_opponent_rosters(system: System, schedule: TrainingSchedule) -> None:
-    """Require independent Policy lists to cover every declared Team B roster."""
-    if system._policies and not system._shared:
-        stages = int(
-            schedule.arrays.stage_count
-            if schedule.arrays.distribution_count is None
-            else schedule.arrays.distribution_count
-        )
+def _check_opponent_rosters(
+    method: _SystemExecution, schedule: TrainingSchedule
+) -> None:
+    """Require independent Policy lists to fill Team B in every stage still to play."""
+    if method.policies and not method.shared:
         sizes: set[int] = set()
         explicit = schedule.arrays.roster_class_ids
-        for stage in range(stages):
+        for stage in _playing_stages(schedule):
             row = None if explicit is None else np.asarray(explicit[stage])
             sizes.add(
                 int(schedule.arrays.team_sizes[stage])
                 if row is None or not np.any(row)
                 else int(np.count_nonzero(row[5:]))
             )
-        if sizes != {len(system._policies)}:
+        if sizes != {len(method.policies)}:
             raise ValueError(
-                "An independent_policies pinned opponent needs every Team B "
-                f"roster size to equal its {len(system._policies)} Policies; "
+                "An independent_policies opponent needs every Team B "
+                f"roster size to equal its {len(method.policies)} Policies; "
                 f"the schedule uses {sorted(sizes)}"
             )
 
@@ -1922,7 +1934,7 @@ def _prepare_opponent_member(
     )
     system = shared_policy(method) if isinstance(method, Policy) else method
     if team_index is not None:
-        _check_opponent_rosters(system, schedule)
+        _check_opponent_rosters(_execution(system), schedule)
     registration = normalize_system_registration(
         system, phase="validation", frozen=True
     )[1]
@@ -2299,6 +2311,7 @@ def init_training_collection(
     host: HostOpponent | None = None
     pinned_values: Tree = ()
     pinned_system: System | None = None
+    pinned_execution: _SystemExecution | None = None
     if pinned_opponent is not None:
         if not generic and not pinned_opponent_share > 0:
             raise ValueError("A pinned opponent needs a positive pinned_opponent_share")
@@ -2310,7 +2323,8 @@ def init_training_collection(
         )
         frozen = method if generic else freeze_evaluation_method(method)
         system = shared_policy(frozen) if isinstance(frozen, Policy) else frozen
-        _check_opponent_rosters(system, schedule)
+        pinned_execution = _execution(system)
+        _check_opponent_rosters(pinned_execution, schedule)
         registration = (
             policy_description(
                 frozen, frozen.variables, frozen.initial_carry, include_digests=True
@@ -2588,6 +2602,7 @@ def init_training_collection(
         partner_systems=tuple(partner_systems),
         host_partners=host_partners,
         pinned_system=pinned_system,
+        pinned_execution=pinned_execution,
         task=task,
         current_action_oracle=current_action_oracle,
     )

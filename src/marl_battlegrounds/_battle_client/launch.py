@@ -282,7 +282,11 @@ def battle_client(
         Supply exactly one. Packaged maps are 0 through 51; fixed scenarios are
         1 through 8. There is no silently chosen map.
     team_a, team_b : controller or ordered sequence
-        Manual, a built-in name, checkpoint folder, portable model file, released
+        Manual, a built-in name (recommended for new play: ``"tdm-alpha-v2"``,
+        ``"tdm-beta-v2"``, ``"tdm-gamma-v2"``, ``"tdm-delta"`` or ``"random"``;
+        ``"tdm-alpha"``, ``"tdm-beta"`` and ``"tdm-gamma"`` are deprecated for
+        new work and kept only to reproduce earlier experiments and the
+        packaged scenarios), checkpoint folder, portable model file, released
         model name (for example ``"MARL-BattleGrounds/tdm-season-0-qmix@final"``,
         downloaded once into Hugging Face's cache) or its ``hf://`` address,
         trusted module:function factory, or a live Policy/System; a list assigns

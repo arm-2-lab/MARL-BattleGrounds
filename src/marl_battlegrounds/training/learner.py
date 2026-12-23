@@ -76,6 +76,9 @@ from marl_battlegrounds.baselines.ppo import (
 )
 from marl_battlegrounds.core.types import (
     AGENT_FEATURE_CLASS_ID,
+    NUM_MOVE_ACTIONS,
+    NUM_TARGET_ACTIONS,
+    NUM_ULTIMATE_ACTIONS,
     TASK_MODE_OUTCOME_DRAW,
     TASK_MODE_OUTCOME_TEAM_A_WIN,
     TASK_MODE_OUTCOME_TEAM_B_WIN,
@@ -1332,6 +1335,52 @@ def _behavior_valid(rollout: TrainingRollout) -> Array:
             True,
         )
     )
+
+
+def team_actions_legal(rollout: TrainingRollout) -> Array:
+    """Check that every real Team A action the learner chose is a legal choice.
+
+    Parameters
+    ----------
+    rollout : TrainingRollout
+        One collected chunk of C rows and B games. Its transitions hold both teams'
+        submitted actions, (C, B, 10), and Team A's masks, (C, B, 5, ...).
+
+    Returns
+    -------
+    Array
+        One bool, shape (). With fixed teammates (learner_active is not None) only
+        the learner's own active slots count, because a teammate's choice trains
+        nothing. Without them all five slots do. Padding rows, where valid is False,
+        never count; a game that restarts inside the chunk goes on counting.
+
+    Raises
+    ------
+    TypeError, ValueError
+        The action or mask arrays do not have the shapes above or are not integer
+        actions and boolean masks.
+
+    Notes
+    -----
+    QMIX, PQN-VDN and PQN-IQL use it; PPO also checks its saved choices. Pure JAX.
+    """
+    rows = rollout.transitions
+    native = ActorAction(*(head[..., :5] for head in rows.actions))
+    indices = encode_actions(native)
+    # Each head by itself: a head out of range can still encode to a legal index.
+    in_range = jnp.ones(indices.shape, jnp.bool_)
+    sizes = (NUM_MOVE_ACTIONS, NUM_TARGET_ACTIONS, NUM_ULTIMATE_ACTIONS)
+    for head, size in zip(native, sizes, strict=True):
+        in_range &= (head >= 0) & (head < size)
+    legal = jnp.take_along_axis(
+        categorical_action_mask(rows.action_mask),
+        jnp.clip(indices, 0, NUM_ACTIONS - 1)[..., None],
+        axis=-1,
+    )[..., 0]
+    checked = rows.valid[..., None]
+    if rows.learner_active is not None:
+        checked = checked & rows.active & rows.learner_active
+    return jnp.all(jnp.where(checked, in_range & legal, True))
 
 
 def _source_rows(carry: TrainingCarry) -> int:

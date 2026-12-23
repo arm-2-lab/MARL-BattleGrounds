@@ -16,7 +16,8 @@ otherwise turn on a shared per-user cache, and a test must neither write into
 the user's cache nor reuse programs another run compiled. Tests that declare a
 cache folder still turn it on for their own workers. It also clears inherited
 HTTP(S) proxy variables before every test so offline loopback tests never route
-through an external proxy.
+through an external proxy. It lets the tests and every process they start play the two
+game modes that are not released yet; test_unreleased_modes.py turns that off again.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from types import ModuleType
 import pytest
 
 os.environ.setdefault("JAX_ENABLE_COMPILATION_CACHE", "false")
+os.environ.setdefault("_MARL_BGS_TEST_UNRELEASED_MODES", "1")
 
 
 def _find_malloc_trim() -> Callable[[int], int] | None:

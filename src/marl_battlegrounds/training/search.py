@@ -558,18 +558,25 @@ def prepare_search(
 
 def _initialize(root: Path) -> None:
     """Create package-owned direct panels on CPU before their hashes are frozen."""
+    from marl_battlegrounds.evaluation.policy_execution import (
+        without_deprecated_policy_warnings,
+    )
     from marl_battlegrounds.training.validation import create_panel
 
     atomic_json(root / "declaration.json", declaration())
-    for name, roots in _ROOTS.items():
-        selection_roots = (
-            (roots[0] + 10, roots[0] + 11) if name in ("alpha", "beta") else roots
-        )
-        create_panel(
-            opponents=("tdm-beta" if name == "beta" else "tdm-alpha",),
-            output_dir=root / "panels" / name,
-            roots={"routine": selection_roots[0], "confirmation": selection_roots[1]},
-        )
+    with without_deprecated_policy_warnings():
+        for name, roots in _ROOTS.items():
+            selection_roots = (
+                (roots[0] + 10, roots[0] + 11) if name in ("alpha", "beta") else roots
+            )
+            create_panel(
+                opponents=("tdm-beta" if name == "beta" else "tdm-alpha",),
+                output_dir=root / "panels" / name,
+                roots={
+                    "routine": selection_roots[0],
+                    "confirmation": selection_roots[1],
+                },
+            )
 
 
 def verify_package(root: Path, *, full: bool = True) -> Record:

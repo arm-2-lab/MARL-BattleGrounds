@@ -58,6 +58,7 @@ import csv
 import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -830,7 +831,8 @@ def train_psro(
     if share:
         saved["uniform_share"] = share
     settings_path = output_dir / "settings.json"
-    if settings_path.exists():
+    resuming = settings_path.exists()
+    if resuming:
         if json.loads(settings_path.read_text(encoding="utf-8")) != saved:
             raise ValueError(
                 f"{output_dir} was started with other settings; use a new output_dir"
@@ -843,7 +845,12 @@ def train_psro(
     def method(reference: str) -> System | Policy:
         """Load a member once per process and reuse it for every game."""
         if reference not in loaded:
-            loaded[reference] = marl_bgs.load_method(reference)
+            from marl_battlegrounds.evaluation.policy_execution import (
+                without_deprecated_policy_warnings,
+            )
+
+            with without_deprecated_policy_warnings() if resuming else nullcontext():
+                loaded[reference] = marl_bgs.load_method(reference)
         return loaded[reference]
 
     payoff_path, rounds_path = output_dir / "payoff.csv", output_dir / "rounds.json"

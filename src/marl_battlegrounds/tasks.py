@@ -46,6 +46,7 @@ from marl_battlegrounds._task_settings import (
     DEFAULT_SCORE_THRESHOLDS,
     DEFAULT_TDM_SCORE_THRESHOLD,
     TaskName,
+    check_mode_released,
     check_task_name,
 )
 from marl_battlegrounds._task_settings import (
@@ -204,8 +205,10 @@ def list_ctf_maps() -> tuple[TDMMapInfo, ...]:
     Notes
     -----
     Reads Capture the Flag's own cached, validated package manifest; package
-    errors propagate.
+    errors propagate. Raises ValueError until the mode is released
+    (check_mode_released).
     """
+    check_mode_released(TASK_MODES["ctf"])
     return ctf_assets.asset_manifest().maps
 
 
@@ -226,7 +229,7 @@ def maps_for_task(task: TaskName) -> tuple[TDMMapInfo, ...]:
     Raises
     ------
     ValueError
-        task is not a supported task name.
+        task is not a supported task name, or its mode is not released yet.
 
     Notes
     -----
@@ -260,12 +263,14 @@ def check_config_task(
     ValueError
         The mode is not the task's, for example "env_config has task_mode 3,
         which task 'tdm' does not play; pass task='ctf'". The last clause
-        names the task that plays the mode, when one does.
+        names the task that plays the mode, when one does. A mode that is not
+        released yet is refused first (check_mode_released).
 
     Notes
     -----
     The one rule for make, evaluate and evaluate_episodes. Host-only.
     """
+    check_mode_released(config_task_mode)
     if config_task_mode == TASK_MODES[task] or (neutral and config_task_mode == 0):
         return
     other = task_for_mode(config_task_mode)
@@ -311,7 +316,7 @@ def scenarios_for_task(task: TaskName) -> tuple[TDMScenarioInfo, ...]:
     Raises
     ------
     ValueError
-        task is not a supported task name.
+        task is not a supported task name, or its mode is not released yet.
 
     Notes
     -----
@@ -460,6 +465,9 @@ def _validate_config_choices(
         if identity in checked:
             continue
         checked.add(identity)
+        # Core's own check refuses a mode that is not an integer.
+        if source.task_mode.dtype.kind in "iu":
+            check_mode_released(int(source.task_mode))
         # Core requires Python scalars and JAX vectors. CPU vectors let its host
         # checks read values without sending each batch row back from the GPU.
         # A caller may capture a concrete config in a compiled reset closure.
@@ -535,7 +543,8 @@ def prepare_exact_env_config(
     TypeError
         A config type or dtype fails the setup or Core contract.
     ValueError
-        The batch size, a leaf shape or a Core value is invalid.
+        The batch size, a leaf shape or a Core value is invalid, or a game mode is
+        not released yet (check_mode_released).
 
     Notes
     -----
@@ -584,8 +593,9 @@ def balanced_spawn_configs(env_config: EnvConfig, *, num_envs: int) -> EnvConfig
     TypeError
         A config type or dtype fails the setup or Core contract.
     ValueError
-        The batch size or a leaf shape is invalid, or Core rejects
-        either the source order or its exchanged bank order.
+        The batch size or a leaf shape is invalid, a game mode is not released yet
+        (check_mode_released), or Core rejects either the source order or its
+        exchanged bank order.
 
     Notes
     -----
@@ -821,8 +831,10 @@ def listed_map_id(info: TDMMapInfo, task: TaskName) -> int:
     ValueError
         Any field differs from the task's current entry; the message names the
         listing to choose again from. A Team Deathmatch entry is not a Capture
-        the Flag entry, because their names differ.
+        the Flag entry, because their names differ. Also raised when task is not a
+        task name or its mode is not released yet.
     """
+    check_task_name(task)
     return (current_map_id if task == "tdm" else ctf_assets.current_map_id)(info)
 
 
@@ -888,12 +900,18 @@ def _make_config(
         and float32/int32 arrays. Objective settings the rules leave out hold
         their neutral values (neutral_objective_fields).
 
+    Raises
+    ------
+    ValueError
+        The rules' mode is not released yet (check_mode_released).
+
     Notes
     -----
     resolve_agent_profile and validate_product_env_config own roster and physical
     checks; their errors propagate. No scenario start or random key is created.
     Ordinary Core reset and later respawns use the supplied pad order.
     """
+    check_mode_released(rules["task_mode"])
     config = EnvConfig(
         **{**neutral_objective_fields(EnvConfig), **rules},
         max_steps=max_steps,
@@ -1113,8 +1131,9 @@ def make_standard_capture_the_flag_config(
     TypeError
         A roster container or configuration scalar has an unsupported type.
     ValueError
-        A map ID, roster entry/size, rule value or requested configuration fails
-        its existing catalog or Core check.
+        The mode is not released yet (check_mode_released), or a map ID, roster
+        entry/size, rule value or requested configuration fails its existing
+        catalog or Core check.
 
     Notes
     -----
@@ -1122,6 +1141,7 @@ def make_standard_capture_the_flag_config(
     the spawn exchange (balanced_spawn_configs) also swaps the flag homes. It
     does not run games, draw randomness or modify the installed assets.
     """
+    check_mode_released(TASK_MODES["ctf"])
     ids = _roster_ids(team_a_roster, name="team_a_roster") + _roster_ids(
         team_b_roster, name="team_b_roster"
     )
@@ -1206,8 +1226,9 @@ def make_standard_king_of_the_hills_config(
     TypeError
         A roster container or configuration scalar has an unsupported type.
     ValueError
-        A map ID, roster entry/size or rule value fails its catalog or Core
-        check, for example a hill in the wrong slot or over a spawn pad.
+        The mode is not released yet (check_mode_released), or a map ID, roster
+        entry/size or rule value fails its catalog or Core check, for example a
+        hill in the wrong slot or over a spawn pad.
 
     Notes
     -----
@@ -1216,6 +1237,7 @@ def make_standard_king_of_the_hills_config(
     does not balance spawn locations, run games, draw randomness or modify
     the installed assets.
     """
+    check_mode_released(TASK_MODE_KOTH)
     ids = _roster_ids(team_a_roster, name="team_a_roster") + _roster_ids(
         team_b_roster, name="team_b_roster"
     )
@@ -1281,8 +1303,9 @@ def make_standard_config(
     Raises
     ------
     ValueError
-        task is not a task name, a CTF red_zone_depth is not exactly 0.0, or
-        the factory refuses a map, roster or rule.
+        task is not a task name or its mode is not released yet, a CTF
+        red_zone_depth is not exactly 0.0, or the factory refuses a map, roster or
+        rule.
     TypeError
         The factory refuses an argument's type.
 

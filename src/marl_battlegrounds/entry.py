@@ -622,7 +622,8 @@ def _read_entry(folder: Path) -> _Entry:
 
 _STARTER_TRAIN = (
     "uv run python -m marl_battlegrounds.experiments.train method=mappo "
-    "pool=scripted 'validation_opponents=[tdm-alpha,tdm-beta,tdm-gamma]' "
+    "pool=scripted 'validation_opponents="
+    "[tdm-alpha-v2,tdm-beta-v2,tdm-gamma-v2,tdm-delta]' "
     "output_dir=runs/entry"
 )
 
@@ -727,7 +728,7 @@ def load() -> marl_bgs.System:
 # {name}
 
 A MARL-BattleGrounds leaderboard entry, made by `entry new`. It trains the
-released Recurrent MAPPO recipe against itself, its past saves and the three
+released Recurrent MAPPO recipe against itself, its past saves and the four
 scripted bots.
 
 ## Enter It
@@ -757,7 +758,7 @@ measures its play speed; our run trains it for up to
 ## About This Starter
 
 - It trains for 250,675,200 game steps, and its validation games add at most
-  1,065,600 more, so it stays under the limit of 255 million.
+  1,920,000 more, so it stays under the limit of 255 million.
 - It exports a model at every save, every 409,600 steps
   (`retain_all_actors: true`). The rules ask for one at least every 5 million
   steps, so your method must save that often too.
@@ -771,7 +772,7 @@ def new_entry(path: str | os.PathLike[str], *, name: str | None = None) -> Path:
     """Write a starter entry in a new folder, make it a Git repository and lock it.
 
     The starter trains the released Recurrent MAPPO recipe against the
-    scripted pool (itself, its past saves and the three scripted bots) and is
+    scripted pool (itself, its past saves and the four scripted bots) and is
     meant to pass ``entry check`` on an RTX 5090. ``entry submit`` refuses it
     until its train command changes.
 
@@ -1935,7 +1936,7 @@ def submit_entry(
     ValueError
         There is no commit yet; the tree has uncommitted changes;
         ``entry.yaml`` is not valid; the train command is still the starter's
-        (it trains Season 0's Recurrent MAPPO recipe unchanged); the commit is
+        (it trains our Recurrent MAPPO recipe unchanged); the commit is
         on no remote branch (push it first); or this commit has no passing
         ``entry check`` record.
     FileNotFoundError
@@ -1972,7 +1973,7 @@ def submit_entry(
     entry = _read_entry(root)
     if entry.train == _STARTER_TRAIN:
         raise ValueError(
-            "This is the starter: it trains Season 0's Recurrent MAPPO recipe "
+            "This is the starter: it trains our Recurrent MAPPO recipe "
             "unchanged. Put your own method into the train command in "
             "entry.yaml, then commit, check and push it before you submit."
         )
@@ -2045,7 +2046,7 @@ def play_limits(reference: str, *, games: int = 512, batches: int = 4) -> PlayLi
     Examples
     --------
     >>> from marl_battlegrounds import entry
-    >>> entry.play_limits("tdm-alpha").game_steps_per_second  # doctest: +SKIP
+    >>> entry.play_limits("tdm-alpha-v2").game_steps_per_second  # doctest: +SKIP
     """
     import jax
 

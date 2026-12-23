@@ -16,8 +16,10 @@ their JAX opponents remain batched. Privileged training state stays separate.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from numbers import Integral
@@ -287,32 +289,150 @@ def builtin_controller_apply(name: str) -> PolicyApply:
     return _CONTROLLERS[name]
 
 
+_DEPRECATED_POLICY_REPLACEMENTS: dict[str, str] = {
+    "tdm-alpha": "tdm-alpha-v2",
+    "tdm-beta": "tdm-beta-v2",
+    "tdm-gamma": "tdm-gamma-v2",
+}
+_WARNED_DEPRECATED_POLICIES: set[str] = set()
+_SUPPRESS_DEPRECATED_POLICY_WARNINGS: ContextVar[bool] = ContextVar(
+    "_SUPPRESS_DEPRECATED_POLICY_WARNINGS",
+    default=False,
+)
+
+
+@contextmanager
+def without_deprecated_policy_warnings() -> Generator[None]:
+    """Suppress deprecated built-in policy warnings within a dynamic scope.
+
+    Yields
+    ------
+    None
+        Inside this context, resolving ``"tdm-alpha"``, ``"tdm-beta"`` or
+        ``"tdm-gamma"`` through ``policy()`` or ``load_method()`` emits no
+        ``FutureWarning`` and does not mark the name as already warned.
+
+    Notes
+    -----
+    Intended for internal callers that legitimately load deprecated built-in
+    controllers on behalf of the benchmark, such as resuming saved historical
+    runs or playing the packaged scenarios whose verified winning lines run
+    against ``"tdm-alpha"`` and ``"tdm-beta"``. Nested scopes restore the prior
+    suppression state on normal or exceptional exit.
+    """
+    token = _SUPPRESS_DEPRECATED_POLICY_WARNINGS.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_DEPRECATED_POLICY_WARNINGS.reset(token)
+
+
+def _deprecated_policy_warning_message(name: str, replacement: str) -> str:
+    """Build the deprecation warning text for one legacy scripted policy."""
+    return (
+        f"Built-in policy {name!r} is deprecated and kept only to reproduce "
+        "earlier experiments and the packaged scenarios (whose verified winning "
+        f"lines play against 'tdm-alpha' and 'tdm-beta'). Do not choose "
+        f"{name!r} for new work; use {replacement!r} instead (or one of the "
+        "other newer scripted controllers: 'tdm-alpha-v2', 'tdm-beta-v2', "
+        "'tdm-gamma-v2', 'tdm-delta'), which find their way around obstacles "
+        "better."
+    )
+
+
+def _warn_deprecated_policy(name: str, *, stacklevel: int) -> None:
+    """Emit one FutureWarning per process for a deprecated built-in policy."""
+    replacement = _DEPRECATED_POLICY_REPLACEMENTS.get(name)
+    if (
+        replacement is None
+        or _SUPPRESS_DEPRECATED_POLICY_WARNINGS.get()
+        or name in _WARNED_DEPRECATED_POLICIES
+    ):
+        return
+    _WARNED_DEPRECATED_POLICIES.add(name)
+    warnings.warn(
+        _deprecated_policy_warning_message(name, replacement),
+        FutureWarning,
+        stacklevel=stacklevel,
+    )
+
+
+def _policy(name: str, *, warn: bool = True, stacklevel: int = 2) -> Policy:
+    """Return a built-in controller adapter with optional deprecation warning.
+
+    Parameters
+    ----------
+    name : str
+        Registered built-in policy name from ``BUILTIN_POLICY_NAMES``.
+    warn : bool, default=True
+        When True, emit a one-time ``FutureWarning`` for deprecated built-in
+        names unless suppressed by ``without_deprecated_policy_warnings()``.
+        Internal resume and scenario loaders pass ``warn=False`` so they stay
+        silent without marking the name as warned for later user calls.
+    stacklevel : int, default=2
+        Warning stack depth relative to this function.
+
+    Returns
+    -------
+    Policy
+        The built-in ``Policy`` adapter for ``name``.
+
+    Raises
+    ------
+    ValueError
+        ``name`` does not identify a registered controller.
+    """
+    apply = builtin_controller_apply(name)
+    if warn:
+        _warn_deprecated_policy(name, stacklevel=stacklevel + 1)
+    if name in FAST_TDM_BOT_NAMES:
+        return Policy(
+            name=name,
+            apply=apply,
+            variables=load_installed_tdm_navigation_tables(),
+        )
+    return Policy(name=name, apply=apply)
+
+
 def policy(name: str) -> Policy:
     """Return an adapter for one built-in controller.
 
     Parameters
     ----------
     name : str
-        One of ``"random"``, ``"tdm-alpha"``, ``"tdm-beta"``, ``"tdm-gamma"``,
-        ``"tdm-alpha-v2"``, ``"tdm-beta-v2"``, ``"tdm-gamma-v2"`` or
-        ``"tdm-delta"``. The v2 and DELTA controllers use corner-graph
-        navigation and are recommended for new Team Deathmatch work; the
-        original trio stays unchanged for comparison with earlier runs.
+        Recommended built-in controllers for new Team Deathmatch work:
+        ``"tdm-alpha-v2"``, ``"tdm-beta-v2"``, ``"tdm-gamma-v2"``,
+        ``"tdm-delta"`` (and ``"random"`` for uniform legal actions). The four
+        newer scripted controllers find their way around obstacles better than
+        the earlier trio.
+
+        Deprecated built-in names: ``"tdm-alpha"`` (use ``"tdm-alpha-v2"``),
+        ``"tdm-beta"`` (use ``"tdm-beta-v2"``) and ``"tdm-gamma"`` (use
+        ``"tdm-gamma-v2"``). Do not choose these three for new work; they
+        remain only to reproduce earlier experiments and the eight packaged
+        scenarios (whose verified winning lines play against ``"tdm-alpha"``
+        and ``"tdm-beta"``).
 
     Returns
     -------
     Policy
         A JAX ``Policy`` with the supplied name and empty episode memory.
-        ``"random"``, ``"tdm-alpha"``, ``"tdm-beta"`` and ``"tdm-gamma"`` carry
-        empty variables ``()``; ``"tdm-alpha-v2"``, ``"tdm-beta-v2"``,
-        ``"tdm-gamma-v2"`` and ``"tdm-delta"`` carry shared
-        ``FastNavigationTables`` for the 52 installed Team Deathmatch maps
-        loaded from a content-hashed disk cache.
+        ``"tdm-alpha-v2"``, ``"tdm-beta-v2"``, ``"tdm-gamma-v2"`` and
+        ``"tdm-delta"`` carry shared ``FastNavigationTables`` for the 52
+        installed Team Deathmatch maps loaded from a content-hashed disk cache;
+        ``"random"`` and the deprecated ``"tdm-alpha"``, ``"tdm-beta"`` and
+        ``"tdm-gamma"`` carry empty variables ``()``.
 
     Raises
     ------
     ValueError
-        name does not identify a registered controller.
+        ``name`` does not identify a registered controller.
+
+    Warns
+    -----
+    FutureWarning
+        Emitted once per process the first time ``"tdm-alpha"``, ``"tdm-beta"``
+        or ``"tdm-gamma"`` is requested.
 
     Notes
     -----
@@ -324,14 +444,7 @@ def policy(name: str) -> Policy:
     ``make_fast_tdm_policy`` from
     ``marl_battlegrounds.modes.team_deathmatch.bots.fast_bots``.
     """
-    apply = builtin_controller_apply(name)
-    if name in FAST_TDM_BOT_NAMES:
-        return Policy(
-            name=name,
-            apply=apply,
-            variables=load_installed_tdm_navigation_tables(),
-        )
-    return Policy(name=name, apply=apply)
+    return _policy(name, warn=True, stacklevel=3)
 
 
 def controller_identity(team: Policy) -> dict[str, object] | None:

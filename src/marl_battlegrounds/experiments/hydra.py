@@ -1259,7 +1259,7 @@ def run_evaluation(
         raise ValueError(
             f"This entry evaluates {expected_method}; the checkpoint is {observed}"
         )
-    opponent = plain.get("opponent", "tdm-alpha")
+    opponent = plain.get("opponent", "tdm-alpha-v2")
     kind = _reference_kind(opponent, base_dir=base)
     opponent_description = None
     if kind == "artifact":

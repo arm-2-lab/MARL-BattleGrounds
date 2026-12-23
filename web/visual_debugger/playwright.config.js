@@ -9,6 +9,9 @@
  */
 import { defineConfig } from "@playwright/test";
 
+// The browser tests also cover the game modes that are not released yet.
+process.env._MARL_BGS_TEST_UNRELEASED_MODES ??= "1";
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,

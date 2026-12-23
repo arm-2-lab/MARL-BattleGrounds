@@ -1549,7 +1549,12 @@ def update_qmix(
         else jnp.where(valid[..., None, None], batch.actor_features, 0.0)
     )
     mask = jnp.where(valid[..., None, None], batch.action_mask, neutral)
-    actions = jnp.where(valid[..., None], batch.actions, 0)
+    # A fixed teammate's choice is never learned from, so it may be any number.
+    actions = jnp.where(
+        valid[..., None] if batch.learner_active is None else valid[..., None] & owned,
+        batch.actions,
+        0,
+    )
     rewards = jnp.where(valid, batch.rewards, 0.0)
     if config.reward_scale != 1.0:
         # The scale is static, so the default keeps the unscaled program.

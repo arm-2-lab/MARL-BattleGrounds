@@ -121,8 +121,15 @@ def build_tournament_schedule(
     if isinstance(policies, str) or not all(map(valid_policy_name, policies)):
         raise ValueError("Policies must have nonempty string identities")
     names = tuple(sorted(policies))
-    if len(names) < 2 or len(set(names)) != len(names):
+    if len(names) < 2:
         raise ValueError("A tournament needs at least two distinct policies")
+    shared = sorted({name for name in names if names.count(name) > 1})
+    if shared:
+        raise ValueError(
+            f"Two entrants have the same name: {shared[0]!r}. Name them yourself: "
+            'pass {"run 1": "path/to/one", "run 2": "path/to/two"} instead of a list, '
+            "in Python or as the entrants of a field file"
+        )
     if any(
         isinstance(map_id, bool)
         or not isinstance(map_id, Integral)
