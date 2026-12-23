@@ -2394,6 +2394,12 @@ test("basic_support Agent POV playback visibly dwells for Hunter and Priest", as
   }
 });
 
+/** @param {import("@playwright/test").Page} page */
+async function pausePageClock(page) {
+  // Jump a minute ahead: pausing at a time already past is an error.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+}
+
 test("SharedObs TDM metrics and numeric identities remain visible across POV changes", async ({
   page,
 }, testInfo) => {
@@ -2423,6 +2429,8 @@ test("SharedObs TDM metrics and numeric identities remain visible across POV cha
     await route.fulfill({ response });
   });
   try {
+    // The page's clock runs normally until the highlight checks below pause it.
+    await page.clock.install();
     await openReplay(page, viewer.url);
     // Initial analysis compiles JAX once. Wait for that response and the
     // catalog before checking the metric table.
@@ -3367,6 +3375,7 @@ test("SharedObs TDM metrics and numeric identities remain visible across POV cha
           location.topic === "ultimate_rogue",
       ),
     ).toBe(true);
+    await pausePageClock(page);
     await metricSearch.press("Enter");
     await expect(page.locator("#metric-selection")).toHaveValue(
       selectedMeasurement.primary_topic,
@@ -3380,6 +3389,7 @@ test("SharedObs TDM metrics and numeric identities remain visible across POV cha
     await expect(page.locator(`[data-metric="${selectedName}"]`)).toHaveClass(
       /metric-search-match/u,
     );
+    await page.clock.resume();
     await page.keyboard.press("Escape");
     await metricSearch.fill("no matching measurement xyz");
     await expect(searchResults).toHaveCount(0);
@@ -3485,6 +3495,9 @@ test("SharedObs TDM metrics and numeric identities remain visible across POV cha
       await expect(
         page.locator("#metric-search-results button").first(),
       ).toHaveAttribute("data-measurement", name);
+      // The Viewer highlights a found row for 3 seconds. Pause the page's clock, so
+      // a slow machine cannot end the highlight before the checks read it.
+      await pausePageClock(page);
       await page.locator(`#metric-search-results [data-measurement="${name}"]`).click();
       await expect(page.locator("#metric-selection")).toHaveValue("kill_contributions");
       await expect(page.locator("#metric-view")).toHaveValue("recipients");
@@ -3513,20 +3526,23 @@ test("SharedObs TDM metrics and numeric identities remain visible across POV cha
       });
       if (view === "researcher") {
         // Picking the same row gives it a fresh three seconds.
-        await page.waitForTimeout(1600);
+        await page.clock.runFor(1600);
         await page.locator("#metric-search").click();
         await page
           .locator(`#metric-search-results [data-measurement="${name}"]`)
           .click();
         await page.keyboard.press("Escape");
-        await page.waitForTimeout(1600);
+        await page.clock.runFor(1600);
         await expect(destination).toHaveClass(/metric-search-match/u);
+        await page.clock.runFor(1399);
+      } else {
+        await page.clock.runFor(2999);
       }
-      // The Viewer clears this highlight after 3 seconds. This 4-second limit
-      // checks that timer, so it is part of the assertion, not a wait limit.
-      await expect(destination).not.toHaveClass(/metric-search-match/u, {
-        timeout: 4000,
-      });
+      // The highlight ends 3 seconds after the last pick, and not before.
+      await expect(destination).toHaveClass(/metric-search-match/u);
+      await page.clock.runFor(1);
+      await expect(destination).not.toHaveClass(/metric-search-match/u);
+      await page.clock.resume();
       await expect(destination.locator(".metric-measure")).toBeFocused();
       await expect(page.locator(".metric-search-match")).toHaveCount(0);
       const tableBefore = await page.locator("#metric-rows").innerText();
