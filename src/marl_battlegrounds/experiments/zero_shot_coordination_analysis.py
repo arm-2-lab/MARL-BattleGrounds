@@ -703,7 +703,7 @@ def fit_drivers(rows: Sequence[Mapping[str, Any]], host: str) -> list[dict[str, 
             observed.append(rho)
             counts: dict[float, int] = {}
             for order in itertools.permutations(range(len(y))):
-                value = round(_spearman(x, [y[i] for i in order]), 9)
+                value = round(_spearman(x, [y[i] for i in order]), 12)
                 counts[value] = counts.get(value, 0) + 1
             distributions.append(counts)
         if not observed:
@@ -715,9 +715,10 @@ def fit_drivers(rows: Sequence[Mapping[str, Any]], host: str) -> list[dict[str, 
             combined: dict[float, int] = {}
             for left, ways in total.items():
                 for right, more in counts.items():
-                    key = round(left + right, 9)
+                    key = round(left + right, 12)
                     combined[key] = combined.get(key, 0) + ways * more
             total = combined
+        # Sums are rounded far below this margin, so equal orderings all count.
         target = abs(sum(observed)) - 1e-9
         extreme = sum(ways for value, ways in total.items() if abs(value) >= target)
         record["mean_rho"] = sum(observed) / len(observed)

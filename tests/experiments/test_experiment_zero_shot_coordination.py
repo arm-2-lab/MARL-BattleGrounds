@@ -22,8 +22,9 @@ slot_value_kept gives 1 to the host, 0 to the Random floor and the share in
 between, NaN without a floor, and kept_interval gives the same value with an
 interval from shared draws (0 for the floor itself), refusing a missing game;
 fit_drivers gives each measure's rank correlation with the margin change within
-each class and an exact two-sided permutation p-value of the mean, NaN for a
-constant measure; map_end_rows groups games by opponent, map and spawn end, an
+each class and an exact two-sided permutation p-value of the mean, equal to a
+count by whole-number rank sums with ties and six strangers, NaN for a constant
+measure; map_end_rows groups games by opponent, map and spawn end, an
 unsaved end labeled "unknown", with each class's mean distance to its
 teammates; play_team also records each opponent's seconds. home_distances
 gives each System's class its mean tick-weighted distance to its own teammates
@@ -36,8 +37,10 @@ stand-ins to isolate analysis logic, and a tiny unmocked CPU smoke test runs
 build_team, play_team, and game_measures through the real evaluator.
 """
 
+import itertools
 import json
 import math
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -266,6 +269,59 @@ def test_fit_drivers_rank_measures_within_each_class_with_exact_p() -> None:
     # Both classes reversed exactly: 1 of 120 orderings each, two-sided.
     assert distance["p_value"] == pytest.approx(2 / 120**2)
     assert math.isnan(drivers["newcomer_damage"]["mean_rho"])
+
+
+@pytest.mark.parametrize(
+    "measure",
+    [
+        (0, 1, 2),
+        (0, 1, 1, 2),
+        (0, 1, 2, 3, 4),
+        (0, 0, 1, 1, 2),
+        (0, 1, 2, 3, 4, 5),
+        (0, 0, 1, 2, 3, 4),
+        (1, 0, 2, 4, 3, 5),
+    ],
+)
+@pytest.mark.parametrize("classes", [1, 2, 5])
+def test_fit_drivers_p_value_equals_a_count_by_whole_number_rank_sums(
+    monkeypatch: pytest.MonkeyPatch, measure: tuple[int, ...], classes: int
+) -> None:
+    monkeypatch.setattr(analysis, "MEASURES", (("margin", ""), ("m", "")))
+    size = len(measure)
+    rows = [
+        {
+            "newcomer": f"N{index}",
+            "newcomer_class": f"C{kind}",
+            "m_change": float(value),
+            "margin_change": float(index),
+        }
+        for kind in range(classes)
+        for index, value in enumerate(measure)
+    ]
+    # Twice the average rank, centered, is a whole number, so sums are exact.
+    ranks = [
+        sum(other < value for other in measure)
+        + sum(other <= value for other in measure)
+        - size
+        for value in measure
+    ]
+    margins = [2 * index + 1 - size for index in range(size)]
+    one: Counter[int] = Counter(
+        sum(a * b for a, b in zip(ranks, order, strict=True))
+        for order in itertools.permutations(margins)
+    )
+    total: Counter[int] = Counter({0: 1})
+    for _ in range(classes):
+        combined: Counter[int] = Counter()
+        for left, ways in total.items():
+            for right, more in one.items():
+                combined[left + right] += ways * more
+        total = combined
+    seen = classes * sum(a * b for a, b in zip(ranks, margins, strict=True))
+    extreme = sum(ways for value, ways in total.items() if abs(value) >= abs(seen))
+    (driver,) = analysis.fit_drivers(rows, "Host")
+    assert driver["p_value"] == extreme / sum(total.values()) > 0
 
 
 def test_map_end_rows_group_by_opponent_map_and_spawn_end() -> None:
