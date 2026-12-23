@@ -8,6 +8,9 @@ Agent POV presentations keep global match facts in their match summary only,
 including the Momentum switch's recorded scores 10 frames back and the public
 flag return ticks (None outside Capture the Flag).
 
+A saved replay opens in both views whatever valid phase or pass label its IDs
+carry, a slash or a plus included. Agent IDs still refuse both characters.
+
 The shared-lock check fails at once if its held metric-report worker finishes
 before it enters the blocked read. It releases that worker inside the executor
 block, so a failed assertion cannot leave the test waiting forever.
@@ -34,6 +37,7 @@ from typing import Any, Literal, cast
 import jax
 import pytest
 import scripts.dev.visual_debugger.replay_service as replay_service_module
+from pydantic import TypeAdapter, ValidationError
 from scripts.dev.visual_debugger.presentation import (
     build_replay_no_shared_obs_authorized_presentation_v1,
     build_replay_shared_obs_authorized_presentation_v1,
@@ -87,6 +91,7 @@ from tests.helpers.evaluation_fixtures import (
     evaluation_env_config,
 )
 
+import marl_battlegrounds
 import marl_battlegrounds._battle_client.control as live_control_module
 import marl_battlegrounds.core.env as core_env_module
 import marl_battlegrounds.core.geometry as core_geometry_module
@@ -94,6 +99,7 @@ import marl_battlegrounds.evaluation._recording.capture as evaluation_capture_mo
 import marl_battlegrounds.evaluation._recording.events as evaluation_events_module
 import marl_battlegrounds.evaluation.analysis as analysis_module
 import marl_battlegrounds.rendering.evaluation_adapter as evaluation_adapter_module
+import marl_battlegrounds.viewer.replay_protocol as replay_protocol_module
 import marl_battlegrounds.viewer.static as static_renderer_module
 from marl_battlegrounds.evaluation._metrics.metrics import (
     CompletionState,
@@ -131,6 +137,7 @@ from marl_battlegrounds.evaluation.models import (
 from marl_battlegrounds.evaluation.replay_io import (
     LoadedReplayBundleV1,
     canonical_metric_report_artifact_json_bytes_v1,
+    load_replay,
     load_replay_bundle_v1,
     save_replay_bundle_v1,
 )
@@ -5132,3 +5139,57 @@ def test_metric_analysis_failure_does_not_fault_replay_or_change_sidecar(
     assert not service.faulted
     _apply(service, ReplayNextFrameCommandV1(), command_id="analysis-failed-next")
     assert service.current_frame().cursor.frame_index == 1
+
+
+@pytest.mark.parametrize(
+    ("phase", "pass_id"),
+    [
+        ("evaluation", "1"),
+        ("ablation-no-comm", "step 1000"),
+        ("ablation/no-comm", "1"),
+        ("evaluation", "seed1/step1000"),
+        ("evaluation", "ippo+aux"),
+    ],
+)
+def test_saved_replay_opens_in_both_views_with_any_valid_label(
+    tmp_path: Path, phase: str, pass_id: str
+) -> None:
+    result = marl_battlegrounds.evaluate(
+        "random",
+        "random",
+        output_dir=tmp_path,
+        num_episodes=2,
+        num_envs=2,
+        maps=[47],
+        max_steps=2,
+        metrics="none",
+        save_replays=1,
+        phase=phase,
+        pass_id=pass_id,
+    )
+    loaded = load_replay(result.replay_paths[0])
+    episode_id = loaded.replay.header.context.identity.episode_id
+    assert (phase + ":" in episode_id) and pass_id.replace(" ", "-") in episode_id
+    for view in ("researcher", "pov"):
+        service = ReplayViewerService(loaded, view_mode=view)
+        presentation = service.current_presentation()
+        assert presentation.payload is not None
+        assert episode_id.encode() in canonical_json_bytes(presentation.payload)
+
+
+@pytest.mark.parametrize("character", ["/", "+", " ", '"', "<", "\\", "\n"])
+def test_ids_admit_only_label_characters(character: str) -> None:
+    text = f"left{character}right"
+    scientific: TypeAdapter[str] = TypeAdapter(
+        replay_protocol_module._ScientificId  # pyright: ignore[reportPrivateUsage]
+    )
+    agent: TypeAdapter[str] = TypeAdapter(
+        replay_protocol_module._PublicAgentId  # pyright: ignore[reportPrivateUsage]
+    )
+    if character in "/+":
+        assert scientific.validate_python(text) == text
+    else:
+        with pytest.raises(ValidationError):
+            scientific.validate_python(text)
+    with pytest.raises(ValidationError):
+        agent.validate_python(text)

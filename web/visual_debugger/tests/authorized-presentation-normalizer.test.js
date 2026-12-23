@@ -8,7 +8,8 @@
  * strips, and the shared numeric contract table from Python accepts exactly the rows
  * Python accepts: accepted rows pass the schema and Red Zone checks (only the
  * unchanged endpoint seal then fails), refused rows stop at the schema or the Red
- * Zone check.
+ * Zone check. Shared replay IDs keep a run label's slash and plus and refuse spaces,
+ * quotes, markup, backslashes and line breaks; agent IDs refuse the slash and plus.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -2354,6 +2355,33 @@ test("every coherent raw identity tuple mismatch is a retryable race before endp
     incoherentReplay,
     "replay: frame index beyond final frame",
   );
+});
+
+test("Shared replay IDs keep a label's slash and plus and refuse unsafe characters", () => {
+  const pair = fixture.pairs.replay_shared_obs_agent_pov;
+  const episode = pair.transport.artifact_summary.episode_id;
+  const agent = pair.transport.public_agent_id;
+  /** @type {Array<[Record<string, any>, (value: unknown) => unknown]>} */
+  const records = [
+    [pair.transport, normalizeSharedObsAgentPovReplayTransportV1],
+    [pair.timeline, normalizeSharedObsAgentPovReplayTimelineTransportV1],
+  ];
+  for (const [record, normalize] of records) {
+    /** @param {string} from @param {string} to */
+    const renamed = (from, to) =>
+      transformStrings(record, (text) => text.replaceAll(from, to));
+    const labeled = "run:ablation/no-comm:ippo+aux:episode-0";
+    assert.ok(JSON.stringify(normalize(renamed(episode, labeled))).includes(labeled));
+    for (const unsafe of ["a b", 'a"b', "a'b", "a<b", "a\\b", "a%b", "a\nb"]) {
+      assert.throws(() => normalize(renamed(episode, unsafe)), /exact ScientificId/u);
+    }
+    for (const unsafe of [`${agent}/0`, `${agent}+0`]) {
+      const changed = clone(record);
+      if (changed.public_agent_id !== undefined) changed.public_agent_id = unsafe;
+      if (changed.artifact_summary) changed.artifact_summary.public_agent_id = unsafe;
+      assert.throws(() => normalize(changed), /exact PublicAgentId/u);
+    }
+  }
 });
 
 test("private Shared transport completion and timeline mirror exact Python invariants", () => {

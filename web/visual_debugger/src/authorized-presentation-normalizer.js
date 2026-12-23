@@ -6233,14 +6233,15 @@ function exactNonemptyString(value, label) {
  * Require the bounded ASCII syntax used by scientific artifact IDs.
  *
  * `value` must be a string of 1 through 512 letters, digits, underscores, periods,
- * colons, or hyphens. Returns it unchanged or throws TypeError naming `label`.
- * No trimming, normalization, or uniqueness check occurs.
+ * colons, slashes, plus signs, or hyphens: a run's phase and pass labels are part
+ * of its IDs. Returns it unchanged or throws TypeError naming `label`. No trimming,
+ * normalization, or uniqueness check occurs.
  *
  * @param {unknown} value @param {string} label
  */
 function exactScientificId(value, label) {
   const text = exactNonemptyString(value, label);
-  if (text.length > 512 || !/^[A-Za-z0-9_.:-]+$/u.test(text)) {
+  if (text.length > 512 || !/^[A-Za-z0-9_.:/+-]+$/u.test(text)) {
     invalid(`${label} must be an exact ScientificId.`);
   }
   return text;

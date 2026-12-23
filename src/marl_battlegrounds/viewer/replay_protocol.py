@@ -106,7 +106,8 @@ _ScientificId = Annotated[
     StringConstraints(
         min_length=1,
         max_length=512,
-        pattern=r"^[A-Za-z0-9_.:-]+$",
+        # A run's phase and pass labels are part of its IDs and may hold / and +.
+        pattern=r"^[A-Za-z0-9_.:/+-]+$",
     ),
 ]
 _PublicAgentId = Annotated[
