@@ -74,6 +74,7 @@ One run of 250,675,200 transitions, with its opponents, setup and validation, al
 | TarMAC | 512 | 2.4 |
 | QMIX | 768 | 1.3-1.6 |
 | PQN-VDN | 768 | 1.9-2.2 |
+| PQN-IQL | 768 | 2.1-2.2 |
 
 **Watch Out:** small runs are mostly setup: with trained opponents, a fresh run spends 25-31 s on setup
 and 37-78 s compiling before its first block. A short run's time per transition misleads.
@@ -114,19 +115,8 @@ full checkpoint. MPS needs Linux, and all runs must belong to the user who start
 actions, memory, learning = marl_bgs.apply_systems(team_a, team_b, memory, observation, state, key)
 ```
 
-Choosing time per tick for one team of five through `apply_systems` (one RTX 5090, self-play
-on map 0, median of seven 100-tick rounds). A simulator step took 7.7-7.8 ms at 128 games.
-
-| System | 128 Games | 1,024 Games | Share of the 19.7-21.7 ms Simulator Step at 1,024 |
-| --- | --- | --- | --- |
-| Random | 0.011 ms | 0.012 ms | 0.06% |
-| Recurrent MAPPO | 0.082 ms | 0.30 ms | 1.5% |
-| Recurrent QMIX | 0.104 ms | 0.41 ms | 2.1% |
-| Recurrent PQN-VDN | 0.149 ms | 0.73 ms | 3.7% |
-| TDM-Alpha, TDM-Beta, TDM-Gamma | 1.85-1.87 ms | 17.5-19.1 ms | 86-88% |
-
-**Watch Out:** a scripted bot costs nearly a whole simulator step, so scripted self-play runs
-at about a third of the learned rate at 1,024 games. Pools with bots train slower.
+`apply_systems` chooses both teams' actions for one tick. A scripted team costs more than a trained one,
+because it plans every agent's path by rules, so pools with scripted opponents train slower.
 
 ## What Metrics, Recording and Exact Repeats Cost
 
@@ -155,10 +145,9 @@ default priority level and no replays; collect full metrics and replays afterwar
 marl_bgs.battle_client(map_id=47, team_a="manual", team_b="tdm-beta-v2")
 ```
 
-Before the page opens, the BattleClient compiles the first turn: 4-7 s on CPU and 12.5 s on
-one RTX 5090 for a recurrent learned policy against TDM-Beta; later turns took 0.02 s plus
-your method's own time. The analytical Replay Viewer prepares every agent's view first: 12.8 s for a
-253-frame replay on CPU, then 38-41 ms per agent switch, with about 60 MiB more memory.
+The BattleClient compiles the first turn before the page opens, so the first turn takes seconds and later
+turns take almost no time beyond your method's own. The analytical Replay Viewer prepares every agent's view
+before it opens; switching between agents is then almost instant.
 
 ## The Knobs
 
