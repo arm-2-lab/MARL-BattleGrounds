@@ -144,7 +144,7 @@ Every save of the six Season 0 models, from 0 to 250 million steps, loads by nam
 `marl_bgs.load_method("MARL-BattleGrounds/tdm-season-0-recurrent-ippo@final")`
 ([Released Models](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/released_models.md)).
 
-Eight methods, all but PQN-IQL, also have ten trained teams each, one per training seed:
+All nine methods also have ten trained teams each, one per training seed:
 [Ten Teams per Method](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/released_models.md#ten-teams-per-method).
 
 ## Leaderboard

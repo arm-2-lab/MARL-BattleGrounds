@@ -2,8 +2,8 @@
 
 The six trained Season 0 models are on Hugging Face, with a file for every save from
 the start of training to 250 million steps. Load any save by its name, play against
-it, train against it, or start your own training from it. Eight methods also have
-[ten trained teams each](#ten-teams-per-method).
+it, train against it, or start your own training from it. All nine
+methods also have [ten trained teams each](#ten-teams-per-method).
 
 Website: https://marl-battlegrounds.com/#models
 
@@ -61,7 +61,7 @@ system = marl_bgs.load_method(f"{name}@{best['step']}")
 
 ## Ten Teams per Method
 
-Eight methods were each trained ten times, with seeds 20261201 to 20261210 and
+Nine methods were each trained ten times, with seeds 20261201 to 20261210 and
 250,675,200 game steps per run. Each method has its own repository:
 [`tdm-baselines-recurrent-mappo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-recurrent-mappo),
 [`tdm-baselines-recurrent-ippo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-recurrent-ippo),
@@ -69,8 +69,9 @@ Eight methods were each trained ten times, with seeds 20261201 to 20261210 and
 [`tdm-baselines-feedforward-ippo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-feedforward-ippo),
 [`tdm-baselines-happo`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-happo),
 [`tdm-baselines-tarmac`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-tarmac),
-[`tdm-baselines-qmix`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-qmix) and
-[`tdm-baselines-pqn-vdn`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-pqn-vdn).
+[`tdm-baselines-qmix`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-qmix),
+[`tdm-baselines-pqn-vdn`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-pqn-vdn) and
+[`tdm-baselines-pqn-iql`](https://huggingface.co/MARL-BattleGrounds/tdm-baselines-pqn-iql).
 
 These teams are folders, so download one and load it by its path (this needs the
 `training` extra). A repository's `saves.csv` lists every save and marks the chosen
@@ -85,7 +86,7 @@ name = "tdm-baselines-happo"
 save = "seed-20261201/step-229_621_760"
 folder = snapshot_download(f"MARL-BattleGrounds/{name}", allow_patterns=f"{save}/*", local_dir=name)
 system = training.load_system(f"{folder}/{save}")
-result = marl_bgs.evaluate(system, "tdm-alpha", num_episodes=20)
+result = marl_bgs.evaluate(system, "tdm-alpha-v2", num_episodes=20)
 games = result.priority_metrics
 print("Games won:", int(games["team_a_win"].sum()), "of 20")
 print("Mean point margin:", games["score_difference"].mean())
@@ -185,7 +186,7 @@ uses `input_scale=1.0` and the other five use `0.01`. A wrong value fails with
 
 ## Evaluate, Tournaments and the BattleClient
 
-- [Evaluation](evaluation.md): `marl_bgs.evaluate(name, "tdm-alpha", num_episodes=20)`,
+- [Evaluation](evaluation.md): `marl_bgs.evaluate(name, "tdm-alpha-v2", num_episodes=20)`,
   or, from a clone of the repository, a script such as
   `python examples/evaluate/evaluate_recurrent_ippo.py checkpoint=MARL-BattleGrounds/tdm-season-0-recurrent-ippo@final evaluation.output_dir=runs/eval`
   (needs `[training,hydra]`).
