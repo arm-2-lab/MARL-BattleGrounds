@@ -2,8 +2,9 @@
 
 Install the hydra extra, then run::
 
-    python examples/evaluate/scenario_evaluation.py system=tdm-alpha scenario_ids=[1] \
-        output_dir=artifacts/scenario-evaluation metrics=full replay_episodes=[1]
+    python examples/evaluate/scenario_evaluation.py system=tdm-alpha-v2 \
+        scenario_ids=[1] output_dir=runs/scenario-evaluation \
+        metrics=full replay_episodes=[1]
 
 Python callers can pass live Systems or Policies to run(). The public scenario
 loader owns starts; the public evaluator owns actions, memory, results and
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 
 def run(
     *,
-    system: str | System | Policy = "tdm-alpha",
+    system: str | System | Policy = "tdm-alpha-v2",
     scenario_ids: tuple[int, ...] | list[int] = (1,),
     opponent: str | System | Policy | None = None,
     num_episodes: int = 1,
@@ -38,7 +39,7 @@ def run(
 
     Parameters
     ----------
-    system : str or System or Policy, default='tdm-alpha'
+    system : str or System or Policy, default='tdm-alpha-v2'
         Team A method. Strings use load_method: a built-in policy, saved actor
         directory or trusted module:function factory. Live methods keep their
         normal information limits; caller-owned external sessions stay open.

@@ -49,7 +49,7 @@ def host_act(variables, memory, inputs, keys):  # NumPy inputs; any Python insid
     return ActorAction(stay, stay, stay), memory
 shared = marl_bgs.shared_policy(marl_bgs.Policy("My Policy", choose))
 python_team = marl_bgs.System("Stand Still", host_act, execution="host")
-mixed = marl_bgs.team(shared, "tdm-beta", slots=[[0, 1, 2], [3, 4]])
+mixed = marl_bgs.team(shared, "tdm-beta-v2", slots=[[0, 1, 2], [3, 4]])
 ```
 
 A `Policy` decides for one agent; `shared_policy` runs it for every agent (shared weights,
@@ -67,7 +67,7 @@ import jax
 import marl_battlegrounds as marl_bgs
 
 env = marl_bgs.make("tdm", map_id=0, num_envs=32)
-foe = marl_bgs.shared_policy(marl_bgs.policy("tdm-alpha"))
+foe = marl_bgs.shared_policy(marl_bgs.policy("tdm-alpha-v2"))
 key, reset_key, memory_key = jax.random.split(jax.random.key(0), 3)
 obs, state = env.reset(reset_key)
 memory = marl_bgs.init_systems(mine, foe, obs, state, memory_key)
@@ -87,6 +87,15 @@ carry, (data, learning) = rollout(weights, (key, obs, state, memory))  # data.re
 This reuses `mine` and `weights` from the first block. `apply_systems` picks both teams' actions,
 `env.step` plays them and `env.reset_done` restarts finished games. Without Systems, use
 `env.policy_inputs(obs, state, team=0)` for a team's permitted views and `env.join_actions(a, b)`.
+
+**Watch Out:** on NVIDIA H100, H200 and RTX 50 series cards, an
+[open XLA bug](https://github.com/openxla/xla/issues/54913) can silently change the results of
+loops that you compile yourself. Turn the cause off before Python starts. Our own training and
+evaluation already do.
+
+```bash
+export XLA_FLAGS="--xla_gpu_enable_pdl=false --xla_gpu_enable_pdl_launch=false"
+```
 
 **Watch Out:** keep what your learner needs before `reset_done`; after it, the observation belongs
 to the new game. Pass changing weights as `variables_a`, never in a closure, or each update recompiles.
@@ -145,6 +154,6 @@ learner. See [recorded_rollout.py](../examples/your_method/recorded_rollout.py) 
 
 ## Next
 
-- [training.md](training.md): the built-in trainer and its six learners.
+- [training.md](training.md): the built-in trainer and its nine learners.
 - [evaluation.md](evaluation.md): test your System on the test maps.
 - [research_methods.py](../examples/your_method/research_methods.py): name your method as `module:function`.

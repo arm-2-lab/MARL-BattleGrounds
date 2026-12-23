@@ -289,7 +289,7 @@ def run(
     if workflow == "tournament":
         # Four games per pair of Systems: two spawn pairs, enough for intervals.
         result = marl_bgs.run_tournament(
-            ["random", "tdm-alpha"],
+            ["random", "tdm-alpha-v2"],
             maps=[12],
             episodes_per_pair=4,
             num_envs=num_envs,

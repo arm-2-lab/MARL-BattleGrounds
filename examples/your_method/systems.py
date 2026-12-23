@@ -150,7 +150,7 @@ def composition_examples(output_dir: Path | None = None) -> None:
     """
     host = marl_bgs.System("Local Host", host_act, execution="host")
     deployed = marl_bgs.team(host, "random", slots=[[4], [0, 1, 2, 3]])
-    opponents = marl_bgs.pool({"random": 0.5, "tdm-alpha": 0.5})
+    opponents = marl_bgs.pool({"random": 0.5, "tdm-alpha-v2": 0.5})
     env = marl_bgs.make("tdm", map_id=0, num_envs=32, max_steps=1, metrics="none")
     observations, state = env.reset(jax.random.key(13))
     memory = marl_bgs.init_systems(
@@ -181,7 +181,7 @@ def composition_examples(output_dir: Path | None = None) -> None:
             if slot == 5
         }
         print("Mixture members:", drawn)
-    for name in ("random", "tdm-alpha"):
+    for name in ("random", "tdm-alpha-v2"):
         folder = "fixed_" + name.replace("-", "_")
         paired = marl_bgs.evaluate(
             deployed,

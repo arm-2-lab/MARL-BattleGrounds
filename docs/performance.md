@@ -4,7 +4,7 @@ See how fast MARL-BattleGrounds runs, what each optional feature costs, and how 
 
 Website: https://marl-battlegrounds.com/#performance
 
-On one RTX 5090 with 1,024 parallel 5v5 games, the simulator alone runs 50,416 game steps per second (random legal actions, compilation excluded), and recurrent MAPPO trains at 29,878 game steps per second in pure self-play.
+On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 919,692 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
 
 ## How Fast
 
@@ -36,15 +36,20 @@ A game step is one tick of one 5v5 game, or ten agent steps. The whole loop, res
 included, is one compiled program. It reads every agent's observation on every tick, because
 JAX leaves out work that nothing reads. Speed still rises at 1,024 games:
 
-| Parallel Games | Game Steps per Second | Agent Steps per Second | First Call, Compile Included |
-| --- | --- | --- | --- |
-| 32 | 4,919 | 49,194 | 10.61 s |
-| 64 | 10,122 | 101,221 | 10.31 s |
-| 128 | 17,760 | 177,605 | 11.20 s |
-| 512 | 39,921 | 399,205 | 14.86 s |
-| 1,024 | 50,416 | 504,165 | 17.65 s |
+| Parallel Games | Game Steps per Second | Agent Steps per Second | GPU Memory | Compiling |
+| --- | --- | --- | --- | --- |
+| 32 | 43,776 | 437,756 | 0.3 GB | 7 s |
+| 64 | 70,875 | 708,749 | 0.5 GB | 9 s |
+| 128 | 138,778 | 1,387,785 | 0.5 GB | 7 s |
+| 256 | 247,982 | 2,479,819 | 0.5 GB | 8 s |
+| 512 | 422,442 | 4,224,422 | 0.5 GB | 8 s |
+| 1,024 | 607,956 | 6,079,557 | 0.4 GB | 8 s |
+| 2,048 | 780,785 | 7,807,854 | 0.6 GB | 8 s |
+| 4,096 | 846,981 | 8,469,810 | 1.3 GB | 11 s |
+| 8,192 | 902,070 | 9,020,702 | 2.6 GB | 11 s |
+| 16,384 | 919,692 | 9,196,916 | 5.0 GB | 12 s |
 
-One RTX 5090 alone, JAX 0.10.1, test map 47, 500-tick rollouts, median of five calls ([raw rows](../scripts/paper_experiments/results/speed_rtx5090_simulator.csv)).
+One RTX 5090 alone, JAX 0.12.1, the 42 training maps, 300-tick calls, median of five calls; memory is the peak that JAX's allocator reports ([raw rows](../scripts/paper_experiments/results/speed_rtx5090.csv)).
 
 ## Measure It on Your Machine
 
@@ -53,7 +58,7 @@ XLA_PYTHON_CLIENT_PREALLOCATE=false python -m marl_battlegrounds.experiments.spe
 JAX_PLATFORMS=cpu python -m marl_battlegrounds.experiments.speed 'batch_sizes=[32]' train_blocks=0 output_dir=runs/speed-cpu
 ```
 
-The `speed` stage times the simulator at 32, 64, 128, 512 and 1,024 games as above, then
+The `speed` stage times the simulator at 32, 64, 128, 512 and 1,024 games on test map 47, then
 trains recurrent MAPPO in pure self-play and times 40 updates. It writes `simulator.csv`,
 `training.json` and `speed.md`. `train_blocks=0` skips training; `batch_sizes`, `steps`
 and `repeats` change the workload. Pin a card with `CUDA_VISIBLE_DEVICES`.
@@ -67,22 +72,49 @@ when it starts, so memory readings show that reservation, not real use.
 python -m marl_battlegrounds.experiments.train method=mappo output_dir=runs/mappo
 ```
 
-Recurrent MAPPO in pure self-play, 1,024 games, 32-tick rollouts: 29,878 game steps per
-second (median of the 37 updates after warm-up), 5.0 GB peak JAX memory, 4.8 GB peak RAM.
-The table times each baseline's continuation from 40,108,032 to 250,675,200 transitions,
-against an opponent pool, one RTX 5090 per run; hours include setup and 20 validation checks.
+One run of 250,675,200 transitions, with its opponents, setup and validation, alone on one RTX 5090:
 
-| Method | Parallel Games | Hours | Transitions per Second | JAX Memory in Use | Host RAM |
-| --- | --- | --- | --- | --- | --- |
-| Feedforward MAPPO | 512 | 2.98 | 19,628 | 2.8 GB | 13.5 GB |
-| Recurrent MAPPO | 512 | 3.22 | 18,168 | 3.1 GB | 14.5 GB |
-| Feedforward IPPO | 512 | 3.31 | 17,664 | 2.8 GB | 14.1 GB |
-| Recurrent IPPO | 512 | 3.55 | 16,458 | 3.0 GB | 14.2 GB |
-| QMIX | 768 | 4.50 | 13,008 | 12.1 GB | 18.6 GB |
-| PQN-VDN | 768 | 5.79 | 10,103 | 15.2 GB | 12.7 GB |
+| Method | Parallel Games | Hours per Run |
+| --- | --- | --- |
+| Recurrent IPPO, feedforward IPPO, feedforward MAPPO | 512 | 1.4 |
+| Recurrent MAPPO | 512 | 1.7 |
+| HAPPO | 512 | 2.3 |
+| TarMAC | 512 | 2.4 |
+| QMIX | 768 | 1.3-1.6 |
+| PQN-VDN | 768 | 1.9-2.2 |
+| PQN-IQL | 768 | 2.1-2.2 |
 
-**Watch Out:** small runs are mostly setup: with that pool, a fresh run spends 25-31 s on setup
-and 37-78 s compiling before its first block. A short run's time per transition misleads.
+**Watch Out:** small runs are mostly setup and compiling, so a short run's time per transition misleads.
+
+## Several Runs on One GPU
+
+```bash
+export CUDA_MPS_PIPE_DIRECTORY=$HOME/.nvidia-mps CUDA_MPS_LOG_DIRECTORY=$HOME/.nvidia-mps-log
+mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"  # folders of your own
+nvidia-cuda-mps-control -d  # start NVIDIA's sharing service, before the runs
+python -m marl_battlegrounds.experiments.train -m method=mappo seed=1,2 retain_all_actors=false \
+  'resources={devices:[{device:GPU-00000000-0000-0000-0000-000000000000,max_workers:2,memory_fraction:0.45}]}' output_dir=runs/pair
+echo quit | nvidia-cuda-mps-control  # stop the service, after every run has ended
+```
+
+One run leaves part of a fast GPU idle, so several runs side by side finish more training per hour.
+NVIDIA's sharing service, MPS, comes with the driver and lets their work overlap; without it they
+take turns, and MARL-BGs warns you. `max_workers` is the number of runs at once, and `memory_fraction`
+is each run's share of the card's memory; the shares must add up to at most 1. Get your card's name from
+`nvidia-smi --query-gpu=uuid --format=csv,noheader`.
+
+| Recurrent MAPPO Runs at Once | Training Speed of All Runs Together | GPU Memory | RAM |
+| --- | --- | --- | --- |
+| 1 | 1.0 times | 6.3 GB | 6.3 GB |
+| 2 | 1.4 times | 11.4 GB | 12.6 GB |
+| 3 | 1.6 times | 16.6 GB | 18.9 GB |
+
+One RTX 5090, 512 games per run, JAX 0.12.1. Each run is slower than it would be alone, but all of them
+finish sooner than one after another.
+
+**Watch Out:** let runs on a shared card finish. NVIDIA does not support stopping one with Ctrl-C or a
+signal: the others can fail, and the service must then be restarted. Every run resumes from its last
+full checkpoint. MPS needs Linux, and all runs must belong to the user who started it.
 
 ## What Choosing Actions Costs
 
@@ -90,19 +122,8 @@ and 37-78 s compiling before its first block. A short run's time per transition 
 actions, memory, learning = marl_bgs.apply_systems(team_a, team_b, memory, observation, state, key)
 ```
 
-Choosing time per tick for one team of five through `apply_systems` (one RTX 5090, self-play
-on map 0, median of seven 100-tick rounds). A simulator step took 7.7-7.8 ms at 128 games.
-
-| System | 128 Games | 1,024 Games | Share of the 19.7-21.7 ms Simulator Step at 1,024 |
-| --- | --- | --- | --- |
-| Random | 0.011 ms | 0.012 ms | 0.06% |
-| Recurrent MAPPO | 0.082 ms | 0.30 ms | 1.5% |
-| Recurrent QMIX | 0.104 ms | 0.41 ms | 2.1% |
-| Recurrent PQN-VDN | 0.149 ms | 0.73 ms | 3.7% |
-| TDM-Alpha, TDM-Beta, TDM-Gamma | 1.85-1.87 ms | 17.5-19.1 ms | 86-88% |
-
-**Watch Out:** a scripted bot costs nearly a whole simulator step, so scripted self-play runs
-at about a third of the learned rate at 1,024 games. Pools with bots train slower.
+`apply_systems` chooses both teams' actions for one tick. A scripted team costs more than a trained one,
+because it plans every agent's path by rules, so pools with scripted opponents train slower.
 
 ## What Metrics, Recording and Exact Repeats Cost
 
@@ -110,16 +131,15 @@ at about a third of the learned rate at 1,024 games. Pools with bots train slowe
 XLA_FLAGS=--xla_gpu_deterministic_ops=true python -m marl_battlegrounds tournament --config field.json
 ```
 
-A 7,200-game round robin (nine entrants, test maps 47-51, 128 games at once, one RTX 5090)
-took 491-508 s in normal GPU mode with priority metrics. Deterministic mode, which repeats
-runs game for game, took 479-482 s: no measurable cost. Full metrics made it 589 s, and
-recording 23 replays 738 s. Neither metrics nor recording changes which games are played.
+Deterministic mode repeats tournament games exactly at no measurable cost. Full metrics for every game
+and recorded replays both take extra time, and full metrics take about ten times the disk: 392 MB instead
+of 40 MB for a 7,200-game round robin. Neither metrics nor recording changes which games are played.
 
 | Item | Size |
 | --- | --- |
 | Priority or full metrics in each step's `info` | 80 or 55,960 bytes per game |
-| A BattleClient replay of a 177-tick or 300-tick game | 14.8 MB or 23.7 MB, saved in about 8 s or 13 s |
-| A recorded-loop checkpoint holding one unfinished 112 kB replay (32 games) | 249 kB, saved in 34.5 ms, restored in 433.2 ms |
+| A BattleClient replay of a 177-tick or 300-tick game | 14.8 MB or 23.7 MB |
+| A recorded-loop checkpoint holding one unfinished 112 kB replay (32 games) | 249 kB |
 
 **Watch Out:** `metrics="none"` and no replay choices skip that work entirely. Train with the
 default priority level and no replays; collect full metrics and replays afterwards.
@@ -127,13 +147,12 @@ default priority level and no replays; collect full metrics and replays afterwar
 ## Clients
 
 ```python
-marl_bgs.battle_client(map_id=47, team_a="manual", team_b="tdm-beta")
+marl_bgs.battle_client(map_id=47, team_a="manual", team_b="tdm-beta-v2")
 ```
 
-Before the page opens, the BattleClient compiles the first turn: 4-7 s on CPU and 12.5 s on
-one RTX 5090 for a recurrent learned policy against TDM-Beta; later turns took 0.02 s plus
-your method's own time. The analytical Replay Viewer prepares every agent's view first: 12.8 s for a
-253-frame replay on CPU, then 38-41 ms per agent switch, with about 60 MiB more memory.
+The BattleClient compiles the first turn before the page opens, so the first turn takes seconds and later
+turns take almost no time beyond your method's own. The analytical Replay Viewer prepares every agent's view
+before it opens; switching between agents is then almost instant.
 
 ## The Knobs
 

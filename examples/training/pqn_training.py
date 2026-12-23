@@ -119,7 +119,7 @@ def run(
     if evaluate:
         marl_bgs.evaluate(
             actor,
-            "tdm-alpha",
+            "tdm-alpha-v2",
             num_episodes=2,
             maps=[42],
             seed=43,
@@ -128,7 +128,7 @@ def run(
             output_dir=result.run_dir / "example_evaluation",
         )
         marl_bgs.run_tournament(
-            (actor, "tdm-alpha"),
+            (actor, "tdm-alpha-v2"),
             maps=[47],
             episodes_per_pair=2,
             seed=44,

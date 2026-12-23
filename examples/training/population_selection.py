@@ -43,7 +43,7 @@ def run(*, output_dir: str | Path) -> int:
 
     import marl_battlegrounds as marl_bgs
 
-    entrants = ["random", "tdm-alpha", "tdm-beta"]
+    entrants = ["random", "tdm-alpha-v2", "tdm-beta-v2"]
     result = marl_bgs.run_tournament(
         config={
             "entrants": entrants,

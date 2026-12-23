@@ -9,7 +9,7 @@ Website: https://marl-battlegrounds.com/#battleclient
 ```python
 import marl_battlegrounds as marl_bgs
 
-marl_bgs.battle_client(map_id=0, team_a="manual", team_b="tdm-alpha")
+marl_bgs.battle_client(map_id=0, team_a="manual", team_b="tdm-alpha-v2")
 ```
 
 Python runs the match; your browser shows it. The call compiles the first turn once
@@ -35,11 +35,11 @@ address and waits until you press Exit or Ctrl-C. The page ships in the package:
 from marl_battlegrounds.training import load_system
 
 mine = load_system("checkpoints/my_actor")  # a saved actor export or full checkpoint folder
-marl_bgs.battle_client(map_id=0, team_a=["manual", mine, mine, mine, mine], team_b="tdm-beta")
+marl_bgs.battle_client(map_id=0, team_a=["manual", mine, mine, mine, mine], team_b="tdm-beta-v2")
 ```
 
-A controller is `"manual"`, a built-in name (`"random"`, `"tdm-alpha"`, `"tdm-beta"`,
-`"tdm-gamma"`), a saved model folder (needs the `training` extra), a model file, a released
+A controller is `"manual"`, a built-in name (`"random"`, `"tdm-alpha-v2"`, `"tdm-beta-v2"`,
+`"tdm-gamma-v2"`, `"tdm-delta"`), a saved model folder (needs the `training` extra), a model file, a released
 name such as `"MARL-BattleGrounds/tdm-season-0-qmix@final"`, your own `Policy` or `System`,
 or a trusted `"module:function"` factory. Repeated entries load once; each team
 keeps its own memory. Policies choose from their own inputs and never see your orders.
@@ -50,7 +50,7 @@ keeps its own memory. Policies choose from their own inputs and never see your o
 ## Play a Turn
 
 ```python
-marl_bgs.battle_client(map_id=47, team_a="tdm-beta", team_b="tdm-alpha")  # no Manual slot: watch
+marl_bgs.battle_client(map_id=47, team_a="tdm-beta-v2", team_b="tdm-alpha-v2")  # no Manual slot: watch
 ```
 
 Click your champion, choose a step, a target and an action, then press Lock In Turn. Plan
@@ -72,8 +72,8 @@ Views never change what a policy receives, and Agent POV is a fairness aid, not 
 ## Play From Either End
 
 ```python
-marl_bgs.battle_client(map_id=47, team_b="tdm-alpha")                        # Team A on the left
-marl_bgs.battle_client(map_id=47, team_b="tdm-alpha", spawn_mode="swapped")  # Team A on the right
+marl_bgs.battle_client(map_id=47, team_b="tdm-alpha-v2")                        # Team A on the left
+marl_bgs.battle_client(map_id=47, team_b="tdm-alpha-v2", spawn_mode="swapped")  # Team A on the right
 ```
 
 Each call waits for Exit, so these play one game after the other. You stay Team A; the
@@ -85,7 +85,7 @@ rules the same. The replay records which ends you played.
 ## Fixed Scenarios
 
 ```python
-marl_bgs.battle_client(scenario_id=5, team_a="tdm-alpha")
+marl_bgs.battle_client(scenario_id=5, team_a="tdm-alpha-v2")
 ```
 
 Only Team A's controllers change. The scenario fixes the opponent, positions, health,

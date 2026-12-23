@@ -389,7 +389,7 @@ def train(
     )
     parameters = initial
     method = actor(initial[0])
-    opponents = marl_bgs.pool({"random": 0.5, "tdm-alpha": 0.5})
+    opponents = marl_bgs.pool({"random": 0.5, "tdm-alpha-v2": 0.5})
     observations, state = env.reset(keys[2])
     memory = marl_bgs.init_systems(method, opponents, observations, state, keys[3])
     carry = Carry(keys[4], observations, state, memory, jnp.int32(0))

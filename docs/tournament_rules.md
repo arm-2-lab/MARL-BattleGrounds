@@ -3,7 +3,7 @@
 These rules cover Team Deathmatch on the Official Leaderboard. We publish a
 new leaderboard at 00:00 UK time on January 1, April 1, July 1 and October 1,
 and the entry deadline is 72 hours before each. Your entry plays the nine
-systems on the leaderboard and takes the lowest one's place if its Elo is
+methods on the leaderboard and takes the lowest one's place if its Elo is
 higher.
 
 1. **Any JAX System.** Any system that runs as pure JAX and exports to our
@@ -23,7 +23,7 @@ higher.
 6. **Only What Your Team Sees.** Every action uses only what your team can
    see. Your program may act for each agent or for the whole team, and
    teammates may send each other messages. Whole-team programs and teammate
-   messages open on December 10, 2026.
+   messages open in a later release.
 7. **Learn Only in Our Run.** Your run may bring nothing trained or recorded
    on MARL-BGs except released MARL-BGs models: training with or against them
    is free, but starting from, containing or imitating one adds its training

@@ -1,6 +1,6 @@
 # Training
 
-Train any of the six built-in learners, keep its best checkpoint and continue it later.
+Train any of the nine built-in learners, keep its best checkpoint and continue it later.
 
 Website: https://marl-battlegrounds.com/#training
 
@@ -29,17 +29,48 @@ From a checkout, [train.py](../examples/train.py) is the Hydra launcher and [map
 **Watch Out:** the output folder must be new or empty. Short runs need
 `keep_past=0`: past copies must be a full game apart, or the run stops at setup.
 A transition is one game step: one tick of one game. `TrainConfig()` means 32 games
-and 10,000,000 transitions; Hydra's `recipe=default` sets each method's tuned learner,
-games, reward and 250,675,200 transitions, but no opponent pool and no validation: add
-`pool=scripted` and `'validation_opponents=[tdm-alpha,tdm-beta,tdm-gamma]'` for a best
-checkpoint, and `retain_all_actors=false` unless you want gigabytes of actor exports.
+and 10,000,000 transitions with untuned settings; for a full run, use the tuned ones below.
 
 | Setting | Default | What It Does |
 | --- | --- | --- |
-| `num_envs` | 32 | Games played side by side. Even, and it must fit the budget and the method's minibatch rules; the tuned recipes use 512 (PPO) and 768 (QMIX, PQN-VDN). |
+| `num_envs` | 32 | Games played side by side. Even, and it must fit the budget and the method's minibatch rules; the tuned recipes use 512 (PPO) and 768 (QMIX, PQN-VDN, PQN-IQL). |
 | `total_env_steps` | 10,000,000 | Exact real transitions; must divide by `num_envs`. |
 
-## The Six Learners
+## Train With the Tuned Settings
+
+```bash
+python -m marl_battlegrounds.experiments.train method=happo pool=scripted retain_all_actors=false \
+  'validation_opponents=[tdm-alpha-v2,tdm-beta-v2,tdm-gamma-v2,tdm-delta]' output_dir=runs/happo
+```
+
+```python
+from marl_battlegrounds import training
+config = training.tuned_config("happo", seed=1, retain_all_actors=False,
+                               ppo={"actor_lr": 3e-4})  # change what you like; the rest stays tuned
+```
+
+Naming a method gives the learner settings, reward, number of games and 250,675,200 transitions of
+our own ten training runs. Both ways give the same settings. They name no opponents, so games are
+80% self-play and 20% past copies, and no validation opponents, so there is no best checkpoint
+until you add some, as the command does.
+
+To repeat our ten runs of a method, opponents included, start its launch file from the repository's folder:
+
+```bash
+python -m marl_battlegrounds study start --config scripts/paper_experiments/tdm_baselines/final/happo.yaml --output-dir runs/final-happo
+```
+
+| Part | What Our Ten Runs Used |
+| --- | --- |
+| Training opponents | 60% the learner itself, 20% its 12 newest saved copies, 15% the six Season 0 models, 5% the older `tdm-alpha`, `tdm-beta` and `tdm-gamma` |
+| Season 0 models | Early saves at first; later saves take over at 40, 60, 80 and 100 million steps |
+| Checks | 34 per run, on maps 42 to 46 against the six final Season 0 models, 240 games each |
+| Which save is kept | The two best checks and the last one play 480 new games each; the highest point margin wins |
+
+**Watch Out:** `TrainConfig(method="happo")` is not tuned. Leave out `retain_all_actors=False` only
+if you want every save's actor, which takes gigabytes.
+
+## The Nine Learners
 
 ```bash
 python -m marl_battlegrounds.experiments.train method=qmix qmix.q_lr=1e-4 recipe=software_check
@@ -57,26 +88,34 @@ config = training.TrainConfig(method="qmix", qmix=QMIXConfig(q_lr=1e-4))
 | `ippo` | Recurrent IPPO | Same | Critic reads only its actor's own view |
 | `ff_mappo` | Feedforward MAPPO | Two 128-wide layers, no memory | Full game state |
 | `ff_ippo` | Feedforward IPPO | Two 128-wide layers, no memory | Its actor's own view |
+| `happo` | Recurrent HAPPO | Recurrent MAPPO's network, one set of weights per class | Full game state |
+| `tarmac` | TarMAC | Recurrent MAPPO's network plus learned messages between teammates | Full game state |
 | `qmix` | Recurrent QMIX | 256-wide recurrent Q-network, replay | A mixer reads the full game state |
 | `pqn_vdn` | Recurrent PQN-VDN | 512-wide recurrent Q-network, no replay | Sum of the agents' values |
+| `pqn_iql` | Recurrent PQN-IQL | Same | None: each agent learns its own value |
 
-PPO methods take `ppo=PPOConfig(...)`, QMIX `qmix=QMIXConfig(...)` and PQN-VDN `pqn=PQNConfig(...)`.
-Loaded PPO actors sample; QMIX and PQN-VDN play greedily. Each block's `parameter_sharing`
+HAPPO updates one group of actors at a time, by default one class, in a random order, so each
+group learns against the groups already updated. A TarMAC actor reads the messages its teammates sent one tick
+earlier.
+
+PPO methods, HAPPO and TarMAC take `ppo=PPOConfig(...)`, QMIX `qmix=QMIXConfig(...)`, and PQN-VDN and PQN-IQL `pqn=PQNConfig(...)`.
+Loaded PPO, HAPPO and TarMAC actors sample; QMIX, PQN-VDN and PQN-IQL play greedily. Each block's `parameter_sharing`
 (for example `ppo=PPOConfig(parameter_sharing="class")`) picks one shared actor
 (`"all"`, default), one per class (`"class"`) or one per slot (`"none"`); each agent keeps its own memory.
 Tutorials, from a checkout: [qmix_training.py](../examples/training/qmix_training.py), [pqn_training.py](../examples/training/pqn_training.py).
 
-**Watch Out:** another method's settings block is an error. Recurrent PPO needs
-`num_envs` divisible by `groups` × `minibatches` (4); PQN-VDN by `num_minibatches` (16).
-PQN-VDN first plays 132 random rounds (one round is one tick of every game in the batch)
-that count in the budget.
+**Watch Out:** another method's settings block is an error. With your own `ppo` block, HAPPO also
+needs `parameter_sharing="class"` or `"none"` in it; TarMAC works only with `"all"`. Recurrent
+PPO, HAPPO and TarMAC need `num_envs` divisible by `groups` × `minibatches` (4), PQN-VDN and
+PQN-IQL by `num_minibatches` (16). Both PQN methods first play 132 random rounds (one round is one
+tick of every game in the batch) that count in the budget.
 QMIX saves its replay in every checkpoint; 512 games with the default 1,000 rows
 do not fit a 32 GB card.
 
 ## Opponents and Partners
 
 ```bash
-python -m marl_battlegrounds.experiments.train 'opponents={self:0.6,past:0.2,tdm-alpha:0.1,tdm-beta:0.1}' keep_past=20 past_capture_interval=5000000 output_dir=runs/league
+python -m marl_battlegrounds.experiments.train 'opponents={self:0.6,past:0.2,tdm-alpha-v2:0.1,tdm-beta-v2:0.1}' keep_past=20 past_capture_interval=5000000 output_dir=runs/league
 ```
 
 ```python
@@ -85,8 +124,8 @@ config = training.TrainConfig(
     opponents={"self": 0.6, "past": 0.2, "guest": 0.2}, keep_past=20,
     learner_slots=(0, 2), partners={"alpha": 1.0},  # optional frozen teammates
 )
-result = training.train(config, output_dir="runs/league", opponents={"guest": "tdm-beta"},
-                        partners={"alpha": "tdm-alpha"})
+result = training.train(config, output_dir="runs/league", opponents={"guest": "tdm-beta-v2"},
+                        partners={"alpha": "tdm-alpha-v2"})
 ```
 
 Each new game draws Team B from these shares: `self` is the current learner,
@@ -97,6 +136,34 @@ saved actor paths, `module:function` factories or live Systems. With no `opponen
 **Watch Out:** a running game keeps its opponent; new shares affect new games.
 Pass live objects again on resume. `train(..., matchmaking=pfsp)` (from
 `marl_battlegrounds.experiments.callbacks`) favors opponents you beat least. See [competitive_training.py](../examples/training/competitive_training.py) and [partner_training.py](../examples/training/partner_training.py).
+
+## Train a League With PSRO
+
+```bash
+python -m marl_battlegrounds.experiments.psro method=ippo output_dir=runs/psro
+```
+
+```python
+from marl_battlegrounds import training
+training.train_psro(
+    training.tuned_config("ippo"), output_dir="runs/psro",
+    seed_members={"alpha": "tdm-alpha-v2", "beta": "tdm-beta-v2"}, panel={"delta": "tdm-delta"},
+)
+league = training.load_psro_entrant("runs/psro")  # an ordinary System
+```
+
+PSRO (Policy-Space Response Oracles, [Lanctot et al., 2017](https://arxiv.org/abs/1711.00832)) builds a
+league of teams. Each round trains one new team against a mix of the earlier ones, plays it against all
+of them, and works out the new mix: a Nash equilibrium, a mix that no single member beats on average.
+The result picks one of its trained teams at random for each game.
+
+The command starts from our Season 0 training opponents, which it downloads, and uses the method's
+tuned settings. In Python, you name the first members (`seed_members`) and the opponents that judge each
+round (`panel`). `round_env_steps` sets the length of a round.
+
+**Watch Out:** `total_env_steps` counts every game step, also those of the league's own test games. Run
+the same command again to continue a stopped league. We tested it with recurrent IPPO only. PQN-VDN and
+PQN-IQL also need `lr_linear_decay=False` in their settings.
 
 ## Use a Released Season 0 Model
 
@@ -134,6 +201,19 @@ config = training.TrainConfig(curriculum=[{"share": 1.0, "maps": [0, 1], "team_s
 Shaping adds training reward: `"potential"` keeps the goal; `"score_delta"` pays for points and
 changes it. A custom `reward(before, facts, after, progress)` returns float32 `(10,)`, one per agent slot.
 
+The tuned settings add this reward, `combat_support_reward`, to the game's own +1 for a win and -1 for a loss:
+
+| Term | Amount | Who Gets It |
+| --- | --- | --- |
+| Enemy death | +0.05 | Each agent who hit the enemy on the tick it died, and a Priest who healed one of them then |
+| Enemy death in its own Red Zone | +0.10 more | The same agents |
+| Damage | +0.001 per health point | The attacker |
+| Useful healing | +0.001 per health point | The Priest; healing beyond full health earns nothing |
+| Teammate death | -0.05 | Every agent |
+| Teammate death in its own Red Zone | -0.10 more | Every agent |
+| Priest and ally in healing range | +0.001 per pair per tick | Every agent, while both are outside their own Red Zone |
+| Standing in its own Red Zone | -0.002 per tick | That agent |
+
 **Watch Out:** stages change only when a game resets; `exposure.json` shows what
 was played. QMIX and PQN-VDN learn one team-average reward: give them
 `combat_support_team_reward`. Actors must never read `before`, `facts` or `after`.
@@ -142,12 +222,12 @@ See [curriculum.py](../examples/training/curriculum.py) and [training_distributi
 ## Validation and the Best Checkpoint
 
 ```bash
-python -m marl_battlegrounds.experiments.train 'validation_opponents=[tdm-alpha,tdm-beta]' routine_seed_pairs=4 confirmation_seed_pairs=10 recipe=software_check
+python -m marl_battlegrounds.experiments.train 'validation_opponents=[tdm-alpha-v2,tdm-beta-v2]' routine_seed_pairs=4 confirmation_seed_pairs=10 recipe=software_check
 ```
 
 ```python
 from marl_battlegrounds import training
-config = training.TrainConfig(validation_opponents=("tdm-alpha", "tdm-beta"),
+config = training.TrainConfig(validation_opponents=("tdm-alpha-v2", "tdm-beta-v2"),
                               routine_seed_pairs=4, confirmation_seed_pairs=10)
 result = training.train(config, output_dir="runs/validated")
 print(result.selected_actor, result.final_actor)  # these can differ
@@ -235,6 +315,39 @@ does the same from Python.
 
 **Watch Out:** three seeds with 100 games each are three independent results, not 300. Game
 counts shrink intervals over games, not over training seeds; compare methods across seeds.
+
+## How Long a Search Needs to Run
+
+```python
+from marl_battlegrounds import training
+
+PAUSE = 80_003_072  # about 80 million steps, a whole number of rollouts
+
+def pause(row):
+    if row["env_steps"] > PAUSE:
+        raise KeyboardInterrupt  # the same as pressing Ctrl-C
+
+config = training.tuned_config("ippo", checkpoint_env_steps=(PAUSE,), retain_all_actors=False,
+                               validation_opponents=("tdm-alpha-v2", "tdm-beta-v2"))
+try:
+    training.train(config, output_dir="runs/candidate-1", on_update=pause)
+except KeyboardInterrupt:
+    pass  # paused, with a full checkpoint
+training.train(resume_from="runs/candidate-1")  # later, only for the better half
+```
+
+A search for settings costs most when every candidate trains to the end. Stop the weak ones early:
+
+1. Train every candidate for 80 million steps.
+2. Continue the better half to about 160 million steps, and keep the best on the validation maps.
+3. Train the winner to the end on new seeds.
+
+We replayed this search 40,000 times on our own saved runs of eight methods, with three random runs of
+each method per search and the second stop at 156 million steps. It found the best method in 99% of the searches, for 47% of the steps. Without
+that clear winner, it found the next best in 83%.
+
+**Watch Out:** declare each candidate as a full run and pause it, as above, so that its schedules stay
+those of a full run. When the last candidates are close, train them all to the end.
 
 ## Next
 

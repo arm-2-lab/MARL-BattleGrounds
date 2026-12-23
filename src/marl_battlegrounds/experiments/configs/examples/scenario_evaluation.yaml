@@ -3,7 +3,7 @@
 defaults:
 - _self_
 - /resources: inherit
-system: tdm-alpha
+system: tdm-alpha-v2
 scenario_ids:
 - 1
 opponent: null
