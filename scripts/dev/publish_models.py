@@ -163,9 +163,9 @@ DATASET_EXECUTION = (
     f"teammate messages ([leaderboard definitions]({DEFINITIONS_URL})).\n"
 )
 TEN_RUNS = f"""\
-## Ten Training Runs of Eight Methods
+## Ten Training Runs of Nine Methods
 
-We trained eight methods ten times each on Team Deathmatch. Each repository
+We trained nine methods ten times each on Team Deathmatch. Each repository
 holds the ten runs of one method. Use them as opponents, teammates or starting
 points for your own training; each card shows how to load a team.
 
@@ -179,6 +179,7 @@ points for your own training; each card shows how to load a team.
 | [TarMAC](https://huggingface.co/{ORG}/tdm-baselines-tarmac) | Next tick |
 | [QMIX](https://huggingface.co/{ORG}/tdm-baselines-qmix) | None |
 | [PQN-VDN](https://huggingface.co/{ORG}/tdm-baselines-pqn-vdn) | None |
+| [PQN-IQL](https://huggingface.co/{ORG}/tdm-baselines-pqn-iql) | None |
 """  # noqa: E501
 ORG_EXECUTION = f"""\
 The Season 0 models and the three scripted bots are decentralized and send no
@@ -481,7 +482,7 @@ _MODEL_ITEMS: tuple[_Item, ...] = tuple(
 # (title, description, items). Hugging Face keeps collection descriptions short.
 COLLECTIONS: tuple[tuple[str, str, tuple[_Item, ...]], ...] = (
     (
-        "Season 0 Big Nine (TDM)",
+        "Season 0 (TDM)",
         "Season 0 Team Deathmatch: six trained models and the results. TDM-Alpha, "
         "TDM-Beta and TDM-Gamma ship inside the package, so the field is nine.",
         (*_MODEL_ITEMS, (f"{ORG}/{DATASET_REPO}", "dataset")),
@@ -1342,12 +1343,16 @@ A step is one environment transition: one game moving forward one tick.
 
 ## Use It
 
+```bash
+pip install "marl-battlegrounds>=1.1.0"
+```
+
 ```python
 import marl_battlegrounds as marl_bgs
 
 name = "{name}"
 system = marl_bgs.load_method(name)  # the save that played Season 0
-result = marl_bgs.evaluate(system, "tdm-alpha", num_episodes=20)
+result = marl_bgs.evaluate(system, "tdm-alpha-v2", num_episodes=20)
 ```
 
 Add `@` to the name to pick another save: `@final` is the last save (step
@@ -1976,18 +1981,22 @@ opponents, teammates or starting points for your own training.
 {table}
 
 The scripted bots TDM-Alpha, TDM-Beta and TDM-Gamma ship inside the package and
-complete the Big Nine, the nine systems in the Season 0 table. Every game, rating
+complete the nine systems in the Season 0 table. Every game, rating
 and original save folder is in the dataset [{ORG}/{DATASET_REPO}]({DATASET_URL}).
 
 {ORG_EXECUTION}
 {TEN_RUNS}
 ## Use a Season 0 Model in Three Lines
 
+```bash
+pip install "marl-battlegrounds>=1.1.0"
+```
+
 ```python
 import marl_battlegrounds as marl_bgs
 
 system = marl_bgs.load_method("{example}@final")
-result = marl_bgs.evaluate(system, "tdm-alpha", num_episodes=20)
+result = marl_bgs.evaluate(system, "tdm-alpha-v2", num_episodes=20)
 ```
 
 With no `@`, a name gives the save that played Season 0. Add `@final` (the last
@@ -2000,8 +2009,9 @@ and commit, so a resumed run loads the same file.
 
 Any method that runs as pure JAX and exports to our portable model file may
 enter, not only MARL: learned, scripted, search-based, hybrid or built on a
-language model. Each entry plays the current
-Big Nine and takes the lowest member's place if its Elo is higher, so the
+language model. Each entry plays the nine
+systems in the current table and takes the lowest one's place if its Elo is
+higher, so the
 benchmark gets harder as entries improve. Every entrant and its
 saved models are released here with its season's table, so the opponent pool
 keeps growing. The [rules]({RULES_URL}) give each season's dates, and the
@@ -2013,7 +2023,7 @@ keeps growing. The [rules]({RULES_URL}) give each season's dates, and the
 - Install: `pip install marl-battlegrounds` ([PyPI](https://pypi.org/project/marl-battlegrounds/))
 - How to use the released models: [the Released Models guide]({GUIDE_URL})
 - Website: [marl-battlegrounds.com](https://marl-battlegrounds.com)
-- Collections: **Season 0 Big Nine (TDM)** (the six models and the results) and
+- Collections: **Season 0 (TDM)** (the six models and the results) and
   **General Pool (TDM)** (every released entrant)
 
 {citation_section(*citation)}

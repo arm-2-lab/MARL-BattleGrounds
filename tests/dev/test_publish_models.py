@@ -738,7 +738,7 @@ def test_cards_say_how_the_models_run(paper_readme: Path) -> None:
     org = publish.org_card([], citation)
     models = f"{publish.ORG_EXECUTION}\n{publish.TEN_RUNS}\n## Use a Season 0"
     assert f"{publish.DATASET_URL}).\n\n{models}" in org
-    assert publish.TEN_RUNS.count("/tdm-baselines-") == 8
+    assert publish.TEN_RUNS.count("/tdm-baselines-") == 9
     dataset = publish.dataset_card(7_200, [47, 48], ["opponent-a"], citation)
     assert (
         "and the training opponents.\n" + publish.DATASET_EXECUTION + "\nEach model"
