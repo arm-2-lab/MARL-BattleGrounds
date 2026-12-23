@@ -80,7 +80,8 @@ print(env.training_state(state).team_respawn_wave_countdowns)  # ticks to each t
 A fallen champion returns at its team's next wave, every 5 ticks, on its own pad at full
 health with a 3-tick spawn shield: it cannot attack, heal, be seen by enemies or be targeted
 by allies, and it moves 2.0 per tick through bodies. Each fall gives the other team 1 point,
-or 2 inside the fallen champion's own Red Zone: still one kill and one death.
+or 2 inside the fallen champion's own Red Zone: still one kill and one death. Two teammates
+who stand on the same point when their spawn shields end stay together until their moves differ.
 
 **Watch Out:** the Red Zone is the strip at a team's own spawn edge, 5.0 units deep by default
 (`red_zone_depth=0.0` turns it off). Spawn pads sit inside it, so hiding at home pays double.

@@ -365,11 +365,10 @@ def battle_client(
     12 s on an RTX 5090). After that no Lock In compiles anything: every JAX
     method (built-in names, saved checkpoints and your own JAX Systems) runs
     as one compiled program per pair of methods, with weights, memory, inputs
-    and keys as ordinary values, so each later turn takes about 0.02 s plus
-    your method's own time. Restart reuses the compiled program. A method that
-    runs on the host (an LLM, for example) is never called during this
-    preparation; its outside effects and cost happen only on real turns, and
-    its JAX opponent is still compiled once.
+    and keys as ordinary values, so later turns only run it. Restart reuses
+    the compiled program. A method that runs on the host (an LLM, for example)
+    is never called during this preparation; its outside effects and cost
+    happen only on real turns, and its JAX opponent is still compiled once.
 
     The page opens in Agent POV: the arena and the BattleClient panels show only
     what the viewing team sees, and unseen enemies read "Unseen". The viewing

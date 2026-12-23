@@ -120,7 +120,7 @@ is each run's share of the card's memory; the shares must add up to at most 1. G
 
 **We recommend two runs at once.** On one RTX 5090 they train at 1.30 to 1.36 times the total speed of one (recurrent
 MAPPO, feedforward MAPPO, HAPPO and TarMAC, 512 games per run, JAX 0.12.1). A third run of recurrent MAPPO adds 7% and
-a fourth 1%. GPU memory here is all that the card shows as taken.
+a fourth 1%. GPU memory here is all that `nvidia-smi` shows as taken on the card while they train.
 
 **Watch Out:** let runs on a shared card finish. NVIDIA does not support stopping one with Ctrl-C or a
 signal: the others can fail, and the service must then be restarted. Every run resumes from its last
@@ -181,8 +181,8 @@ default priority level and no replays; collect full metrics and replays afterwar
 marl_bgs.battle_client(map_id=47, team_a="manual", team_b="tdm-beta-v2")
 ```
 
-The BattleClient compiles the first turn before the page opens, so the first turn takes seconds and later
-turns take almost no time beyond your method's own. The analytical Replay Viewer prepares every agent's view
+The BattleClient compiles the first turn before the page opens, which takes seconds; no later turn compiles
+again. The analytical Replay Viewer prepares every agent's view
 before it opens; switching between agents is then almost instant.
 
 ## The Knobs
@@ -193,7 +193,7 @@ env = marl_bgs.make("tdm", map_id=0, num_envs=512, metrics="none")
 
 | Knob | What It Does |
 | --- | --- |
-| `num_envs` | More games at once, more steps per second (GPU runs are timed at 32, 64, 128, 512 and 1,024). A new value compiles a new program; new weights, keys and maps of the same shape do not |
+| `num_envs` | More games at once, more steps per second. A new value compiles a new program; new weights, keys and maps of the same shape do not |
 | `jax.config.update("jax_compilation_cache_dir", "/path/to/folder")` | Keeps compiled programs for your next Python script; set it before the first compilation, in a folder only you can write to. `python -m marl_battlegrounds` commands do this already |
 | `JAX_PLATFORMS=cuda,cpu` | Keeps host setup checks on the CPU while recording sampled training games |
 | QMIX `buffer_size` | Replay memory grows with `num_envs` × `buffer_size`; the default recipe uses 768 games and 172 rows |

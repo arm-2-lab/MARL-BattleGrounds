@@ -107,7 +107,7 @@ Tutorials, from a checkout: [qmix_training.py](../examples/training/qmix_trainin
 **Watch Out:** another method's settings block is an error. With your own `ppo` block, HAPPO also
 needs `parameter_sharing="class"` or `"none"` in it; TarMAC works only with `"all"`. Recurrent
 PPO, HAPPO and TarMAC need `num_envs` divisible by `groups` × `minibatches` (4), PQN-VDN and
-PQN-IQL by `num_minibatches` (16). Both PQN methods first play 132 random rounds (one round is one
+PQN-IQL by `num_minibatches` (16; 12 in the tuned settings). Both PQN methods first play 132 random rounds (one round is one
 tick of every game in the batch) that count in the budget.
 QMIX saves its replay in every checkpoint; 512 games with the default 1,000 rows
 do not fit a 32 GB card.
@@ -278,7 +278,7 @@ A child continues the same training history; it is not a new seed. See [training
 
 ```bash
 python -m marl_battlegrounds analyze-training runs/first --output-dir runs/report
-python -m marl_battlegrounds.experiments.training_curves 'lineages=[{name:Mine,runs:[runs/first,runs/child]}]' output_dir=runs/curves
+python -m marl_battlegrounds.experiments.training_curves 'lineages=[{name:Mine,runs:[runs/validated]}]' output_dir=runs/curves
 ```
 
 ```python
@@ -288,6 +288,9 @@ result = training.train(training.TrainConfig(), output_dir="runs/logged",
 library = training.collect_actors([result.run_dir], output_dir="models")
 ```
 
+`training_curves` draws validation checks, so it needs runs trained with `validation_opponents`. List a run
+and its extensions in order, for example `runs:[runs/validated,runs/longer]`, to draw them as one curve.
+
 `on_update` gets a copy of each saved update row; `training.make_wandb_callback(run)` sends
 them to Weights & Biases (W&B). `collect_actors` gathers models with a `catalog.json`.
 `marl_bgs.export_bundle("models", output_dir="share", metadata=facts)` zips them
@@ -295,7 +298,8 @@ with `source`, `environment`, `license` and `citation` facts; `prepare_bundle` u
 
 A run folder holds `actors/`, `checkpoints/`, `run_summary.md`, `learning_curves.png`,
 `validation_cells.csv` and `training_updates.jsonl`; `python -m marl_battlegrounds runs ROOT`
-lists every run under a folder with its status, method, seed and steps.
+lists every run under a folder with its status, method, seed and steps. A run that was killed
+still reads "running"; continue it with `resume_from`.
 
 **Watch Out:** a recovery can send a row twice: use `run_id` and `env_steps`. If
 your callback raises, training stops with the row saved. Move a model library as one folder.

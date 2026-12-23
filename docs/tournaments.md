@@ -265,12 +265,13 @@ and cannot measure the speed test. Passing the check does not test the full 10
 hours, RAM or disk. A method name is taken once an entry under it has run this
 season or waits in the queue; you may reuse your own only to resend a run that
 saved nothing. So a new version needs a new name, for example `hydra-mappo-2`.
-An entry made with 1.0.3 still runs 1.0.3's tools, because its `uv.lock` pins
-1.0.3. Its `entry check` names the old rule numbers. Its `entry submit` opens the
-new form with your repository and commit filled in, but also prints notes about
-team members, an entry type and agreements, which no longer apply. To get the
-new tools, change `==1.0.3` to `==1.1.0` on both marl-battlegrounds lines in
-`pyproject.toml`, then run `uv lock` and commit both files.
+An entry made with an earlier version still runs, with that version's tools,
+because its `uv.lock` pins them. Those tools say that training may take 8 hours;
+the limit is 10. The 1.0.3 tools also name the old rule numbers and print notes
+about team members, an entry type and agreements, which no longer apply. To get
+the new tools, change `==1.0.3` or `==1.0.4` to `==1.1.0` on both
+marl-battlegrounds lines in `pyproject.toml`, then run `uv lock` and commit both
+files.
 
 ### How We Run and Score
 

@@ -23,7 +23,7 @@ Setting this up with an AI assistant? Give it [marl-battlegrounds.com/llms.txt](
 | Linux without a GPU | Everything, on the CPU, only slower. |
 | Mac with Apple Silicon | Everything, on the CPU. Every release is install-tested on macOS. |
 | Intel Mac | Through Docker only, not tested yet (JAX has no native Intel Mac build). |
-| Windows | Through WSL2, which runs Ubuntu inside Windows. Not tested yet; it should work. |
+| Windows | Through WSL2, which runs Ubuntu inside Windows. Tested on Windows 11 with an NVIDIA GPU. |
 
 **Watch Out:** canonical tournaments and adding games to a saved tournament need
 Python 3.14. Extending a saved training run needs the exact Python it recorded.

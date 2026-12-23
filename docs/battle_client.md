@@ -121,7 +121,7 @@ python examples/play/battle_client.py simple --policy-a actors/mappo --policy-b 
 ```
 
 [prepare_battle_client.py](../examples/play/prepare_battle_client.py) writes six untrained actor
-folders, one per built-in learner: they test loading, not skill. [battle_client.py](../examples/play/battle_client.py)
+folders, one for each Season 0 method: they test loading, not skill. [battle_client.py](../examples/play/battle_client.py)
 has seven modes, from `simple` to `scenario-partners`; `--help` lists them all. The `hard`
 and `scenario-llm` modes need a model server you start yourself ([llm.md](llm.md)).
 

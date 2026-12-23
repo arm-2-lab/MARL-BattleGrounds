@@ -111,7 +111,8 @@ print(results.head_to_head())  # games, wins, draws, losses, point margin
 
 Your method is always Team A, and paired games swap the spawn ends, so a map's
 layout cannot favor either side. To analyze your own tournament, point the
-[analysis notebook](https://colab.research.google.com/github/Ulixes-8/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb) at it with `MARL_BGS_RESULTS`.
+[analysis notebook](https://colab.research.google.com/github/Ulixes-8/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb) at it with
+`MARL_BGS_RESULTS`; run the tournament with `metrics="full"` first.
 
 ## Watch and Play
 
@@ -122,7 +123,7 @@ python -m marl_battlegrounds replay path/to/game.marlbg-replay.json
 ```python
 import marl_battlegrounds as marl_bgs
 
-marl_bgs.battle_client(team_b="tdm-alpha-v2")  # play in your browser against a scripted team
+marl_bgs.battle_client(map_id=0, team_b="tdm-alpha-v2")  # play in your browser against a scripted team
 ```
 
 ## Baselines

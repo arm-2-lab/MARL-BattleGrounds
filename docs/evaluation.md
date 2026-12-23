@@ -85,7 +85,8 @@ name, not a run folder. `run.selected_actor` is None without validation; then pi
 | A factory | `"my_module:load_my_system"` | What your trusted installed function returns, called once with no arguments |
 
 The older `tdm-alpha`, `tdm-beta` and `tdm-gamma` still work and print a warning once. Use them only to
-repeat earlier results: the newer teams find their way around obstacles better.
+repeat earlier results: the newer teams find their way around obstacles better. In very small
+games, a lone Rogue of the newer teams can get stuck on maps 30, 36 and 48.
 
 ## Mixed Teams and Opponent Pools
 
@@ -148,7 +149,7 @@ every scenario has five slots per team and several agents start dead.
 saved = marl_bgs.load_results("runs/evaluation/RUN_FOLDER")
 print(saved.status, saved.head_to_head(by="map"))
 print(saved.point_margin_summary())
-resumed = marl_bgs.evaluate("tdm-alpha-v2", "tdm-beta-v2", num_episodes=32, resume_from=saved.run_dir)
+resumed = marl_bgs.evaluate(actor, "tdm-alpha-v2", num_episodes=32, resume_from=saved.run_dir)
 ```
 
 Each `output_dir` call makes a new run folder inside it; `result.run_dir` names it.
@@ -157,8 +158,9 @@ anything. Its tables: `episodes`, `priority_metrics`, `full_metrics`, `policy_as
 `point_margin_summary` adds a 95% interval that keeps spawn pairs whole.
 
 **Watch Out:** resume skips finished games and reuses omitted settings, but a
-repeated setting must match: `seed=0` fails against a saved seed of 42. Blank
-cells mean "not measured", never zero.
+repeated setting must match: `seed=0` fails against a saved seed of 42. Resume with
+the same two methods and the same MARL-BGs version as the saved run. Blank cells mean
+"not measured", never zero.
 
 ## Same Seed, Same Game
 

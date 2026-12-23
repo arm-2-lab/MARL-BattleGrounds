@@ -25,10 +25,6 @@
 schema_version: 1
 name: HAPPO Short TDM Screen
 failure_policy: continue
-resources:
-  devices:
-    - device: GPU-6b11a0c4-14e8-6782-8932-1df56d599796
-      max_workers: 1
 cases:
   - id: happo-reference
     seeds: [12259871, 20261001, 20261002]

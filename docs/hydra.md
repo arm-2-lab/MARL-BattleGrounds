@@ -113,7 +113,7 @@ fails only when every declared GPU is missing. Workers sharing a GPU need fracti
 up to at most one; a fraction is not a hard memory cap.
 
 **Several Runs on One GPU:** start NVIDIA's sharing service first, then set `max_workers`. Two recurrent
-MAPPO runs together trained 1.4 times as fast as one: see
+MAPPO runs together trained 1.3 times as fast as one: see
 [Several Runs on One GPU](performance.md#several-runs-on-one-gpu).
 
 ## Resume Without Changing Settings

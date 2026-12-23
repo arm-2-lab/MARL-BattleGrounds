@@ -26,7 +26,7 @@ Then open the pull request and fill in its form. Maintainers run the full test s
 | Folder | What It Holds |
 |---|---|
 | `src/marl_battlegrounds/` | The package |
-| `tests/` | The tests, in 14 folders that mirror the package; the large ones have topic subfolders |
+| `tests/` | The tests, in folders that mirror the package; the large ones have topic subfolders |
 | `examples/` | Short runnable lessons, listed in `examples/README.md` |
 | `docs/` | Short guides |
 | `scripts/dev/` | Contributor tools: checks and generators, with the benchmarks in `benchmarks/` |

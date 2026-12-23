@@ -1,9 +1,11 @@
 # Reproduce the Paper
 
-This folder holds everything needed to repeat the paper's experiments with the
-public MARL-BGs API: the ten training runs of nine methods, the six-method
-search, their launch files, the result tables and the write-ups. The [Hydra guide](../../docs/hydra.md) teaches
-the settings, overrides and studies these commands use.
+This folder covers the ten training runs of nine methods, their round robin,
+scenario, stranger and message games, the settings searches and the speed
+measurements. For each it holds the launch files, the result tables and the
+write-ups, all made with the public MARL-BGs API. The
+[Hydra guide](../../docs/hydra.md) teaches the settings, overrides and studies
+these commands use.
 
 | Path | What It Holds |
 |---|---|
@@ -71,7 +73,9 @@ reads each of them under the same name as `extra_games.py`.
 A stopped command starts again where it stopped, and `--part 1/2` with
 `--part 2/2` shares the work between two processes or cards. In XLA's
 deterministic mode the same card model, code and JAX version repeat every game;
-another card can turn some games the other way.
+another card can turn some games the other way. The
+[published tournament](https://huggingface.co/datasets/MARL-BattleGrounds/tdm-season-1-results)
+names the JAX version that played each pair (`jax_version` in `matchups.csv`).
 
 ### Train the Methods Again
 
@@ -151,7 +155,12 @@ All steps write under one search root, here `/data/hyperparameter-search`, with
 one folder per step: `shapes-and-ppo/`, `q-settings/`, `ff-mappo-levers/`,
 `250m/` and `tournament-250m/` (and `opponents/` for the bundle). Leave out
 `opponent_bundle` and `prepare.py` downloads the released training opponents from
-Hugging Face into `OUTPUT_DIR/opponents/` and checks them the same way.
+Hugging Face into `OUTPUT_DIR/opponents/training-opponents/` and checks them the
+same way. Pass that folder as `opponent_bundle` in the later steps.
+
+The launch files name the GPUs we used. Before each `study start`, put the ids of
+your own GPUs under `resources` in that step's `protocol/study.yaml`;
+`nvidia-smi --query-gpu=uuid --format=csv,noheader` prints them.
 
 ### Step 1: Shapes and PPO Recipes (54 Runs, About 45 GPU-Hours)
 

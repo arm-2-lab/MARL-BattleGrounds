@@ -40,10 +40,10 @@ program compiled a second time on the second turn.
 Compile cost: the first Submit in a DevClient session (the first in this
 Python process) compiles for several seconds, about 6 s on CPU. The first
 Submit after switching to a controller pair not yet used in this process
-compiles the executor again, about 3 s. After that a Submit takes about
-0.03 s. With 7b+pool against TDM-Beta (1 Oct 2026): the first Lock In about
-4 to 7 s on CPU and 12.5 s on the RTX 5090, every later one 0.02 s, where the
-uncompiled route took 3 to 5 s on CPU and 5 to 7 s on the GPU per turn. These
+compiles the executor again, about 3 s. After that the compiled part
+of a Submit takes about 0.03 s. With 7b+pool against TDM-Beta (1 Oct 2026): the
+first Lock In about 4 to 7 s on CPU and 12.5 s on the RTX 5090, the compiled part
+of every later one 0.02 s, where the uncompiled route took 3 to 5 s on CPU and 5 to 7 s on the GPU per turn. These
 CPU and GPU times are examples, not guarantees. The old
 built-in command route holds the service lock during execution. Queued System
 callbacks run outside HTTP, router and service locks; adoption briefly locks

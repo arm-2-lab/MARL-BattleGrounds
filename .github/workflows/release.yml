@@ -14,7 +14,9 @@
 # push the two Docker images to GHCR: ghcr.io/ulixes-8/marl-battlegrounds:
 # <version> (CPU, amd64 and arm64) and :<version>-cuda12 (NVIDIA, amd64). Their
 # builds download the six Season 0 models, so the Hugging Face repositories
-# must be public first.
+# must be public first. GitHub makes a new image private: after the first push
+# under a new owner, set the marl-battlegrounds package to Public by hand, then
+# pull it on a computer that is not logged in.
 # The tag must equal "v" plus the version in pyproject.toml.
 name: Release
 

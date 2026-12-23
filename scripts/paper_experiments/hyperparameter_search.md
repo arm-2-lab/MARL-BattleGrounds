@@ -6,10 +6,11 @@ feedforward IPPO, recurrent QMIX and recurrent PQN-VDN. Studies 1 and 2 measure
 complete recipes on a fixed budget of 40,108,032 transitions per run. Study 3
 continues one run per method to 250,675,200 transitions, and the six continued
 policies play a round robin on the held-out test maps. The search does not
-claim to find a global optimum. Choices made from saved results are listed
-with their reasons in Decisions During the Search. Every number comes from a
-saved record file, and [Where Everything Is](#where-everything-is) gives the
-location of each one.
+claim to find a global optimum. Choices made from saved results are
+numbered and listed with their reasons in
+[Decisions During the Search](#decisions-during-the-search); "decision 10"
+below is row 10 of that table. Every number comes from a saved record file,
+and [Where Everything Is](#where-everything-is) gives the location of each one.
 
 The commands that prepare, run, watch and analyze the study are in
 [the paper experiment scripts](README.md).
@@ -507,11 +508,10 @@ it everywhere.
 
 ### Where Everything Is
 
-Every path below is relative to the search root,
-`artifacts/paper-experiments/hyperparameter-search/` in this checkout. That
-folder is kept locally, outside Git, and will be released with the trained
-models. Every declaration is in
+Every declaration is in
 [`scripts/paper_experiments/hyperparameter_search/`](hyperparameter_search/).
+The run folders and result tables below are named relative to the search root of
+our runs, which is not part of this repository.
 A run folder is `<study folder>/study/cases/<case>/run/`, where `<case>` is
 `<method>-<recipe>--seed-<seed>`, for example
 `shapes-and-ppo/study/cases/mappo-reference--seed-20261002/run/`.

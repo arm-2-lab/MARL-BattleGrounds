@@ -160,6 +160,9 @@ Cluster with uv: unpack the release on scratch storage (the environment is about
 Trained models download from the [MARL-BattleGrounds Hugging Face organization](https://huggingface.co/MARL-BattleGrounds) the first time you use them and stay in your Hugging Face cache. After that, set `HF_HUB_OFFLINE=1` to run without a network. The Docker image already holds the six Season 0 models.
 Released models work offline too: download them once with `python -m marl_battlegrounds models download <name>`, then set `HF_HUB_OFFLINE=1`; see [Released Models](released_models.md#downloads-cache-and-offline-use).
 
+**Watch Out:** leave JAX in its default 32-bit mode. With `jax_enable_x64` on, the first game step stops with an
+error about float32 and float64.
+
 ## Watch Out: Saved Runs Need the Same Python
 
 Extending a saved training run checks the exact Python version that trained it, down to the last number (for example 3.14.5), and the exact versions of `jax`, `jaxlib`, `numpy`, `flax`, `optax` and `orbax-checkpoint` (and `flashbax` for QMIX). `uv python upgrade`, or upgrading any of those packages, stops a run saved before from being extended. The one command and the constraints files keep those packages fixed, but not Python's last number: `start.sh` may pick any Python 3.14. To extend a run saved with another Python, pin it in the folder and run the command again, for example `uv python pin 3.14.5`, then `sh start.sh`. The Docker image already has 3.14.5. Starting a new run from any saved model needs no version match.
