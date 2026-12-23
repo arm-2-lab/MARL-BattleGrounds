@@ -2,8 +2,9 @@
 
 Install the hydra extra, then run::
 
-    python examples/evaluate/scenario_evaluation.py system=tdm-alpha-v2 scenario_ids=[1] \
-        output_dir=artifacts/scenario-evaluation metrics=full replay_episodes=[1]
+    python examples/evaluate/scenario_evaluation.py system=tdm-alpha-v2 \
+        scenario_ids=[1] output_dir=artifacts/scenario-evaluation \
+        metrics=full replay_episodes=[1]
 
 Python callers can pass live Systems or Policies to run(). The public scenario
 loader owns starts; the public evaluator owns actions, memory, results and
