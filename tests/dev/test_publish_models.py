@@ -736,11 +736,14 @@ def test_cards_cite_the_paper_and_take_its_arxiv_number(paper_readme: Path) -> N
 def test_cards_say_how_the_models_run(paper_readme: Path) -> None:
     citation = publish.paper_citation(paper_readme.read_text())
     org = publish.org_card([], citation)
-    assert f"{publish.DATASET_URL}).\n\n{publish.ORG_EXECUTION}\n## Use One" in org
+    models = f"{publish.ORG_EXECUTION}\n{publish.TEN_RUNS}\n## Use a Season 0"
+    assert f"{publish.DATASET_URL}).\n\n{models}" in org
+    assert publish.TEN_RUNS.count("/tdm-baselines-") == 8
     dataset = publish.dataset_card(7_200, [47, 48], ["opponent-a"], citation)
     assert (
         "and the training opponents.\n" + publish.DATASET_EXECUTION + "\nEach model"
     ) in dataset
+    assert "different JAX plays these models but not the same games.\n" in dataset
 
 
 def test_readme_citation_matches_citation_cff() -> None:

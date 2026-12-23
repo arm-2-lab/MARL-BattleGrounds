@@ -162,14 +162,33 @@ DATASET_EXECUTION = (
     "All nine teams, and every training opponent, are decentralized and send no\n"
     f"teammate messages ([leaderboard definitions]({DEFINITIONS_URL})).\n"
 )
+TEN_RUNS = f"""\
+## Ten Training Runs of Eight Methods
+
+We trained eight methods ten times each on Team Deathmatch. Each repository
+holds the ten runs of one method. Use them as opponents, teammates or starting
+points for your own training; each card shows how to load a team.
+
+| Method | Teammate Messages |
+|---|---|
+| [Recurrent IPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-ippo) | None |
+| [Recurrent MAPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-mappo) | None |
+| [Feedforward IPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-ippo) | None |
+| [Feedforward MAPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-mappo) | None |
+| [HAPPO](https://huggingface.co/{ORG}/tdm-baselines-happo) | None |
+| [TarMAC](https://huggingface.co/{ORG}/tdm-baselines-tarmac) | Next tick |
+| [QMIX](https://huggingface.co/{ORG}/tdm-baselines-qmix) | None |
+| [PQN-VDN](https://huggingface.co/{ORG}/tdm-baselines-pqn-vdn) | None |
+"""  # noqa: E501
 ORG_EXECUTION = f"""\
-All the models we have released so far, and the three scripted bots, are
-decentralized and send no teammate messages. Decentralized: the program decides
-for each agent separately, using only that agent's view (which includes what its
-teammates see), its own memory and the messages sent to it. Centralized: one
-program picks all five actions together, so on the same tick it can also use
-each teammate's memory and the actions it picks for them. Any centralized model
-we release says so on its card. The leaderboard shows both facts in its
+The Season 0 models and the three scripted bots are decentralized and send no
+teammate messages. Decentralized: the program decides for each agent
+separately, using only that agent's view (which includes what its teammates
+see), its own memory and the messages sent to it. Centralized: one program
+picks all five actions together, so on the same tick it can also use each
+teammate's memory and the actions it picks for them. Every model's card says
+which it is and whether its agents send messages. The leaderboard shows both
+facts in its
 [Execution and Teammate Messages columns]({DEFINITIONS_URL}).
 """
 # The day the clean copy replaced every released file, once (see clean).
@@ -253,10 +272,11 @@ SAME_GAMES = {
     ),
 }
 _SAME_INPUTS = (
-    "On CPU, or on GPU in deterministic mode, the same file, inputs and settings "
-    "replay the same games. The Season 0 tournament played the original save "
-    "folders, which the results dataset keeps under `season-0-originals/` with "
-    "their weights unchanged."
+    "On one MARL-BGs version, on CPU or on GPU in deterministic mode, the same "
+    "file, inputs and settings replay the same games. A version with a different "
+    "JAX plays the same model but not the same games. The Season 0 tournament "
+    "played the original save folders, which the results dataset keeps under "
+    "`season-0-originals/` with their weights unchanged."
 )
 # One pattern per kind of secret. Each starts with fixed text, which lets the
 # regular expression engine skip quickly through large files.
@@ -1389,9 +1409,9 @@ means the save was not checked. Larger confirmation checks are in
 
 Files run on JAX up to 6 months newer than the JAX that made them, as
 [JAX promises for exported programs](https://docs.jax.dev/en/latest/export/export.html#compatibility-guarantees);
-each file's `model.json` names its JAX version. MARL-BGs pins the JAX its
-released files were made with and, before moving to a JAX outside that window,
-republishes the files in a newer format as new files.
+each file's `model.json` names its JAX version. Each MARL-BGs version
+pins a JAX inside that window. Before moving past it, we republish the files in a
+newer format as new files.
 
 Every file was re-released once, on {RE_RELEASE_DAY}, to remove local folder
 paths from the saved descriptions; programs and weights stayed byte-identical.
@@ -1644,6 +1664,9 @@ TDM-Alpha, TDM-Beta and TDM-Gamma, which ship inside the package. They played
 the ratings, the original save folders and the training opponents.
 {DATASET_EXECUTION}
 Each model comes from a training run of about 250 million game steps.
+
+The tournament ran on JAX 0.10.1, which MARL-BGs 1.0.4 also uses. A version with a
+different JAX plays these models but not the same games.
 
 | Path | Holds |
 |---|---|
@@ -1957,7 +1980,8 @@ complete the Big Nine, the nine systems in the Season 0 table. Every game, ratin
 and original save folder is in the dataset [{ORG}/{DATASET_REPO}]({DATASET_URL}).
 
 {ORG_EXECUTION}
-## Use One in Three Lines
+{TEN_RUNS}
+## Use a Season 0 Model in Three Lines
 
 ```python
 import marl_battlegrounds as marl_bgs

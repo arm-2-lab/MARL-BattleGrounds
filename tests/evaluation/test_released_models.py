@@ -45,6 +45,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -214,6 +215,16 @@ def test_missing_steps_list_nearest_saves_and_other_suffixes_are_refused(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         load_method(REPO + suffix)
+
+
+@pytest.mark.parametrize("missing", ["steps.csv", "config.json", _file(ENTERED)])
+def test_only_a_repository_without_portable_files_points_to_its_card(
+    hub: FakeHub, missing: str
+) -> None:
+    del hub.files[REPO.lower(), COMMIT, missing]
+    with pytest.raises(ValueError, match=f"no file {re.escape(missing)}") as error:
+        load_method(REPO)
+    assert ("card shows how" in str(error.value)) == (missing == "steps.csv")
 
 
 def test_trainconfig_checks_typed_names_by_spelling_only(hub: FakeHub) -> None:
