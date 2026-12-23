@@ -40,7 +40,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
-REPOSITORY_URL = "https://github.com/arm-2-lab/MARL-BattleGrounds"
+REPOSITORY_URL = "https://github.com/Ulixes-8/MARL-BattleGrounds"
 NOT_RUN = {"llm.md", "battle_client.md", "released_models.md"}
 HYDRA_EXAMPLES = {
     "mappo_training",

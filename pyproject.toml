@@ -49,9 +49,9 @@ dependencies = [
 [project.urls]
 Homepage = "https://marl-battlegrounds.com"
 Documentation = "https://marl-battlegrounds.com/#guides"
-Repository = "https://github.com/arm-2-lab/MARL-BattleGrounds"
-Issues = "https://github.com/arm-2-lab/MARL-BattleGrounds/issues"
-Changelog = "https://github.com/arm-2-lab/MARL-BattleGrounds/releases"
+Repository = "https://github.com/Ulixes-8/MARL-BattleGrounds"
+Issues = "https://github.com/Ulixes-8/MARL-BattleGrounds/issues"
+Changelog = "https://github.com/Ulixes-8/MARL-BattleGrounds/releases"
 
 [project.optional-dependencies]
 cuda13 = [

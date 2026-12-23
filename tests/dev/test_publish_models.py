@@ -509,7 +509,7 @@ def test_local_path_rule_finds_paths_and_skips_names_urls_and_binary() -> None:
         "a folder on this computer: /home/sam/runs/actors/a"
     ]
     clean = (
-        b"Hawili, Ulixes Tariq; https://github.com/arm-2-lab/x; hf://datasets/o/r@c/x"
+        b"Hawili, Ulixes Tariq; https://github.com/Ulixes-8/x; hf://datasets/o/r@c/x"
     )
     assert _local_path_findings("card.md", clean) == []
     table = b"ref\n/Users/sam/y\nC:\\Users\\sam\\x\n"

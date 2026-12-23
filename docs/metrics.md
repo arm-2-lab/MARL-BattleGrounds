@@ -194,7 +194,7 @@ end-of-game columns such as `team_a_win` stay NaN.
 ## The Analysis Notebook
 
 [`evaluation_analysis.ipynb`](../examples/evaluate/evaluation_analysis.ipynb)
-([open it in Colab](https://colab.research.google.com/github/arm-2-lab/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb))
+([open it in Colab](https://colab.research.google.com/github/Ulixes-8/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb))
 rebuilds the paper's analysis of the 7,200 Season 0 games from the
 [results dataset](https://huggingface.co/datasets/MARL-BattleGrounds/tdm-season-0-results):
 the ladder, who beats whom on each map, the teamwork that follows Elo, who helps

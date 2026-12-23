@@ -133,7 +133,7 @@ ORG = "MARL-BattleGrounds"
 DATASET_REPO = "tdm-season-0-results"
 ORG_CARD_REPO = f"{ORG}/README"
 CONTACT = "t.hawili@sms.ed.ac.uk"
-CODE_URL = "https://github.com/arm-2-lab/MARL-BattleGrounds"
+CODE_URL = "https://github.com/Ulixes-8/MARL-BattleGrounds"
 # The repository's address before it moved; cleaned text names CODE_URL instead.
 OLD_CODE_URL = "https://github.com/oceansystemslab/MARL-BattleGrounds"
 GUIDE_URL = f"{CODE_URL}/blob/main/docs/released_models.md"

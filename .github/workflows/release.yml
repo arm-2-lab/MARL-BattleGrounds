@@ -11,7 +11,7 @@
 # sdist, check them, write one constraints file per GPU choice from uv.lock,
 # install the wheel on Linux and macOS (the publish guard), upload to PyPI by
 # Trusted Publishing, attach the files to the Release, and build, check and
-# push the two Docker images to GHCR: ghcr.io/arm-2-lab/marl-battlegrounds:
+# push the two Docker images to GHCR: ghcr.io/ulixes-8/marl-battlegrounds:
 # <version> (CPU, amd64 and arm64) and :<version>-cuda12 (NVIDIA, amd64). Their
 # builds download the six Season 0 models, so the Hugging Face repositories
 # must be public first.
@@ -297,7 +297,7 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ghcr.io/arm-2-lab/marl-battlegrounds
+      IMAGE: ghcr.io/ulixes-8/marl-battlegrounds
 
     steps:
       - name: Check out repository
@@ -343,7 +343,7 @@ jobs:
         run: |
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           docker buildx build -f docker/Dockerfile --platform linux/amd64,linux/arm64 --push \
-            --label org.opencontainers.image.source=https://github.com/arm-2-lab/MARL-BattleGrounds \
+            --label org.opencontainers.image.source=https://github.com/Ulixes-8/MARL-BattleGrounds \
             --label "org.opencontainers.image.description=MARL-BattleGrounds ${VERSION}, CPU" \
             --label org.opencontainers.image.licenses=Apache-2.0 \
             -t "${IMAGE}:${VERSION}" .
@@ -373,7 +373,7 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ghcr.io/arm-2-lab/marl-battlegrounds
+      IMAGE: ghcr.io/ulixes-8/marl-battlegrounds
 
     steps:
       - name: Check out repository
@@ -396,7 +396,7 @@ jobs:
       - name: Build and check it as a user runs it, on the CPU
         run: |
           docker build -f docker/Dockerfile --build-arg BUILD=cuda12 \
-            --label org.opencontainers.image.source=https://github.com/arm-2-lab/MARL-BattleGrounds \
+            --label org.opencontainers.image.source=https://github.com/Ulixes-8/MARL-BattleGrounds \
             --label "org.opencontainers.image.description=MARL-BattleGrounds ${VERSION}, NVIDIA CUDA 12" \
             --label org.opencontainers.image.licenses=Apache-2.0 \
             -t "${IMAGE}:${VERSION}" .

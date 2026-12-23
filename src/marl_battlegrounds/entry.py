@@ -63,7 +63,7 @@ from marl_battlegrounds.released_models import (
     _typed_name,  # pyright: ignore[reportPrivateUsage]
 )
 
-FORM_URL = "https://github.com/arm-2-lab/MARL-BattleGrounds/issues/new"
+FORM_URL = "https://github.com/Ulixes-8/MARL-BattleGrounds/issues/new"
 """The GitHub page that opens a new issue in the MARL-BattleGrounds repository."""
 
 FORM_TEMPLATE = "leaderboard_submission.yml"
@@ -733,7 +733,7 @@ scripted bots.
 
 ## Enter It
 
-Read the [rules](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/tournament_rules.md)
+Read the [rules](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournament_rules.md)
 first. Then put your own method in: change the `train` command in
 `entry.yaml`, and `my_entry/` if your run saves its models another way.
 `entry submit` refuses the starter unchanged. A copy that changes only its

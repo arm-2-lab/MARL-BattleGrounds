@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Read the [rules](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/tournament_rules.md) first.
+        Read the [rules](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournament_rules.md) first.
         In your entry's folder, `uv run python -m marl_battlegrounds entry submit` opens this form filled in, once `entry check` passes on your commit.
         The issue title is your method's name, the `name` in `entry.yaml`. We read everything else from `entry.yaml` at your commit.
 
