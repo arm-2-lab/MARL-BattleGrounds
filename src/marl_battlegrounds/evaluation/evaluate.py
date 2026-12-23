@@ -2650,6 +2650,7 @@ def evaluate(
         Capture the Flag has no Red Zone: under ``"ctf"`` the depth must be
         omitted or exactly 0.0, and the pass records 0.0.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode every game plays, the same names make takes: map IDs are
         built in this mode and from its own map listing, and exact EnvConfig
         entries must be in it. On resume an omitted task inherits the saved

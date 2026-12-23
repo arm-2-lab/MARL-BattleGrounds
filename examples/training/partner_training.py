@@ -6,8 +6,9 @@ Install training and hydra, then use JAX_PLATFORMS=cpu::
 
 The default learner owns physical slots 0 and 2. Frozen partners own the other
 active slots; actor inputs and recurrent memory retain their information limits.
-All six built-in learners use the same public training route. The repeated-class
-roster and short default budget are software checks, not learned coordination.
+Every built-in learner uses the same public training route; HAPPO needs
+parameter_sharing=none here, because the roster repeats a class. That roster and the
+short default budget are software checks, not learned coordination.
 Python run accepts live named partners. Hydra accepts ordinary reference mappings.
 Use --help or --cfg job to inspect all settings and choose a new output folder.
 """
@@ -70,8 +71,8 @@ def run(
 ) -> dict[str, Any]:
     """Train a repeated-class roster, select on deployed teams, and evaluate them.
 
-    output_dir must be new. method is mappo, ippo, ff_mappo, ff_ippo, qmix or
-    pqn_vdn; parameter_sharing is all, class or none. partners maps distinct
+    output_dir must be new. method names any built-in
+    learner; parameter_sharing is all, class or none. partners maps distinct
     display aliases to ordinary methods; None chooses ALPHA and the custom idle
     System above. A repeating game-start order visits that declared pool.
     learner_slots names distinct physical slots 0..4 and must leave partner
@@ -135,7 +136,7 @@ def run(
             epochs=1,
             parameter_sharing=parameter_sharing,
         )
-    elif chosen == "pqn_vdn":
+    elif chosen in ("pqn_vdn", "pqn_iql"):
         options["pqn"] = PQNConfig(
             rollout_length=2,
             memory_window=1,
@@ -152,7 +153,7 @@ def run(
             groups=1,
             parameter_sharing=parameter_sharing,
         )
-    rounds = 2 * updates + (3 if chosen == "pqn_vdn" else 0)
+    rounds = 2 * updates + (3 if chosen in ("pqn_vdn", "pqn_iql") else 0)
     config = training.TrainConfig(
         method=chosen,
         num_envs=num_envs,

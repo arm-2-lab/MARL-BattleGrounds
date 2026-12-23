@@ -1753,6 +1753,7 @@ def panel_task_description(
         "red_zone_depth". So tasks under different depths (0.0 included) have
         different IDs, and a saved task is never reused under another depth.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode every game plays. "tdm" records no task key, so Team
         Deathmatch tasks keep their saved bytes and IDs; another mode is
         recorded as "task", needs red_zone_depth 0.0, and checks custom
@@ -2594,6 +2595,7 @@ def validation_task_description(
         "red_zone_depth"; tasks under different depths, 0.0 included, have
         different IDs.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode every game plays. "tdm" records no task key, so Team
         Deathmatch tasks keep their saved bytes and IDs; another mode is
         recorded as "task" and needs red_zone_depth 0.0.
@@ -3498,6 +3500,7 @@ def validate_checkpoint(
         ranking keeps its original depth; its actors may play at this task depth.
         Every mode but Team Deathmatch needs 0.0.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode every validation game plays, on that mode's own maps 42-46
         and with its own winning score (20 points or 3 captures). Pass the
         mode the actor trained in; the trainer passes TrainConfig.task. Only
@@ -3688,6 +3691,7 @@ def validate_random(
         under another depth, or before the rule, is refused before any game.
         Every mode but Team Deathmatch needs 0.0.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode every game plays, as in validate_checkpoint. Only another
         mode is recorded ("task"), so Team Deathmatch tasks keep their saved
         IDs and games.
@@ -3897,6 +3901,7 @@ def read_random_initialization(
         registrations, learner slots and custom conditions to saved evaluation evidence.
         None preserves the historical bare-actor checks. No weights are rebuilt.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode the reusing run plays; the record must have played it.
         Another mode is expected as the task's and the pass options' "task",
         with that mode's winning score; "tdm" expects neither key, as every
@@ -3995,6 +4000,7 @@ def verify_random_result(
         registrations, learner slots and custom conditions to saved evaluation evidence.
         None preserves the historical bare-actor checks. No weights are rebuilt.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode the games must have played. Another mode is expected as the
         task's and the pass options' "task", with that mode's winning score;
         "tdm" expects neither key, as every saved Team Deathmatch record has.
@@ -4094,6 +4100,7 @@ def _verified_random_result(
         registrations, learner slots and custom conditions to saved evaluation evidence.
         None preserves the historical bare-actor checks. No weights are rebuilt.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode the games must have played. Another mode is expected as the
         task's and the pass options' "task", with that mode's winning score;
         "tdm" expects neither key, as every saved Team Deathmatch record has.
@@ -4423,6 +4430,7 @@ def make_slot_diagnostic_schedule(
         task's default (5.0 for "tdm", 0.0 for "ctf"). It cannot be given with
         configs.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode of the built configs, through tasks.make_standard_config.
 
     Returns
@@ -4568,6 +4576,7 @@ def run_slot_diagnostic(
         another depth, or before the rule, is refused. Every mode but Team
         Deathmatch needs 0.0.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode every game plays. Only another mode is recorded in the slot
         task ("task"), so Team Deathmatch tasks keep their saved IDs.
 

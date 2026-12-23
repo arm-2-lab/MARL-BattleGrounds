@@ -7,7 +7,8 @@ tournament), and a module:function factory
 into the Policy or System it returns. Complete learner folders use the same
 actor-only loader. Malformed folders, empty or unknown references and wrong
 factory return types fail; a released model typed without its organization
-fails with the full name suggested, its @ step kept. A factory's own error
+fails with the full name suggested, its @ step kept. A training run's folder is
+refused with the advice to choose one of its models. A factory's own error
 keeps its type. The CLI factory branch calls the same factory loader,
 load_factory, and wraps every error with its cause kept.
 pinned_opponent_evidence records the built-in Random team as installed with no
@@ -639,3 +640,14 @@ def test_artifact_cache_reuses_equivalent_paths_but_rejects_link_aliases(
 
 def test_public_method_loader_is_the_existing_shared_owner() -> None:
     assert marl_bgs.load_method is load_method
+
+
+def test_a_run_folder_given_as_a_model_says_what_to_choose(tmp_path: Path) -> None:
+    (tmp_path / "run_details.json").write_text("{}")
+    with pytest.raises(ValueError, match=r"actor_details\.json$"):
+        load_method(str(tmp_path))
+    (tmp_path / "status.json").write_text("{}")
+    with pytest.raises(ValueError, match="This is a run folder: choose a model"):
+        load_method(str(tmp_path))
+    with pytest.raises(ValueError, match=r"missing: .*absent"):
+        load_method(str(tmp_path / "absent"))

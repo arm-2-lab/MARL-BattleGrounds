@@ -1578,5 +1578,5 @@ def export_model(source: Policy | str | Path, path: str | Path) -> Path:
     if isinstance(source, Policy):
         return _export_policy(source, target)
     if isinstance(cast(object, source), (str, Path)):
-        return _export_builtin(Path(source), target)
+        return _export_builtin(Path(source).expanduser().absolute(), target)
     raise TypeError("export_model needs a Policy or a saved actor folder")

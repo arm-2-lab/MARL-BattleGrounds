@@ -659,6 +659,7 @@ class RunWriter:
         Caller-supplied checkpoint label; unrelated to the recording recovery
         token and absent when unknown.
     task : {"tdm", "ctf"}, default "tdm"
+        Only "tdm" can be played in this release.
         The task a new run's games play. It picks the metric schema the run
         records and the full_metrics.csv columns (metric_schema_for_task_mode):
         a "ctf" run saves a Capture the Flag game's own columns. A resumed run
@@ -4592,5 +4593,8 @@ def _prepare_pass_identity(
                     if k not in execution_fields
                 }
             if old != value:
-                raise ValueError("pass identity differs from the recorded run")
+                raise ValueError(
+                    f"pass identity differs from the recorded run ({name}): resume "
+                    "with the same methods and settings as the saved run"
+                )
     return key, identity, systems

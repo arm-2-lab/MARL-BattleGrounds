@@ -2277,7 +2277,7 @@ def actor_inference_fields(
     input_scale : float
         Positive observation scaling factor stored on the actor record.
     spawn_frame : SpawnFrame, default="world"
-        Observation coordinate frame (``"world"`` or ``"spawn_normalized"``).
+        Observation coordinate frame (``"world"`` or ``"left"``).
         Omitted for default ``"world"`` on non-PQN methods to match schema 1.
     parameter_sharing : ParameterSharing, default="all"
         Weight-sharing mode (``"all"``, ``"class"``, or ``"none"``); omitted

@@ -448,6 +448,7 @@ class TrainConfig:
         The game mode every training and validation game of this run plays: a
         task name that ``make`` accepts: "tdm" (Team Deathmatch) or "ctf"
         (Capture the Flag).
+        Only "tdm" can be played in this release.
         Saved configs leave it out when it is "tdm", so every Team Deathmatch
         run keeps the bytes it had before the setting existed, and a saved
         config without it reads as "tdm". A continuation cannot change it.

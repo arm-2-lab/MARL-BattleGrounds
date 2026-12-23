@@ -27,7 +27,11 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import sys
 import threading
+import warnings
+import zipfile
+import zlib
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -482,7 +486,7 @@ def load_fast_navigation_tables(
     cache_dir: Path | None = None,
     candidates_per_cell: int = CANDIDATES_PER_CELL,
 ) -> FastNavigationTables:
-    """Load fast navigation tables from the disk cache, building once if absent.
+    """Load fast navigation tables from the disk cache, or build and save them.
 
     Parameters
     ----------
@@ -503,14 +507,21 @@ def load_fast_navigation_tables(
     Raises
     ------
     ValueError
-        If ``configs`` fails validation or a cached archive fails its SHA-256
-        array integrity check (corrupted file; delete it to rebuild).
+        If ``configs`` fails validation.
     RuntimeError
         If distinct obstacle tables fail the fingerprint separation check.
 
+    Warns
+    -----
+    UserWarning
+        The cache folder cannot be written. The built tables are returned all the
+        same, and the next process builds them again.
+
     Notes
     -----
-    Host-only. Writes atomically via a temporary file and rename to
+    Host-only. Prints one line to standard error before it builds. A saved file that
+    cannot be read or fails its SHA-256 check is built again and replaced. Writes
+    atomically via a temporary file and rename to
     ``<cache_dir>/<fast_navigation_tables_identity>.npz``. For all 52 installed
     Team Deathmatch maps at ``K = 16`` with ``float16`` walks, the uncompressed
     archive is about 18.0 MiB (about 0.35 MiB per map) and builds once per machine.
@@ -523,30 +534,52 @@ def load_fast_navigation_tables(
         configs, candidates_per_cell=candidates_per_cell
     )
     path = cache_dir / f"{identity}.npz"
-    if path.exists():
+    try:
         with np.load(path) as stored:
             arrays = [stored[name] for name in FastNavigationTables._fields]
-            saved = str(stored["arrays_digest"])
-        if _arrays_digest(arrays) != saved:
-            raise ValueError(f"Cached fast navigation tables are damaged: {path}")
+            whole = _arrays_digest(arrays) == str(stored["arrays_digest"])
+    except (
+        OSError,
+        EOFError,
+        KeyError,
+        TypeError,
+        ValueError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ):
+        whole, arrays = False, []
+    if whole:
         return FastNavigationTables(*(jnp.asarray(array) for array in arrays))
 
+    print(
+        f"Building the scripted teams' route tables for {len(configs)} map(s), once on "
+        "this machine. All 52 maps can take a few minutes.",
+        file=sys.stderr,
+        flush=True,
+    )
     tables = build_fast_navigation_tables(
         configs, candidates_per_cell=candidates_per_cell
     )
     arrays = [np.asarray(array) for array in tables]
-    cache_dir.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp.npz")
     named: dict[str, np.ndarray] = dict(
         zip(FastNavigationTables._fields, arrays, strict=True)
     )
     named["arrays_digest"] = np.asarray(_arrays_digest(arrays))
     try:
-        np.savez(partial, **named)  # pyright: ignore[reportArgumentType]
-        partial.replace(path)
-    except BaseException:
-        partial.unlink(missing_ok=True)
-        raise
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            np.savez(partial, **named)  # pyright: ignore[reportArgumentType]
+            partial.replace(path)
+        finally:
+            partial.unlink(missing_ok=True)
+    except OSError as error:
+        warnings.warn(
+            f"The scripted teams' route tables could not be saved in {cache_dir} "
+            f"({error}), so the next program builds them again. Set XDG_CACHE_HOME "
+            "(LOCALAPPDATA on Windows) to a folder that you can write to.",
+            stacklevel=2,
+        )
     return tables
 
 

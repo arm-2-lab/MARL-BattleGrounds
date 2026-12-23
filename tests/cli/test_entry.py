@@ -445,6 +445,15 @@ def test_an_outside_path_with_no_files_fails_its_download(
                 exec(entry._FETCH_CODE, {})
 
 
+def test_a_changed_file_is_named_in_full(starter: Path) -> None:
+    (starter / "entry.yaml").write_text("changed")
+    (starter / "new file.txt").write_text("new")
+    with pytest.raises(entry._StepFailedError) as refused:
+        entry._Checker(str(starter), None, starter.parent, 0.05, None).step_1(starter)
+    assert "first: entry.yaml; " in str(refused.value)
+    assert "new file.txt" in str(refused.value)
+
+
 def test_a_run_with_nothing_saved_waits_only_when_stopped(
     starter: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

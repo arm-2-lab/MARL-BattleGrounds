@@ -745,7 +745,9 @@ def train_psro(
         decaying learning rate, no round fits the
         budget, or a round's folder stopped before its first save (delete
         that folder and call again). All but the last are raised before any
-        file is written or game played.
+        file is written or game played. Training settings and method names are
+        checked later: after such an error, delete ``output_dir`` before you call
+        again with other settings.
 
     Notes
     -----

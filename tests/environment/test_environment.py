@@ -7,7 +7,8 @@ and native rewards unchanged, and retain producing terminal
 facts through AutoReset while using neutral values for padding. make refuses
 any supplied Red Zone depth, even the
 default 5.0 or 0.0, when an exact env_config owns the rules, and refuses one
-with neither map_id nor env_config. make refuses a task name that is not
+with neither map_id nor env_config; it refuses None as a depth, and reads the
+default score of 20 and 300 steps as left out. make refuses a task name that is not
 supported, and its message lists the supported names ("koth" is told that
 King of the Hills is not released). Each handle plays one
 task mode: its task's, or neutral for "tdm" given a neutral env_config. reset
@@ -774,3 +775,19 @@ def test_a_mode_branch_stays_a_branch_inside_vmap() -> None:
     )
     # A mode batched across games turns every mode cond into select_n.
     assert "cond[" in str(program)
+
+
+def test_make_reads_its_default_rules_as_left_out() -> None:
+    config = make(
+        "tdm", map_id=0, score_threshold=7, num_envs=None, balance_spawn_locations=False
+    )
+    ready = config.reset(jax.random.key(0))[1].config
+    for score in (None, 20):
+        kept = make("tdm", env_config=ready, score_threshold=score, max_steps=300)
+        state = kept.reset(jax.random.key(0))[1]
+        assert int(state.config.team_deathmatch_score_threshold) == 7
+    with pytest.raises(ValueError, match="cannot be combined"):
+        make("tdm", env_config=ready, score_threshold=21)
+    for given in ({"map_id": 0, "num_envs": 2}, {"env_config": ready}, {}):
+        with pytest.raises(TypeError, match="red_zone_depth"):
+            make("tdm", red_zone_depth=None, **given)  # pyright: ignore

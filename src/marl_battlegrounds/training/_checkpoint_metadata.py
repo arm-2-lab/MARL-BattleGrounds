@@ -173,7 +173,16 @@ def _object(value: object, name: str) -> dict[str, Any]:
 def _read_json(path: Path) -> dict[str, Any]:
     """Read a finite JSON object, rejecting duplicate keys and symbolic links."""
     if path.is_symlink() or not path.is_file():
-        raise ValueError(f"Required regular file is missing: {path.name}")
+        hint = ""
+        # Only a training run's folder holds both files.
+        if all(
+            (path.parent / f"{x}.json").is_file() for x in ("run_details", "status")
+        ):
+            hint = (
+                ". This is a run folder: choose a model in its actors/ or checkpoints/ "
+                "folder, such as training.load_run(folder).final_actor"
+            )
+        raise ValueError(f"Required regular file is missing: {path}{hint}")
 
     return _parse_json(path.read_bytes(), path.name)
 
@@ -549,7 +558,7 @@ def _directory(path: Path) -> Path:
         if ancestor.is_symlink():
             raise ValueError("Checkpoint directories must not use symbolic links")
     if not absolute.is_dir():
-        raise ValueError("Checkpoint directory is missing")
+        raise ValueError(f"Checkpoint directory is missing: {path}")
     return absolute
 
 

@@ -146,7 +146,10 @@ def build_tournament_schedule(
         or episodes_per_pair <= 0
         or episodes_per_pair % (2 * len(map_ids))
     ):
-        raise ValueError("episodes_per_pair must be divisible by twice the map count")
+        raise ValueError(
+            "games_per_opponent must be a positive multiple of twice the map count, "
+            f"{2 * len(map_ids)} here; got {episodes_per_pair}"
+        )
     match_count = len(names) * (len(names) - 1) // 2 * episodes_per_pair
     if match_count > 2**31 - 1:
         raise ValueError("Tournament episode IDs exceed the positive int32 domain")

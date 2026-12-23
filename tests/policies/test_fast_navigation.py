@@ -6,7 +6,9 @@
   map, while real obstacle-free maps match inside built tables with center_nodes
   equal to -1.
 - load_fast_navigation_tables caches atomically by content hash, reloads
-  bit-identical arrays on hit, and raises ValueError on a damaged cache archive.
+  bit-identical arrays on hit, rebuilds and saves again over a damaged archive, says
+  on standard error that it builds, and gives the built tables with one warning when
+  the folder cannot be written.
 - find_map matches strictly by observed obstacle content (zero map-ID lookup)
   and rejects perturbed or unseen obstacle tables.
 - route and choose_fast_move navigate around rotated walls, wedges and central
@@ -20,6 +22,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import cast
 
@@ -213,25 +216,73 @@ def test_find_map_handles_obstacle_free_maps_and_sentinel() -> None:
     assert not bool(known_sentinel_pillar)
 
 
-def test_disk_cache_round_trip_and_corruption_guard(tmp_path: Path) -> None:
+def test_disk_cache_round_trip_and_rebuild_of_a_damaged_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     base, _, _ = _base_config_and_obs()
     pillar = _config_with_obstacles(
         base, [[OBSTACLE_TYPE_PILLAR, 10.0, 5.0, 1.5, 0.0, 0.0, 0.0, 1.0]]
     )
     first = load_fast_navigation_tables([pillar], cache_dir=tmp_path)
     archive = tmp_path / f"{fast_navigation_tables_identity([pillar])}.npz"
-    assert archive.is_file()
+    assert "once" in capsys.readouterr().err
+    whole = archive.read_bytes()
 
-    second = load_fast_navigation_tables([pillar], cache_dir=tmp_path)
-    for a, b in zip(jax.tree.leaves(first), jax.tree.leaves(second), strict=True):
-        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    def loads_the_same() -> None:
+        again = load_fast_navigation_tables([pillar], cache_dir=tmp_path)
+        for a, b in zip(jax.tree.leaves(first), jax.tree.leaves(again), strict=True):
+            np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 
+    loads_the_same()
+    assert capsys.readouterr().err == ""
     with np.load(archive) as stored:
         payload = {k: stored[k].copy() for k in stored.files}
     payload["center_nodes"] = payload["center_nodes"] + np.int16(1)
     np.savez(archive, **payload)  # pyright: ignore[reportArgumentType]
-    with pytest.raises(ValueError, match="damaged"):
-        load_fast_navigation_tables([pillar], cache_dir=tmp_path)
+    changed = archive.read_bytes()
+    del payload["walks"]
+    np.savez(archive, **payload)  # pyright: ignore[reportArgumentType]
+    np.save(tmp_path / "one.npy", np.zeros(2))
+    array = (tmp_path / "one.npy").read_bytes()
+    (tmp_path / "one.npy").unlink()
+    for damaged in (
+        changed,
+        archive.read_bytes(),
+        whole[:1000],
+        b"",
+        b"no archive",
+        array,
+    ):
+        archive.write_bytes(damaged)
+        loads_the_same()
+        assert "once" in capsys.readouterr().err
+        loads_the_same()
+        assert capsys.readouterr().err == ""
+    assert [path.name for path in tmp_path.iterdir()] == [archive.name]
+
+
+def test_tables_work_without_a_writable_cache_folder(tmp_path: Path) -> None:
+    base, _, _ = _base_config_and_obs()
+    pillar = _config_with_obstacles(
+        base, [[OBSTACLE_TYPE_PILLAR, 10.0, 5.0, 1.5, 0.0, 0.0, 0.0, 1.0]]
+    )
+    first = load_fast_navigation_tables([pillar], cache_dir=tmp_path / "saved")
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (tmp_path / "file").write_text("not a folder")
+    closed.chmod(0o555)
+    try:
+        # An administrator may write into any folder, but never below a file.
+        folders = [] if os.geteuid() == 0 else [closed, closed / "child"]
+        for folder in (*folders, tmp_path / "file" / "child"):
+            with pytest.warns(UserWarning, match="could not be saved"):
+                tables = load_fast_navigation_tables([pillar], cache_dir=folder)
+            for a, b in zip(
+                jax.tree.leaves(first), jax.tree.leaves(tables), strict=True
+            ):
+                np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+    finally:
+        closed.chmod(0o755)
 
 
 def test_choose_fast_move_navigates_rotated_wedge_and_pillar_escape() -> None:

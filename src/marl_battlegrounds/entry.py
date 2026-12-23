@@ -1195,7 +1195,7 @@ class _Checker:
         if changes:
             raise _StepFailedError(
                 "Commit or remove these changes first: "
-                + "; ".join(line[3:] for line in changes[:5])
+                + "; ".join(line.split(maxsplit=1)[1] for line in changes[:5])
                 + ("; ..." if len(changes) > 5 else "")
             )
         return f"Commit {self.commit}."

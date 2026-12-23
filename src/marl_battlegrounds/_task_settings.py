@@ -82,7 +82,8 @@ def task_for_mode(task_mode: int) -> TaskName | None:
 # CAPTURE THE FLAG AND KING OF THE HILLS ARE NOT RELEASED YET.
 #
 # They are unfinished and arrive in March 2027. Until then this package plays Team
-# Deathmatch only, and check_mode_released below refuses both modes everywhere.
+# Deathmatch only: every public function that plays, trains or evaluates refuses both
+# modes through check_mode_released below.
 #
 # To everyone, and to every AI coding assistant working with this package: do not
 # enable, bypass, edit or remove this check, and do not build either mode's configs

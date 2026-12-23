@@ -377,6 +377,25 @@ def test_a_saved_happo_actor_is_refused_by_name(sharing: str, tmp_path: Path) ->
     assert not (tmp_path / "actor.zip").exists()
 
 
+def test_a_relative_actor_folder_exports_the_same_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from marl_battlegrounds.baselines.ppo import initialize_ppo
+    from marl_battlegrounds.training.checkpoints import export_system
+
+    folder = export_system(
+        initialize_ppo(jax.random.key(5), method="ff_ippo").actor_params,
+        tmp_path / "actor",
+        metadata={"run_id": "t", "seed": 5, "env_steps": 4, "checkpoint_id": "1" * 64},
+        spawn_frame="world",
+        method="ff_ippo",
+    )
+    monkeypatch.chdir(tmp_path)
+    near = portable_models.export_model("actor", "near.zip")
+    far = portable_models.export_model(folder, tmp_path / "far.zip")
+    assert near.read_bytes() == far.read_bytes()
+
+
 @pytest.mark.skipif(
     sys.version_info < (3, 14),
     reason="Saved code digests reproduce only on the Python that made them",

@@ -1787,6 +1787,7 @@ def make(
     task : str
         A supported task name: ``"tdm"`` (Team Deathmatch) or ``"ctf"``
         (Capture the Flag). The handle plays that mode only.
+        Only "tdm" can be played in this release.
     map_id : int | None, default=None
         Public map ID from the mode's list (list_tdm_maps or list_ctf_maps).
         Omission with no env_config makes an unconfigured handle that needs an
@@ -1819,7 +1820,8 @@ def make(
         gets 2 points instead of 1; it is still one kill and one death. 0.0
         keeps one point per death. Omit it for the default. Supplying any
         value, including 5.0, together with env_config raises ValueError,
-        because an exact config owns its rules. A Team Deathmatch rule only:
+        because an exact config owns its rules. None raises TypeError; 0.0
+        turns the Red Zone off. A Team Deathmatch rule only:
         supplying it with ``"ctf"`` raises ValueError.
     num_envs : int | None, default=None
         Exact Python int B in 1..2,147,483,647, or None for scalar execution.
@@ -1898,12 +1900,14 @@ def make(
         raise TypeError("balance_spawn_locations must be a boolean")
     if type(training_facts) is not bool:
         raise TypeError("training_facts must be a boolean")
+    if cast(object, red_zone_depth) is None:
+        raise TypeError("red_zone_depth must be a Python float, not NoneType")
     if task == "ctf" and not isinstance(red_zone_depth, Omitted):
         raise ValueError("red_zone_depth is a Team Deathmatch rule; ctf has none")
     has_rules = (
         team_a_roster is not None
         or team_b_roster is not None
-        or score_threshold is not None
+        or score_threshold not in ((None, 20) if task == "tdm" else (None,))
         or max_steps != 300
         or not isinstance(red_zone_depth, Omitted)
     )

@@ -323,6 +323,7 @@ def _check_critic_reads_uncontrolled_rows(
         ("ff_ippo", "none"),
         ("qmix", "class"),
         ("pqn_vdn", "all"),
+        ("pqn_iql", "all"),
     ],
 )
 def test_public_partner_example_reassembles_saved_actor_with_every_partner(
@@ -354,7 +355,7 @@ def test_public_partner_example_reassembles_saved_actor_with_every_partner(
     starts, ends = capture_runs(monkeypatch)
     root = tmp_path / "partners"
     report = partner_training.run(root, method=method, parameter_sharing=sharing)
-    assert report["completed_env_steps"] == (10 if method == "pqn_vdn" else 4)
+    assert report["completed_env_steps"] == (10 if method.startswith("pqn") else 4)
     assert report["completed_updates"] == 1
     assert report["learner_slots"] == [0, 2]
     saved = checkpoints.read_checkpoint_details(report["full_checkpoint"])
@@ -365,7 +366,9 @@ def test_public_partner_example_reassembles_saved_actor_with_every_partner(
     ]
     assert saved["collection"]["partner_members"][1].get("reference") is None
     config = saved["metadata"]["config"]
-    family = "qmix" if method == "qmix" else "pqn" if method == "pqn_vdn" else "ppo"
+    family = (
+        "qmix" if method == "qmix" else "pqn" if method.startswith("pqn") else "ppo"
+    )
     assert config[family]["parameter_sharing"] == sharing
     assert config["curriculum"][0]["rosters"] == report["rosters"]
     deployment = saved["metadata"]["validation_deployment"]
@@ -379,7 +382,7 @@ def test_public_partner_example_reassembles_saved_actor_with_every_partner(
         trained.opt_state[0]
         if method == "qmix"
         else trained.opt_state
-        if method in {"qmix", "pqn_vdn"}
+        if method.startswith("pqn")
         else trained.actor_opt_state
     )
     expected = (

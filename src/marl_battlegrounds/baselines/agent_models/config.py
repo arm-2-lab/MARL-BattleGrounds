@@ -68,7 +68,9 @@ class POAMConfig:
         act_loss`` verbatim.
     ed_bce_loss : bool, default=False
         When True, apply a sigmoid to decoded observations and compute binary
-        cross-entropy instead of mean-squared error.
+        cross-entropy instead of mean-squared error. Cross-entropy needs targets
+        in [0, 1], and wall angles reach -1, so on maps with angled walls the
+        reported loss can fall below zero. Prefer the default there.
     ed_model_uncontrolled_only : bool, default=False
         When True, target only uncontrolled teammates; when False, model all
         other active teammates of trainable modelers.

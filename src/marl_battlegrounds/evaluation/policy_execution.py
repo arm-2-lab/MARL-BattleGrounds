@@ -438,10 +438,10 @@ def policy(name: str) -> Policy:
     -----
     This host lookup does not run an environment or load a learned checkpoint.
     The very first call on a machine for any v2 or DELTA bot builds the 52-map
-    navigation tables on the host (several seconds, ~18 MiB saved to the user
-    cache directory); later calls and processes load the verified ``.npz``
-    archive in milliseconds and share it in memory. For custom map sets, use
-    ``make_fast_tdm_policy`` from
+    navigation tables on the host (up to a few minutes, announced by one line on
+    standard error; ~18 MiB saved to the user cache directory); later calls and
+    processes load the verified ``.npz`` archive in milliseconds and share it in
+    memory. For custom map sets, use ``make_fast_tdm_policy`` from
     ``marl_battlegrounds.modes.team_deathmatch.bots.fast_bots``.
     """
     return _policy(name, warn=True, stacklevel=3)
