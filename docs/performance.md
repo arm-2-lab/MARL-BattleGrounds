@@ -76,8 +76,7 @@ One run of 250,675,200 transitions, with its opponents, setup and validation, al
 | PQN-VDN | 768 | 1.9-2.2 |
 | PQN-IQL | 768 | 2.1-2.2 |
 
-**Watch Out:** small runs are mostly setup: with trained opponents, a fresh run spends 25-31 s on setup
-and 37-78 s compiling before its first block. A short run's time per transition misleads.
+**Watch Out:** small runs are mostly setup and compiling, so a short run's time per transition misleads.
 
 ## Several Runs on One GPU
 
@@ -124,17 +123,15 @@ because it plans every agent's path by rules, so pools with scripted opponents t
 XLA_FLAGS=--xla_gpu_deterministic_ops=true python -m marl_battlegrounds tournament --config field.json
 ```
 
-A 7,200-game round robin (nine entrants, test maps 47-51, 128 games at once, one RTX 5090)
-took 491-508 s in normal GPU mode with priority metrics. Deterministic mode, which repeats
-runs game for game, took 479-488 s: no measurable cost. Full metrics for every game made it
-834 s, and 392 MB on disk instead of 40 MB; recording 23 replays made it 738 s. Neither metrics
-nor recording changes which games are played.
+Deterministic mode repeats tournament games exactly at no measurable cost. Full metrics for every game
+and recorded replays both take extra time, and full metrics take about ten times the disk: 392 MB instead
+of 40 MB for a 7,200-game round robin. Neither metrics nor recording changes which games are played.
 
 | Item | Size |
 | --- | --- |
 | Priority or full metrics in each step's `info` | 80 or 55,960 bytes per game |
-| A BattleClient replay of a 177-tick or 300-tick game | 14.8 MB or 23.7 MB, saved in about 8 s or 13 s |
-| A recorded-loop checkpoint holding one unfinished 112 kB replay (32 games) | 249 kB, saved in 34.5 ms, restored in 433.2 ms |
+| A BattleClient replay of a 177-tick or 300-tick game | 14.8 MB or 23.7 MB |
+| A recorded-loop checkpoint holding one unfinished 112 kB replay (32 games) | 249 kB |
 
 **Watch Out:** `metrics="none"` and no replay choices skip that work entirely. Train with the
 default priority level and no replays; collect full metrics and replays afterwards.
