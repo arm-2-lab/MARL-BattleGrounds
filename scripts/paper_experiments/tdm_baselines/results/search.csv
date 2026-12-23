@@ -122,6 +122,9 @@ ppo,ff_mappo,entropy-3e-2,20261213,-8.1042
 ppo,ff_mappo,grad-limit-10,20261211,-3.0667
 ppo,ff_mappo,grad-limit-10,20261212,-7.0438
 ppo,ff_mappo,grad-limit-10,20261213,-4.8542
+ppo,ff_mappo,agent-state-epochs-10-clip-1e-1,20261211,4.5271
+ppo,ff_mappo,agent-state-epochs-10-clip-1e-1,20261212,6.2521
+ppo,ff_mappo,agent-state-epochs-10-clip-1e-1,20261213,3.8646
 happo,happo,reference,20261211,3.4438
 happo,happo,reference,20261212,6.2562
 happo,happo,reference,20261213,-0.2854
