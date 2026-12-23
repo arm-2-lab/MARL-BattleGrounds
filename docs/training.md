@@ -33,7 +33,7 @@ and 10,000,000 transitions with untuned settings; for a full run, use the tuned 
 
 | Setting | Default | What It Does |
 | --- | --- | --- |
-| `num_envs` | 32 | Games played side by side. Even, and it must fit the budget and the method's minibatch rules; the tuned recipes use 512 (PPO) and 768 (QMIX, PQN-VDN). |
+| `num_envs` | 32 | Games played side by side. Even, and it must fit the budget and the method's minibatch rules; the tuned recipes use 512 (PPO) and 768 (QMIX, PQN-VDN, PQN-IQL). |
 | `total_env_steps` | 10,000,000 | Exact real transitions; must divide by `num_envs`. |
 
 ## Train With the Tuned Settings
@@ -53,6 +53,19 @@ Naming a method gives the learner settings, reward, number of games and 250,675,
 our own ten training runs. Both ways give the same settings. They name no opponents, so games are
 80% self-play and 20% past copies, and no validation opponents, so there is no best checkpoint
 until you add some, as the command does.
+
+To repeat our ten runs of a method, opponents included, start its launch file from the repository's folder:
+
+```bash
+python -m marl_battlegrounds study start --config scripts/paper_experiments/tdm_baselines/final/happo.yaml --output-dir runs/final-happo
+```
+
+| Part | What Our Ten Runs Used |
+| --- | --- |
+| Training opponents | 60% the learner itself, 20% its 12 newest saved copies, 15% the six Season 0 models, 5% the older `tdm-alpha`, `tdm-beta` and `tdm-gamma` |
+| Season 0 models | Early saves at first; later saves take over at 40, 60, 80 and 100 million steps |
+| Checks | 34 per run, on maps 42 to 46 against the six final Season 0 models, 240 games each |
+| Which save is kept | The two best checks and the last one play 480 new games each; the highest point margin wins |
 
 **Watch Out:** `TrainConfig(method="happo")` is not tuned. Leave out `retain_all_actors=False` only
 if you want every save's actor, which takes gigabytes.
@@ -326,11 +339,11 @@ training.train(resume_from="runs/candidate-1")  # later, only for the better hal
 A search for settings costs most when every candidate trains to the end. Stop the weak ones early:
 
 1. Train every candidate for 80 million steps.
-2. Continue the better half to 160 million steps, and keep the best on the validation maps.
+2. Continue the better half to about 160 million steps, and keep the best on the validation maps.
 3. Train the winner to the end on new seeds.
 
-We replayed this search 40,000 times on our own saved runs: eight methods, with three random runs of
-each method per search. It found the best method in 99% of the searches, for 47% of the steps. Without
+We replayed this search 40,000 times on our own saved runs of eight methods, with three random runs of
+each method per search and the second stop at 156 million steps. It found the best method in 99% of the searches, for 47% of the steps. Without
 that clear winner, it found the next best in 83%.
 
 **Watch Out:** declare each candidate as a full run and pause it, as above, so that its schedules stay

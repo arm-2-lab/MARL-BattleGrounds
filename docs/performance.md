@@ -139,8 +139,9 @@ XLA_FLAGS=--xla_gpu_deterministic_ops=true python -m marl_battlegrounds tourname
 
 A 7,200-game round robin (nine entrants, test maps 47-51, 128 games at once, one RTX 5090)
 took 491-508 s in normal GPU mode with priority metrics. Deterministic mode, which repeats
-runs game for game, took 479-482 s: no measurable cost. Full metrics made it 589 s, and
-recording 23 replays 738 s. Neither metrics nor recording changes which games are played.
+runs game for game, took 479-488 s: no measurable cost. Full metrics for every game made it
+834 s, and 392 MB on disk instead of 40 MB; recording 23 replays made it 738 s. Neither metrics
+nor recording changes which games are played.
 
 | Item | Size |
 | --- | --- |

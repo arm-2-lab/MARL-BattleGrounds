@@ -120,6 +120,10 @@ Your trained (focal) team plays slots 0-3 and a partner it may never have met pl
 slot 4. [`cross_play_and_zsc.py`](../examples/evaluate/cross_play_and_zsc.py) plays every
 focal, partner and opponent combination with paired spawns and saves `games.csv`.
 
+To see what a stranger costs, choose one as strong as the agent it replaces: pick a run whose own team
+has about the same point margin. Then play the team with and without it from the same seed, maps, spawn
+ends and opponents, and compare game by game. Otherwise you may measure a weaker player, not a stranger.
+
 **Watch Out:** its "familiar" and "held out" labels are what you declare, not a
 check of training history. A few short games do not prove zero-shot coordination.
 
