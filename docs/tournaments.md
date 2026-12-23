@@ -176,12 +176,12 @@ one our run uses.
 
 | Command | What It Does |
 | --- | --- |
-| `entry new NAME` | Writes a starter entry in the folder `NAME`: `pyproject.toml`, `entry.yaml`, a `load()` function, a README and, when uv is installed, `uv.lock`, and makes the folder a Git repository. The starter trains Season 0's Recurrent MAPPO recipe against itself, its past saves and the three scripted bots. The folder's name is your method's name unless `--name` gives another; it becomes the entry's name on the leaderboard and its Hugging Face repo, which the command prints. |
+| `entry new NAME` | Writes a starter entry in the folder `NAME`: `pyproject.toml`, `entry.yaml`, a `load()` function, a README and, when uv is installed, `uv.lock`, and makes the folder a Git repository. The starter trains our Recurrent MAPPO recipe against itself, its past saves and the scripted bots. The folder's name is your method's name unless `--name` gives another; it becomes the entry's name on the leaderboard and its Hugging Face repo, which the command prints. |
 | `entry check` | Checks your current commit the way we will: a fresh clone, the install from `uv.lock` (which must install a released marl-battlegrounds from PyPI, any version), the models `entry.yaml` lists, a 15-minute training test, loading, export to a portable model file and the speed test. Saves the result in `.git/marl-bgs-entry-check/COMMIT.json`. |
 | `entry submit` | Opens the GitHub issue form with the method name, repository and commit filled in, and prints the same link (`--no-browser` only prints). Tick the license box, and the private box if your repository is private, then submit. It refuses uncommitted changes, a commit on no remote branch, a commit without a passing check and the unchanged starter. |
 
 Put your own method into the starter before you submit, because an unchanged
-starter is a duplicate of Season 0's Recurrent MAPPO. You do not need to train
+starter is a duplicate of our Recurrent MAPPO. You do not need to train
 at home; `entry check` trains for 15 minutes, and our run does the real
 training.
 
@@ -228,12 +228,24 @@ January 1, April 1, July 1 and October 1. Entries close 72 elapsed hours before
 each. Season 1's entries close at 00:00 UK time on December 29, 2026, and its
 table is published on January 1, 2027. Its games are played on version
 1.1.0. Season 2's entries close at 00:00 UK time on
-March 29, 2027, and its table is published on April 1, 2027. Each table goes on
-the website's [leaderboard](https://marl-battlegrounds.com/#leaderboard), and
-its games and every entrant go on Hugging Face. Season 0 is our six baselines
-and three scripted bots, rated on the test maps. The bots are reference
-opponents built as part of the benchmark, so the training rules do not apply to
-them.
+March 29, 2027, and its table is published on April 1, 2027. The website's
+[leaderboard](https://marl-battlegrounds.com/#leaderboard) shows the current
+table. Every season's table, games and entrants are on Hugging Face.
+
+**The Nine Methods.** Season 1 starts with our nine baselines. Each was trained
+ten times, and each row of the table is one method. Its Elo is the
+interquartile mean of its ten teams' Elos, with a 95% interval over the ten
+runs, and its point margin stands beside it. The two can order close methods
+differently, because many games are draws: Elo counts who won, and margin
+counts by how much. An entry is one run, so its row says so.
+
+**The Season 0 Starter Set.** Six earlier baselines, one run each, and three
+scripted bots were the first opponents we released. They are not on the
+leaderboard. They stay on
+[Hugging Face](https://huggingface.co/datasets/MARL-BattleGrounds/tdm-season-0-results)
+with their games and ratings, and you may train with them. Every entry sent
+before December 29, 2026 also plays these nine, as the rules said when
+Season 1 opened.
 
 **Our Machine.** One RTX 5090 (32 GB), an AMD Ryzen 9 9950X3D (16 cores, 32
 threads), 48 GB of RAM and 50 GB of disk for what your run writes (temporary
@@ -285,7 +297,8 @@ rolls forward to the next season and keeps its place in the queue.
 **The Games.**
 
 - Your entry plays as Team A, and the spawn ends swap between paired games: 200
-  games against each of the nine systems, 40 on each test map 47 to 51.
+  games against each of the nine methods, 40 on each test map 47 to 51. Against a
+  method with ten runs, that is 20 games against each of its ten teams.
 - Both teams use the same five-class roster in the same order (Mage, Warrior,
   Hunter, Rogue and Priest). First to 20 points wins, and a game still running
   at tick 300 is a draw. The Red Zone depth is 5.0, and 128 games run at once.
@@ -300,17 +313,16 @@ rolls forward to the next season and keeps its place in the queue.
 
 **The Ratings.**
 
-- We fit one joint Elo for the nine systems plus your entry, as in [Read the
-  Ratings](#read-the-ratings), and refit it before each entry. Elo is shown and
+- We fit one joint Elo for every team of the nine methods plus your entry, as in
+  [Read the Ratings](#read-the-ratings), and refit it before each entry. Elo is shown and
   compared as whole numbers.
-- Your entry joins if its Elo is higher than the lowest system's; equal is not
-  enough. The lowest system leaves. If several tie for last, the one with the
+- Your entry joins if its Elo is higher than the lowest method's; equal is not
+  enough. The lowest method leaves. If several tie for last, the one with the
   lower expected score against the others leaves; if that ties too, the one that
-  joined earliest leaves (among Season 0 systems, the later one in Season 0's
-  order).
+  joined earliest leaves.
 - Rank follows the whole-number Elo. [Tiers](#tiers) are labels beside it. Elo
   from different seasons cannot be compared, because each season has its own
-  nine systems.
+  nine methods.
 - Rank 1 of each season joins the Hall of Champions. A system that stays Rank 1
   gets one banner showing its reign.
 - Each table shows every entry's type (Learned, Scripted, Hybrid or Language
@@ -324,7 +336,7 @@ rolls forward to the next season and keeps its place in the queue.
 we publish its code, results, one saved model per 5 million training steps and
 the entered save under Apache-2.0, with the season's table; we do not release
 training state. Every entrant goes into one general pool you can download, and
-each season's nine systems also get their own folder. A system that leaves the
+each season's nine methods also get their own folder. A method that leaves the
 leaderboard stays in the pool and in past tables.
 
 **Why These Numbers.**
@@ -339,7 +351,7 @@ leaderboard stays in the pool and in past tables.
   game step and doing more with each hour on the card.
 - **The play limits** exist because every entrant becomes a downloadable
   training opponent, so a slow or memory-hungry entrant would slow down
-  everyone who trains against it. Every Season 0 entrant plays well above the
+  everyone who trains against it. Every Season 0 system plays well above the
   speed floor and well under the memory limit.
 - **One official run by us, on one fixed and published machine,** follows the
   MineRL 2020 and Procgen 2020 competitions, which also retrained every

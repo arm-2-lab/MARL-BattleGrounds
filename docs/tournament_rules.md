@@ -3,7 +3,7 @@
 These rules cover Team Deathmatch on the Official Leaderboard. We publish a
 new leaderboard at 00:00 UK time on January 1, April 1, July 1 and October 1,
 and the entry deadline is 72 hours before each. Your entry plays the nine
-systems on the leaderboard and takes the lowest one's place if its Elo is
+methods on the leaderboard and takes the lowest one's place if its Elo is
 higher.
 
 1. **Any JAX System.** Any system that runs as pure JAX and exports to our

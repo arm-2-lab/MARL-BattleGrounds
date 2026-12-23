@@ -1,6 +1,6 @@
 # Released Models on Hugging Face
 
-The six trained Season 0 models are on Hugging Face, with a file for every save from
+The six trained models of the Season 0 starter set are on Hugging Face, with a file for every save from
 the start of training to 250 million steps. Load any save by its name, play against
 it, train against it, or start your own training from it. All nine
 methods also have [ten trained teams each](#ten-teams-per-method).

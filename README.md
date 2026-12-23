@@ -30,12 +30,12 @@ Warcraft®.
   Eight endgame scenarios, each with a verified winning plan, test skills such
   as agent modeling and multi-step planning.
 - **Enter the leaderboard.** Each season, we train every entry on the same GPU
-  budget, and it plays the nine systems on the leaderboard on held-out test
+  budget, and it plays the nine methods on the leaderboard on held-out test
   maps, which gives it an Elo. Can your method break into the Big Nine?
 - **Watch and play.** Step through any game in the Replay Viewer, or play with
   or against your agents in the BattleClient.
 
-Try it in your browser: the [walkthrough](https://colab.research.google.com/github/arm-2-lab/MARL-BattleGrounds/blob/main/examples/quickstart.ipynb) covers the API, the speed, training a team and the trained Season 0 teams, and the [analysis notebook](https://colab.research.google.com/github/arm-2-lab/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb) rebuilds the paper's analysis of all 7,200 Season 0 games.
+Try it in your browser: the [walkthrough](https://colab.research.google.com/github/arm-2-lab/MARL-BattleGrounds/blob/main/examples/quickstart.ipynb) covers the API, the speed, training a team and the trained Season 0 teams, and the [analysis notebook](https://colab.research.google.com/github/arm-2-lab/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb) studies all 7,200 games of the Season 0 starter set.
 
 ## Installation
 
@@ -149,9 +149,9 @@ All nine methods also have ten trained teams each, one per training seed:
 
 ## Leaderboard
 
-**Season 1:** submissions are open until 00:00 UK time on December 29, 2026, and its table is published at 00:00 UK time on January 1, 2027, on the [leaderboard](https://marl-battlegrounds.com/#leaderboard). Season 2 takes entries until 00:00 UK time on March 29, 2027, and its table is published on April 1, 2027; after that, there is one season every three months.
+The [leaderboard](https://marl-battlegrounds.com/#leaderboard) ranks methods by Elo. Each row is one method, rated over its ten training runs, with its point margin beside it. A new table is published every three months: the leaderboard shows when entries close, and the [Tournament Rules](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/tournament_rules.md) say who may enter and set the limits.
 
-Any method that runs as pure JAX and exports to our portable model file may enter, not only MARL: learned, scripted, search-based, hybrid or built on a language model. We run your training script once on our RTX 5090: at most 255 million game steps and 10 hours. Every entry gets the same budget on the same machine, so the leaderboard rewards MARL methods that are efficient in both samples and compute. Your entry then plays the current Big Nine (at the start of Season 1, Season 0's six baselines and three scripted bots) on the test maps and is rated with draw-aware Elo. The table also shows what each entry cost to train and to play. Every entrant is released as a downloadable opponent.
+Any method that runs as pure JAX and exports to our portable model file may enter, not only MARL: learned, scripted, search-based, hybrid or built on a language model. Every entry gets the same budget on the same machine, so the leaderboard rewards MARL methods that are efficient in both samples and compute. Your entry then plays the Big Nine, the nine methods on the leaderboard, on the test maps and is rated with draw-aware Elo. The table also shows what each entry cost to train and to play. Every entrant is released as a downloadable opponent.
 
 ```bash
 python -m marl_battlegrounds entry new my-method
@@ -164,7 +164,7 @@ git push -u origin HEAD
 uv run python -m marl_battlegrounds entry submit
 ```
 
-The [Tournament Rules](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/tournament_rules.md) say who may enter and set the limits. [Enter the Leaderboard](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/tournaments.md#enter-the-leaderboard) walks through the three commands.
+[Enter the Leaderboard](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main/docs/tournaments.md#enter-the-leaderboard) walks through the three commands.
 
 ## Guides
 
@@ -191,7 +191,7 @@ The [Tournament Rules](https://github.com/arm-2-lab/MARL-BattleGrounds/blob/main
 
 The paper's commands, frozen settings and result tables are in
 [`scripts/paper_experiments/`](https://github.com/arm-2-lab/MARL-BattleGrounds/tree/main/scripts/paper_experiments).
-The Season 0 ladder and teamwork figures also rebuild in the
+The ratings and teamwork figures of the Season 0 starter set rebuild in the
 [analysis notebook](https://colab.research.google.com/github/arm-2-lab/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb), with nothing to install.
 
 ## See Also
