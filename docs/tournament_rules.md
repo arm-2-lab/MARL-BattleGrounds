@@ -23,7 +23,7 @@ higher.
 6. **Only What Your Team Sees.** Every action uses only what your team can
    see. Your program may act for each agent or for the whole team, and
    teammates may send each other messages. Whole-team programs and teammate
-   messages open with a later version.
+   messages open in a later release.
 7. **Learn Only in Our Run.** Your run may bring nothing trained or recorded
    on MARL-BGs except released MARL-BGs models: training with or against them
    is free, but starting from, containing or imitating one adds its training
