@@ -528,9 +528,9 @@ def test_local_path_rule_finds_paths_and_skips_names_urls_and_binary() -> None:
         "a folder on this computer: /mnt/c/Users/sam/v",
         "a folder on this computer: /home/lee/u",
     ]
-    gpu = b'{"d": "GPU-6b11a0c4-14e8-6782-8932-1df56d599796"}'
+    gpu = b'{"d": "GPU-00000000-1111-2222-3333-444444444444"}'
     assert _local_path_findings("d.json", gpu) == [
-        "a GPU id: GPU-6b11a0c4-14e8-6782-8932-1df56d599796"
+        "a GPU id: GPU-00000000-1111-2222-3333-444444444444"
     ]
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -558,7 +558,7 @@ def test_public_text_rule_replaces_exactly_what_the_finding_rule_finds() -> None
         "C:\\Users\\sam\\x",
         "/data/sam/r",
     ]
-    gpu = "GPU-6b11a0c4-14e8-6782-8932-1df56d599796"
+    gpu = "GPU-00000000-1111-2222-3333-444444444444"
     text = json.dumps({"refs": [*local, *kept], "gpu": f"on {gpu}"})
     public = _public_local_text(text, names)
     assert _text_findings(text, names) and _text_findings(public, names) == []
@@ -639,14 +639,16 @@ def test_public_path_names_every_kind_of_local_path(
     assert publish.public_path(path, role, PATHS) == public
 
 
-def test_public_text_replaces_paths_gpu_ids_and_the_old_address() -> None:
+def test_public_text_replaces_paths_gpu_ids_and_the_old_addresses() -> None:
+    first, second = publish.OLD_CODE_URLS
     text = (
-        f'{{"a": "{SAVE}", "gpu": "GPU-6b11a0c4-14e8-6782-8932-1df56d599796", '
-        f'"code": "{publish.OLD_CODE_URL}/blob/main/x"}}\n`{RUN}`.'
+        f'{{"a": "{SAVE}", "gpu": "GPU-00000000-1111-2222-3333-444444444444", '
+        f'"code": "{first}/blob/main/x", "rules": "{second}/y"}}\n`{RUN}`.'
     )
     assert publish.public_text(text, "outside", PATHS) == (
         f'{{"a": "{publish.ORG}/{MODEL.repo}@100", "gpu": "GPU-<id>", '
-        f'"code": "{publish.CODE_URL}/blob/main/x"}}\n`training-records/40m-250m`.'
+        f'"code": "{publish.CODE_URL}/blob/main/x", "rules": "{publish.CODE_URL}/y"}}\n'
+        "`training-records/40m-250m`."
     )
 
 

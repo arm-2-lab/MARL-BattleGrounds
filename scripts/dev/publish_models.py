@@ -134,8 +134,11 @@ DATASET_REPO = "tdm-season-0-results"
 ORG_CARD_REPO = f"{ORG}/README"
 CONTACT = "t.hawili@sms.ed.ac.uk"
 CODE_URL = "https://github.com/Ulixes-8/MARL-BattleGrounds"
-# The repository's address before it moved; cleaned text names CODE_URL instead.
-OLD_CODE_URL = "https://github.com/oceansystemslab/MARL-BattleGrounds"
+# The repository's earlier addresses; cleaned text names CODE_URL instead.
+OLD_CODE_URLS = (
+    "https://github.com/oceansystemslab/MARL-BattleGrounds",
+    "https://github.com/arm-2-lab/MARL-BattleGrounds",
+)
 GUIDE_URL = f"{CODE_URL}/blob/main/docs/released_models.md"
 # The public page naming each learner's code donors, their commits and licenses.
 METHOD_SOURCES_URL = f"{CODE_URL}/blob/main/docs/method_sources.md"
@@ -2154,12 +2157,15 @@ def public_text(text: str, role: Role, paths: PathMap) -> str:
     -------
     str
         The text with each path under ``paths.search`` replaced by public_path,
-        each GPU id (``GPU-<uuid>``) replaced by ``GPU-<id>``, and the old
+        each GPU id (``GPU-<uuid>``) replaced by ``GPU-<id>``, and each old
         repository address replaced by CODE_URL. Everything else is unchanged.
     """
     pattern = re.compile(re.escape(paths.search) + r"[^\s\"'`,;)\]}>|]*")
     text = pattern.sub(lambda match: public_path(match.group(0), role, paths), text)
-    return _GPU_ID.sub("GPU-<id>", text).replace(OLD_CODE_URL, CODE_URL)
+    text = _GPU_ID.sub("GPU-<id>", text)
+    for old in OLD_CODE_URLS:
+        text = text.replace(old, CODE_URL)
+    return text
 
 
 def _json_line(value: object) -> bytes:
