@@ -63,7 +63,8 @@ matchups old. Leave out table rows that the record does not count yet; `load_res
 
 ```bash
 export XLA_PYTHON_CLIENT_PREALLOCATE=false        # leave the card's memory to the workers
-export CUDA_MPS_PIPE_DIRECTORY=$HOME/.nvidia-mps  # a folder of your own on a shared machine
+export CUDA_MPS_PIPE_DIRECTORY=$HOME/.nvidia-mps CUDA_MPS_LOG_DIRECTORY=$HOME/.nvidia-mps-log
+mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"  # folders of your own
 nvidia-cuda-mps-control -d                        # NVIDIA's sharing service (MPS)
 python -m marl_battlegrounds tournament --config field.json --output-dir runs/field --max-workers 4
 echo quit | nvidia-cuda-mps-control               # stop the service afterward

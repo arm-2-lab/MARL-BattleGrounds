@@ -34,7 +34,7 @@ print(f"{4 * 100 / (time.perf_counter() - start):,.0f} game steps per second")
 
 A game step is one tick of one 5v5 game, or ten agent steps. The whole loop, restarts
 included, is one compiled program. It reads every agent's observation on every tick, because
-JAX leaves out work that nothing reads. Speed still rises at 1,024 games:
+JAX leaves out work that nothing reads:
 
 | Parallel Games | Game Steps per Second | Agent Steps per Second | GPU Memory | Compiling |
 | --- | --- | --- | --- | --- |
