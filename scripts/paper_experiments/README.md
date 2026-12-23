@@ -85,7 +85,7 @@ XLA_PYTHON_CLIENT_PREALLOCATE=false python -m marl_battlegrounds study start \
 python -m marl_battlegrounds study status /data/ten-runs/happo --progress --follow
 ```
 
-A run of 250,675,200 game steps takes 1.3 to 2.4 hours on one RTX 5090, by
+A run of 250,675,200 game steps takes 1.3 to 2.6 hours on one RTX 5090, by
 method, and a study trains its seeds one after another. The training opponents
 are saves of the six Season 0 models, which the first start downloads. Training
 runs in XLA's normal mode, so a new run follows the same recipe but does not end
@@ -115,6 +115,12 @@ validation checks and computes the time of a whole run. The fourth plays two sav
 on the five test maps, 1,024 games at a time; `field.json` above lists the folders of our
 90 teams. Start each measurement in its own process, because the memory column is the
 peak of the whole process.
+
+`--runs-at-once 2` in the second command trains two equal runs on the card at the same
+time and counts only the updates that both shared. Start NVIDIA's MPS service first
+(`nvidia-cuda-mps-control -d`), so that the runs do not take turns. In our file the
+`program` column names each measurement; `training, paper, run 1 of 2` is the first of
+two runs that shared the card.
 
 ## The Six-Method Hyperparameter Search
 

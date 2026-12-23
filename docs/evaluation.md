@@ -27,7 +27,7 @@ draws, losses and the mean point margin (your points minus theirs), both ways.
 | `maps` | Test maps 47-51 | Map IDs in order; repeats allowed |
 | `spawn_mode` | `"paired"` | Games in pairs with the spawn ends exchanged; needs an even total |
 | `system_roster`, `opponent_roster` | Mage, Warrior, Hunter, Rogue, Priest | Classes in slot order, 1 to 5 agents, repeats allowed |
-| `num_envs` | 128 | Games at once; never changes how many games are played. Lower it if the GPU runs out of memory |
+| `num_envs` | 128 | Games at once; never changes how many games are played. 1,024 is [2.6 times as fast](performance.md#what-evaluation-costs) on a large GPU. Lower it if the GPU runs out of memory |
 | `metrics`, `save_replays` | `"priority"`, 0 | Measurement level ([Metrics](metrics.md)); record the first N games ([Replays](replays.md)) |
 | `score_threshold`, `max_steps`, `red_zone_depth` | 20, 300, 5.0 | Points to win; ticks before a draw; Red Zone depth, `0.0` for off ([Game Rules](game_rules.md)) |
 | `seed` | 0 | Root of every random number in the run |

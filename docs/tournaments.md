@@ -395,7 +395,7 @@ leaderboard stays in the pool and in past tables.
 **Why These Numbers.**
 
 - **255 million game steps and 10 hours** sit well above our own baselines,
-  which reach 250 million game steps in 1.3 to 2.4 hours on one RTX 5090. So every
+  which reach 250 million game steps in 1.3 to 2.6 hours on one RTX 5090. So every
   learned method of ours meets the limits an entry faces, and there is room for
   methods that need more time per game step.
 - **One budget for everyone** means an entry wins by learning more from each

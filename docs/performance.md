@@ -4,7 +4,7 @@ See how fast MARL-BattleGrounds runs, what each optional feature costs, and how 
 
 Website: https://marl-battlegrounds.com/#performance
 
-On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 918,695 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.4 hours.
+On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 918,695 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.6 hours.
 
 ## How Fast
 
@@ -74,18 +74,23 @@ python -m marl_battlegrounds.experiments.train method=mappo output_dir=runs/mapp
 
 Recurrent MAPPO in pure self-play trains at 64,251 game steps per second with 512 parallel games (2.8 GB)
 and at 72,560 game steps per second with 1,024 parallel games (5.2 GB) on one RTX 5090.
+More games gain almost nothing: 73,167 with 2,048 (10.3 GB), and 4,096 do not fit on its 32 GB.
 
-One run of 250,675,200 transitions, with its opponents, setup and validation, alone on one RTX 5090:
+A full run of 250,675,200 game steps, with the paper's opponents, saves and validation checks, alone on one RTX 5090:
 
-| Method | Parallel Games | Hours per Run |
-| --- | --- | --- |
-| Recurrent IPPO, feedforward IPPO, feedforward MAPPO | 512 | 1.4 |
-| Recurrent MAPPO | 512 | 1.7 |
-| HAPPO | 512 | 2.3 |
-| TarMAC | 512 | 2.4 |
-| QMIX | 768 | 1.3-1.6 |
-| PQN-VDN | 768 | 1.9-2.2 |
-| PQN-IQL | 768 | 2.1-2.2 |
+| Method | Parallel Games | Game Steps per Second | Hours per Run | GPU Memory | RAM |
+| --- | --- | --- | --- | --- | --- |
+| Feedforward IPPO | 512 | 62,943 | 1.3 | 2.9 GB | 4.7 GB |
+| Feedforward MAPPO | 512 | 61,066 | 1.4 | 2.8 GB | 4.9 GB |
+| QMIX | 768 | 54,968 | 1.6 | 11.2 GB | 10.7 GB |
+| Recurrent MAPPO | 512 | 49,799 | 1.7 | 3.2 GB | 4.9 GB |
+| Recurrent IPPO | 512 | 49,754 | 1.7 | 3.2 GB | 4.9 GB |
+| PQN-VDN | 768 | 37,682 | 2.0 | 14.8 GB | 7.4 GB |
+| PQN-IQL | 768 | 37,055 | 2.1 | 14.8 GB | 7.6 GB |
+| TarMAC | 512 | 35,648 | 2.2 | 3.3 GB | 5.0 GB |
+| HAPPO | 512 | 30,057 | 2.6 | 3.7 GB | 5.9 GB |
+
+Speed is the median update. The hours are computed from the first 10 million game steps, with every later check added.
 
 **Watch Out:** small runs are mostly setup and compiling, so a short run's time per transition misleads.
 
@@ -106,18 +111,41 @@ take turns, and MARL-BGs warns you. `max_workers` is the number of runs at once,
 is each run's share of the card's memory; the shares must add up to at most 1. Get your card's name from
 `nvidia-smi --query-gpu=uuid --format=csv,noheader`.
 
-| Recurrent MAPPO Runs at Once | Training Speed of All Runs Together | GPU Memory | RAM |
-| --- | --- | --- | --- |
-| 1 | 1.0 times | 6.3 GB | 6.3 GB |
-| 2 | 1.4 times | 11.4 GB | 12.6 GB |
-| 3 | 1.6 times | 16.6 GB | 18.9 GB |
+| Recurrent MAPPO Runs at Once | Game Steps per Second, All Runs | Against One Run | Hours Until All Are Done | GPU Memory | RAM |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 51,072 | 1.00 times | 1.7 | 5.6 GB | 4.5 GB |
+| 2 | 67,571 | 1.32 times | 2.5 | 10.7 GB | 9.0 GB |
+| 3 | 72,393 | 1.42 times | 3.5 | 15.9 GB | 13.5 GB |
+| 4 | 73,315 | 1.44 times | 4.6 | 21.0 GB | 17.9 GB |
 
-One RTX 5090, 512 games per run, JAX 0.12.1. Each run is slower than it would be alone, but all of them
-finish sooner than one after another.
+**We recommend two runs at once.** On one RTX 5090 they train at 1.30 to 1.36 times the total speed of one (recurrent
+MAPPO, feedforward MAPPO, HAPPO and TarMAC, 512 games per run, JAX 0.12.1). A third run of recurrent MAPPO adds 7% and
+a fourth 1%. GPU memory here is all that the card shows as taken.
 
 **Watch Out:** let runs on a shared card finish. NVIDIA does not support stopping one with Ctrl-C or a
 signal: the others can fail, and the service must then be restarted. Every run resumes from its last
 full checkpoint. MPS needs Linux, and all runs must belong to the user who started it.
+
+## What Evaluation Costs
+
+```python
+result = marl_bgs.evaluate(team_a, team_b, num_episodes=4096, num_envs=1024)
+```
+
+Set `num_envs=1024` when you play many games on a large GPU: 2.6 times as fast as the default of 128. More games gain
+little, because the processor's bookkeeping then sets the pace.
+
+| Parallel Games | Game Steps per Second | GPU Memory |
+| --- | --- | --- |
+| 32 | 20,783 | 0.30 GB |
+| 64 | 36,883 | 0.30 GB |
+| 128 | 69,933 | 0.30 GB |
+| 256 | 111,175 | 0.30 GB |
+| 512 | 147,417 | 0.48 GB |
+| 1,024 | 178,645 | 0.67 GB |
+| 2,048 | 186,312 | 1.25 GB |
+
+Recurrent MAPPO against recurrent IPPO on the five test maps, one RTX 5090, median of five calls.
 
 ## What Choosing Actions Costs
 

@@ -536,7 +536,10 @@ def teamwork_controls(results: Path) -> Tables:
         ``teamwork-controls``: for each measure, the correlation inside methods, and
         again after removing what Basics used, damage done, or both explain from both
         ranks. The p-values shuffle the remaining margins inside each method and
-        remove the controls again (Freedman and Lane); they are not corrected.
+        remove the controls again (Freedman and Lane); they are not corrected. A method
+        whose runs a control ranks exactly as the measure or the margin does has
+        nothing left to compare, so it is left out, and the "same sign" column counts
+        the others; a dash means that no method is left.
     """
     metrics, margins = read_team_metrics(results)
     shuffles = shuffled_runs()
@@ -562,20 +565,26 @@ def teamwork_controls(results: Path) -> Tables:
                     + [ranks(metrics[control])[method] for control in controls]
                 )
                 keep = np.eye(10) - design @ np.linalg.pinv(design)
-                measure = standardize(keep @ ranks(metrics[name])[method])
-                margin = standardize(keep @ ranks(margins)[method])
+                left = [keep @ ranks(x)[method] for x in (metrics[name], margins)]
+                if min(np.linalg.norm(part) for part in left) < 1e-9:
+                    continue
+                measure, margin = (standardize(part) for part in left)
                 signs.append(float(measure @ margin))
                 total += signs[-1]
                 moved = standardize(margin[shuffles[:, method]] @ keep)
                 chance += (moved * measure).sum(1)
-            rho = total / METHODS
-            # Written so that an undefined correlation gives p = 1, never a small p.
-            reached = (~(np.abs(chance / METHODS) < abs(rho) - 1e-9)).sum()
+            if not signs:
+                columns = ("", ", p", ", same sign") if controls else ("",)
+                cells |= {f"{label}{column}": "-" for column in columns}
+                continue
+            rho = total / len(signs)
+            # Written so that an undefined shuffle counts as reached, never as a miss.
+            reached = (~(np.abs(chance / len(signs)) < abs(rho) - 1e-9)).sum()
             cells[label] = f"{rho:+.2f}"
             if controls:
                 same = sum(np.sign(sign) == np.sign(rho) for sign in signs)
                 cells[f"{label}, p"] = f"{(1 + reached) / (SHUFFLES + 1):.4f}"
-                cells[f"{label}, same sign"] = f"{same} of {METHODS}"
+                cells[f"{label}, same sign"] = f"{same} of {len(signs)}"
         table.append(cells)
     return {"teamwork-controls": table}
 

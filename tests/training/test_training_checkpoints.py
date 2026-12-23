@@ -2612,9 +2612,15 @@ def test_saved_boundary_valid_checks_finiteness_and_value_norm() -> None:
     assert not hasattr(_all_inexact_finite, "lower")
     assert not hasattr(_saved_boundary_valid, "lower")
 
+    class _DummyCarry(NamedTuple):
+        pinned_opponent: tuple[()] = ()
+        partner_values: tuple[()] = ()
+        frozen_host_values: tuple[()] = ()
+
     class _DummyState(NamedTuple):
         data: dict[str, jax.Array]
         value_norm: ValueNormState | None
+        carry: _DummyCarry = _DummyCarry()
 
     good_norm = ValueNormState(
         running_mean=jnp.float32(0.5),

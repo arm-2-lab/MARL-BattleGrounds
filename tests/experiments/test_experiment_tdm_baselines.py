@@ -755,7 +755,18 @@ def test_teamwork_finds_only_what_follows_margin(results: Path, tmp_path: Path) 
     all_tested = {row["Metric"] for row in built["teamwork-all"]}
     assert all_tested - tested == {unused}
     explained = tables.teamwork_controls(tmp_path)["teamwork-controls"][4]
-    assert explained["Damage done, p"] == "1.0000"
+    assert explained["Damage done"] == explained["Damage done, p"] == "-"
+    originals = collect.read_rows(results / "team_metrics.csv")
+    for row, original in zip(rows, originals, strict=True):
+        if row["method"] != METHODS[0]:
+            row[healing] = original[healing]
+    collect.write_rows(tmp_path / "team_metrics.csv", rows)
+    built = tables.teamwork_controls(tmp_path)["teamwork-controls"]
+    assert all("Plain, p" not in row for row in built)
+    mixed = built[4]
+    assert mixed["Damage done, same sign"].endswith("of 8")
+    assert mixed["Basics used, same sign"].endswith("of 9")
+    assert float(mixed["Damage done"]) == pytest.approx(0, abs=1)
 
 
 @pytest.mark.usefixtures("few_draws")
