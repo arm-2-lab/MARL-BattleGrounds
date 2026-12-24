@@ -9,7 +9,7 @@
 # Apptainer. It uploads, attaches and pushes nothing.
 # Publishing a GitHub Release runs the publishing jobs: build the wheel and
 # sdist, check them, write one constraints file per GPU choice from uv.lock,
-# install the wheel on Linux and macOS (the publish guard), upload to PyPI by
+# install the wheel on Linux (the publish guard), upload to PyPI by
 # Trusted Publishing, attach the files to the Release, and build, check and
 # push the two Docker images to GHCR: ghcr.io/ulixes-8/marl-battlegrounds:
 # <version> (CPU, amd64 and arm64) and :<version>-cuda12 (NVIDIA, amd64). Their
@@ -122,16 +122,17 @@ jobs:
           path: constraints/
           if-no-files-found: error
 
-  # A release runs only the publish guard (Python 3.14 on Linux and macOS); the
-  # dry run on the same commit already ran every cell. On a Mac, the dry run's
-  # pip checks run in the mac-install job instead (macOS minutes cost 10x).
+  # A release runs only the publish guard (Python 3.14 on Linux), because the
+  # dry run on the same commit already ran every cell, and a Mac machine can take
+  # an hour to come or never come. On a Mac, the dry run's pip checks run in the
+  # mac-install job instead (macOS minutes cost 10x).
   smoke-test:
     name: pip install (${{ matrix.os }}, Python ${{ matrix.python }})
     needs: [build, constraints]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(github.event_name == 'release' && '{"include":[{"os":"ubuntu-latest","python":"3.14"},{"os":"macos-latest","python":"3.14"}]}' || '{"os":["ubuntu-latest","ubuntu-24.04-arm"],"python":["3.12","3.13","3.14"]}') }}
+      matrix: ${{ fromJSON(github.event_name == 'release' && '{"include":[{"os":"ubuntu-latest","python":"3.14"}]}' || '{"os":["ubuntu-latest","ubuntu-24.04-arm"],"python":["3.12","3.13","3.14"]}') }}
 
     steps:
       - name: Check out repository
