@@ -22,6 +22,7 @@ refuse a missing, unfinished or unknown job, collect_messages counts from TarMAC
 and refuses a missing kind; count_targets counts games, not uses, and keeps kills and
 deaths; read_curve keeps the routine checks in step order, without a margin limit. iqm
 is the mean of the middle half; holm is monotone, capped at one and keeps ties equal;
+whole numbers round a half away from zero, so a pairing reads the same from both sides;
 the matchup table is the same from both sides; the ranking orders methods by margin; a
 metric that follows margin inside every method correlates at one, a constant metric is
 not tested and one that its control explains fully gets p of one; a stranger's cost is
@@ -651,6 +652,15 @@ def test_middle_mean_and_holm() -> None:
     assert tables.holm([0.02, 0.02, 0.02]) == pytest.approx([0.06] * 3)
     assert tables.holm([0.6, 0.9]) == [1.0, 1.0]
     assert tables.holm([]) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [(26.5, "+27"), (-26.5, "-27"), (0.5, "+1"), (0.49, "0"), (-0.2, "0"), (0.0, "0")],
+)
+def test_a_half_rounds_away_from_zero(value: float, text: str) -> None:
+    assert tables.signed(value) == text
+    assert tables.whole(0.1 * 3 * value / 0.3) == tables.whole(value)
 
 
 @pytest.fixture(scope="module")

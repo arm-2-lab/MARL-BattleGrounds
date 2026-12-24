@@ -221,9 +221,15 @@ def team_means(
     return {team: float(np.mean(numbers)) for team, numbers in values.items()}
 
 
+def whole(value: float) -> int:
+    """Round to a whole number, a half away from zero: 26.5 to 27, -26.5 to -27."""
+    size = int(abs(value) + 0.5 + 1e-9)  # an average may miss its half by a hair
+    return size if value > 0 else -size
+
+
 def signed(value: float) -> str:
     """Write a whole number with its sign, and zero without one."""
-    return f"{round(value):+d}" if round(value) else "0"
+    return f"{whole(value):+d}" if whole(value) else "0"
 
 
 def ranking(results: Path) -> Tables:
@@ -273,7 +279,7 @@ def ranking(results: Path) -> Tables:
                 "Margin": f"{score:+.2f}",
                 "95% interval": f"[{low:+.2f}, {high:+.2f}]",
                 "Won / drawn / lost (%)": " / ".join(
-                    f"{share:.0f}" for share in shares
+                    f"{whole(share)}" for share in shares
                 ),
                 "Won minus lost (%)": signed(lead_score),
                 "Its interval": f"[{signed(lead_low)}, {signed(lead_high)}]",
@@ -370,7 +376,9 @@ def matchups(results: Path) -> Tables:
         cells = {"Method": NAMES[row]}
         for column in methods:
             count, wins, draws, losses, margin, distinct = totals[row, column]
-            shares = "/".join(f"{value / count:.0f}" for value in (wins, draws, losses))
+            shares = "/".join(
+                f"{whole(value / count)}" for value in (wins, draws, losses)
+            )
             cells[NAMES[column]] = (
                 f"({distinct:,.0f})"
                 if row == column
@@ -671,7 +679,7 @@ def scenario_targets(results: Path) -> Tables:
             "Action": ability,
             "Target": "itself" if itself == "1" else target,
         } | {
-            NAMES[method]: f"{np.mean(runs(shares[key], method)):.0f}"
+            NAMES[method]: f"{whole(float(np.mean(runs(shares[key], method))))}"
             for method in NAMES
         }
 
@@ -688,7 +696,8 @@ def scenario_targets(results: Path) -> Tables:
             if step == "Survives":
                 values = [100 - value for value in values]
             table_row[NAMES[method]] = (
-                f"{np.mean(values):.0f} ({min(values):.0f} to {max(values):.0f})"
+                f"{whole(float(np.mean(values)))}"
+                f" ({whole(min(values))} to {whole(max(values))})"
             )
         steps.append(table_row)
     often = [
@@ -845,7 +854,7 @@ def messages(results: Path) -> Tables:
                 "Messages": kind,
                 "Margin": mean(runs[kind][:, 0]),
                 "Won / drawn / lost (%)": " / ".join(
-                    f"{share:.0f}" for share in runs[kind][:, 1:].mean(0)
+                    f"{whole(share)}" for share in runs[kind][:, 1:].mean(0)
                 ),
                 "Change": mean(runs[kind][:, 0] - trained),
             }
