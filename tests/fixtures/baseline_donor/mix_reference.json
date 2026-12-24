@@ -7,12 +7,12 @@
     "intention_modeling/mixers/nd_mixer.py": "eea00caa25d79ace78542d25f6fc8ca54d1dc8981d22590155630380b63ab23a"
   },
   "generator_script": "scripts/paper_experiments/implementation_checks/generate_mix_reference.py",
-  "generator_sha256": "64131ed67976401caf8687b8d0c95853d4ad5bf16024de5da2877cbe98aea5b1",
+  "generator_sha256": "9277e975c02422e9e683358d7c9fb03744728dc6871fd9e5506ae1bd3b27b759",
   "archive_sha256": "92f62c71b9069733653bacf2818af19da6dcf9edbbab22b3ae7ff7df73f0e933",
   "array_count": 2151,
   "dtype": "float64",
   "torch_version": "2.15.0+cpu",
-  "numpy_version": "2.5.4",
+  "numpy_version": "1.26.4",
   "shapes": {
     "t_train": 4,
     "t_total": 6,

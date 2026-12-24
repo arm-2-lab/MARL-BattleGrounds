@@ -8,12 +8,12 @@
     "src/components/action_selectors.py": "9e9eb65552781a8add7a43e4d2cf940931394f02fc1c279b66d883df51b11af8"
   },
   "generator_script": "scripts/paper_experiments/implementation_checks/generate_poam_reference.py",
-  "generator_sha256": "dded5d9c1fd9df171aa359e88555a460c4d2f04bd8a07c82d850c7c0fede79da",
+  "generator_sha256": "088337d9be61c7c57d6a7a82be3ad5e30bb7b1bcbdc4740f9629820274256c72",
   "archive_sha256": "192a23b63644dc9c77cf8cef45fd541d08779005f66de4df7320b041ac9b3150",
   "array_count": 648,
   "dtype": "float64",
   "torch_version": "2.15.0+cpu",
-  "numpy_version": "2.5.4",
+  "numpy_version": "1.26.4",
   "shapes": {
     "batch_size": 2,
     "t_full": 6,
