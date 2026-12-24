@@ -165,8 +165,8 @@ DATASET_EXECUTION = (
     "All nine teams, and every training opponent, are decentralized and send no\n"
     f"teammate messages ([leaderboard definitions]({DEFINITIONS_URL})).\n"
 )
-# The 90-team tournament's result: the nine methods by Elo, tied where their
-# intervals overlap.
+# The 90-team tournament's result: the nine methods by Elo. No two of the
+# last seven differ clearly by Elo, so they share places 3 to 9.
 LEADERBOARD = f"""\
 ## Compare Your Method
 
@@ -176,22 +176,22 @@ one. For example, we trained nine baseline methods ten times each on Team Deathm
 (TDM), and all 90 teams played one another on the held-out test maps 47 to 51, 100
 games a pair.
 
-| Place | Method | Elo (95% Interval) | Point Margin | Teammate Messages |
+| Place | Method | Elo (95% Interval) | Point Margin (95% Interval) | Teammate Messages |
 |---|---|---:|---:|---|
-| 1 | [TarMAC](https://huggingface.co/{ORG}/tdm-baselines-tarmac) | 1,522 (1,443 to 1,601) | 5.0 | Next tick |
-| 2 | [HAPPO](https://huggingface.co/{ORG}/tdm-baselines-happo) | 1,306 (1,237 to 1,375) | 2.0 | None |
-| 3 to 9 (tie) | [QMIX](https://huggingface.co/{ORG}/tdm-baselines-qmix) | 1,167 (1,106 to 1,228) | -0.7 | None |
-| 3 to 9 (tie) | [Recurrent IPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-ippo) | 1,163 (1,090 to 1,236) | 0.3 | None |
-| 3 to 9 (tie) | [Feedforward MAPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-mappo) | 1,151 (1,095 to 1,208) | 0.2 | None |
-| 3 to 9 (tie) | [PQN-VDN](https://huggingface.co/{ORG}/tdm-baselines-pqn-vdn) | 1,143 (1,049 to 1,238) | -3.0 | None |
-| 3 to 9 (tie) | [Feedforward IPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-ippo) | 1,131 (1,063 to 1,199) | -0.3 | None |
-| 3 to 9 (tie) | [Recurrent MAPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-mappo) | 1,116 (1,018 to 1,214) | -0.4 | None |
-| 3 to 9 (tie) | [PQN-IQL](https://huggingface.co/{ORG}/tdm-baselines-pqn-iql) | 1,101 (1,089 to 1,113) | -3.0 | None |
+| 1 | [TarMAC](https://huggingface.co/{ORG}/tdm-baselines-tarmac) | 1,522 (1,443 to 1,601) | +4.98 (+4.37 to +5.59) | Next tick |
+| 2 | [HAPPO](https://huggingface.co/{ORG}/tdm-baselines-happo) | 1,306 (1,237 to 1,375) | +2.02 (+1.07 to +2.97) | None |
+| 3-9 | [QMIX](https://huggingface.co/{ORG}/tdm-baselines-qmix) | 1,167 (1,106 to 1,228) | -0.73 (-1.63 to +0.17) | None |
+| 3-9 | [Recurrent IPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-ippo) | 1,163 (1,090 to 1,236) | +0.26 (-0.68 to +1.21) | None |
+| 3-9 | [Feedforward MAPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-mappo) | 1,151 (1,095 to 1,208) | +0.19 (-0.54 to +0.93) | None |
+| 3-9 | [PQN-VDN](https://huggingface.co/{ORG}/tdm-baselines-pqn-vdn) | 1,143 (1,049 to 1,238) | -3.01 (-4.16 to -1.87) | None |
+| 3-9 | [Feedforward IPPO](https://huggingface.co/{ORG}/tdm-baselines-feedforward-ippo) | 1,131 (1,063 to 1,199) | -0.28 (-1.15 to +0.60) | None |
+| 3-9 | [Recurrent MAPPO](https://huggingface.co/{ORG}/tdm-baselines-recurrent-mappo) | 1,116 (1,018 to 1,214) | -0.41 (-1.71 to +0.88) | None |
+| 3-9 | [PQN-IQL](https://huggingface.co/{ORG}/tdm-baselines-pqn-iql) | 1,101 (1,089 to 1,113) | -3.02 (-3.40 to -2.64) | None |
 
 Elo ranks the table, and the average team has 1,200. Point margin is the points
 a team scores minus the points it gives up, per game. Both are averages over a
-method's ten runs, and the interval is over runs. Places 3 to 9 are a tie, because
-their intervals all overlap one another.
+method's ten runs, and the intervals are over runs. No two of the last seven differ
+clearly by Elo, so they share places 3 to 9.
 
 Each repository holds all ten runs of one method. Use them as opponents,
 teammates or starting points for your own training; each card gives every run's
