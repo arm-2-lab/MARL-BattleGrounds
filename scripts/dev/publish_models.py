@@ -169,7 +169,7 @@ DATASET_EXECUTION = (
 LEADERBOARD = f"""\
 ## Leaderboard
 
-We trained nine methods ten times each on Team Deathmatch (TDM). All 90 teams
+We trained nine baseline methods ten times each on Team Deathmatch (TDM). All 90 teams
 then played one another on the held-out test maps 47 to 51, 100 games a pair.
 
 | Place | Method | Elo (95% Interval) | Point Margin | Teammate Messages |
@@ -587,12 +587,12 @@ class Validation:
     games : int
         Games played in the check.
     point_margin : float or None
-        Our points minus the opponent's points per game. None when the saved
+        The model's points minus the opponent's points per game. None when the saved
         check lacks points.
     kills : float or None
-        Our kills per game, or None when missing.
+        The model's kills per game, or None when missing.
     deaths : float or None
-        Our deaths (the opponent's kills) per game, or None when missing.
+        The model's deaths (the opponent's kills) per game, or None when missing.
 
     Notes
     -----
@@ -1251,7 +1251,7 @@ def learner_code_text(method: str) -> str:
     """
     return (
         f"{_LEARNER_CODE[method]} [Method Sources]({METHOD_SOURCES_URL}) lists the "
-        "exact commits, licenses and our changes."
+        "exact commits, licenses and changes."
     )
 
 
@@ -1963,7 +1963,7 @@ efficient in both samples and compute.
 ## The Season 0 Starter Set
 
 Six earlier TDM models, one training run each. They load by name in three lines,
-and our training runs use their saves as opponents. Each repository holds a
+and the nine baselines trained against their saves. Each repository holds a
 portable JAX file for every save up to 250 million steps, `steps.csv` (one row
 per save, with its validation result where one exists) and the training records.
 

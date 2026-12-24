@@ -1936,7 +1936,7 @@ def submit_entry(
     ValueError
         There is no commit yet; the tree has uncommitted changes;
         ``entry.yaml`` is not valid; the train command is still the starter's
-        (it trains the released Recurrent MAPPO recipe unchanged); the commit is
+        (it trains the Recurrent MAPPO baseline unchanged); the commit is
         on no remote branch (push it first); or this commit has no passing
         ``entry check`` record.
     FileNotFoundError
@@ -1973,7 +1973,7 @@ def submit_entry(
     entry = _read_entry(root)
     if entry.train == _STARTER_TRAIN:
         raise ValueError(
-            "This is the starter: it trains the released Recurrent MAPPO recipe "
+            "This is the starter: it trains the Recurrent MAPPO baseline "
             "unchanged. Put your own method into the train command in "
             "entry.yaml, then commit, check and push it before you submit."
         )
