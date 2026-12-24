@@ -131,7 +131,6 @@
     "tests/dev/test_docs.py": 339,
     "tests/dev/test_publish_models.py": 1,
     "tests/dev/test_pytest_shard.py": 1,
-    "tests/dev/test_run_entry.py": 1,
     "tests/dev/test_validation_scripts.py": 3,
     "tests/environment/test_autoreset.py": 90,
     "tests/environment/test_bundles.py": 1,
