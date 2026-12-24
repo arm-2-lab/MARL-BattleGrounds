@@ -12,7 +12,7 @@ copied here.
 
 # pyright: reportPrivateUsage=false
 from itertools import permutations
-from typing import cast
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -678,11 +678,11 @@ def test_dynamic_explicit_rosters_reuse_the_compiled_sampler(bank: EnvConfig) ->
         program(bank, jax.random.key(4), jnp.zeros(2, jnp.int32), **values),
     )
     # Every jit of this function in the process shares one count.
-    compiled = program._cache_size()  # pyright: ignore[reportAttributeAccessIssue]
+    compiled = cast(Any, program)._cache_size()
     values["roster_class_ids"] = jnp.asarray([3, 4, 0, 0, 0, 5, 5, 0, 0, 0], jnp.int32)
     second = cast(
         SampledTrainingConfigs,
         program(bank, jax.random.key(4), jnp.zeros(2, jnp.int32), **values),
     )
     assert not np.array_equal(first.source_class_ids, second.source_class_ids)
-    assert program._cache_size() == compiled  # pyright: ignore[reportAttributeAccessIssue]
+    assert cast(Any, program)._cache_size() == compiled
