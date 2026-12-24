@@ -144,6 +144,7 @@ GUIDE_URL = f"{CODE_URL}/blob/main/docs/released_models.md"
 METHOD_SOURCES_URL = f"{CODE_URL}/blob/main/docs/method_sources.md"
 # The public rulebook; the dataset and organization cards link its leaderboard.
 RULES_URL = f"{CODE_URL}/blob/main/docs/tournament_rules.md"
+ROUND_ROBIN_URL = f"{CODE_URL}/blob/main/docs/tournaments.md#run-a-round-robin"
 # The site's definitions of the leaderboard's Execution and Teammate Messages
 # columns. The model, dataset and organization cards link it.
 DEFINITIONS_URL = (
@@ -167,10 +168,13 @@ DATASET_EXECUTION = (
 # The 90-team tournament's result: the nine methods by Elo, tied where their
 # intervals overlap.
 LEADERBOARD = f"""\
-## Leaderboard
+## Compare Your Method
 
-We trained nine baseline methods ten times each on Team Deathmatch (TDM). All 90 teams
-then played one another on the held-out test maps 47 to 51, 100 games a pair.
+Researchers compare any set of methods in a round robin on held-out maps, scored
+by point margin and Elo. The [Tournaments guide]({ROUND_ROBIN_URL}) shows how to run
+one. For example, we trained nine baseline methods ten times each on Team Deathmatch
+(TDM), and all 90 teams played one another on the held-out test maps 47 to 51, 100
+games a pair.
 
 | Place | Method | Elo (95% Interval) | Point Margin | Teammate Messages |
 |---|---|---:|---:|---|
@@ -1955,10 +1959,6 @@ Each class is built to help allies and counter enemies, so the game is designed
 to reward the team that best coordinates its specialists, not the team with the
 best individual agents.
 
-Every method sent to its [leaderboard]({RULES_URL}) is trained with the same
-budget on the same machine, so the leaderboard rewards methods that are
-efficient in both samples and compute.
-
 {LEADERBOARD}
 ## The Season 0 Starter Set
 
@@ -1994,7 +1994,12 @@ such as `@99_942_400` to pick another. Each file downloads once, is checked
 before use and needs no account or token. Saved results record the exact file
 and commit, so a resumed run loads the same file.
 
-## Enter the Leaderboard
+## The Official Tournament
+
+A recurring official tournament applies the same protocol to submissions, and
+anyone can download its teams as opponents or teammates. Every method sent to its
+[leaderboard]({RULES_URL}) is trained with the same budget on the same machine, so
+the leaderboard rewards methods that are efficient in both samples and compute.
 
 Any method that runs as pure JAX and exports to our portable model file may
 enter, not only MARL: learned, scripted, search-based, hybrid or built on a
