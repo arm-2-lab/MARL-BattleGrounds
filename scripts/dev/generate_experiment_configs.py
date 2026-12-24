@@ -466,9 +466,9 @@ def presets() -> dict[str, dict[str, Any]]:
     result["scenarios.yaml"] = {
         "defaults": ["_self_"],
         "systems": [
-            {"name": "TDM-Beta", "method": "tdm-beta"},
-            {"name": "TDM-Gamma", "method": "tdm-gamma"},
-            {"name": "TDM-Alpha", "method": "tdm-alpha"},
+            {"name": "TDM-Beta v2", "method": "tdm-beta-v2"},
+            {"name": "TDM-Gamma v2", "method": "tdm-gamma-v2"},
+            {"name": "TDM-Alpha v2", "method": "tdm-alpha-v2"},
             {"name": "Random", "method": "random"},
         ],
         "models_dir": None,
@@ -509,9 +509,9 @@ def presets() -> dict[str, dict[str, Any]]:
     result["llm_challenge.yaml"] = {
         "defaults": ["_self_"],
         "systems": [
-            {"name": "TDM-Beta", "method": "tdm-beta"},
-            {"name": "TDM-Gamma", "method": "tdm-gamma"},
-            {"name": "TDM-Alpha", "method": "tdm-alpha"},
+            {"name": "TDM-Beta v2", "method": "tdm-beta-v2"},
+            {"name": "TDM-Gamma v2", "method": "tdm-gamma-v2"},
+            {"name": "TDM-Alpha v2", "method": "tdm-alpha-v2"},
         ],
         "models_dir": None,
         "skip": ["Random"],

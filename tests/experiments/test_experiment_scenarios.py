@@ -81,9 +81,9 @@ def test_shared_authored_start_is_built_once_per_evaluate_call(
 def test_default_and_season_0_fields_compose() -> None:
     default = composed("output_dir=out")
     assert [entry.method for entry in default.systems] == [
-        "tdm-beta",
-        "tdm-gamma",
-        "tdm-alpha",
+        "tdm-beta-v2",
+        "tdm-gamma-v2",
+        "tdm-alpha-v2",
         "random",
     ]
     assert list(default.scenario_ids) == list(range(1, 9))

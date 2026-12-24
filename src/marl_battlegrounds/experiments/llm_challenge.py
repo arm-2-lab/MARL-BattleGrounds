@@ -14,8 +14,8 @@ Field games (``maps``) go through marl_bgs.evaluate, map by map: on each map the
 System plays one pair of games (one from each spawn end) against every
 opponent before the next map starts, so a time limit or a crash leaves every
 opponent with the same number of maps played. Without +field the opponents are
-the built-in TDM-Beta, TDM-Gamma and TDM-Alpha; names in ``skip`` (Random by
-default) do not play.
+the built-in TDM-Beta v2, TDM-Gamma v2 and TDM-Alpha v2; names in ``skip``
+(Random by default) do not play.
 
 Scenarios (``scenario_ids``) go through marl_bgs.evaluate_scenarios, one
 scenario at a time, against each scenario's own scripted opponent, and give a

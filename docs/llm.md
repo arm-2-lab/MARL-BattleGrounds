@@ -167,7 +167,7 @@ python -m marl_battlegrounds.experiments.llm_analysis field_dir=runs/llm-field o
 ```
 
 `llm_prompt` writes the exact text a model reads on one tick, with no model needed.
-`llm_challenge` plays your model as Team A against TDM-Beta, TDM-Gamma and TDM-Alpha on
+`llm_challenge` plays your model as Team A against TDM-Beta v2, TDM-Gamma v2 and TDM-Alpha v2 on
 maps 47-51; `'maps=[]' 'scenario_ids=[1,2,3,4,5,6,7,8]'` plays the scenarios instead.
 `llm_analysis` explains how it played, from the saved games and calls.
 

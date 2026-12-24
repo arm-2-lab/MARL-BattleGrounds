@@ -1,9 +1,9 @@
 """Play a field of Systems as Team A in the endgame scenarios and tabulate the results.
 
 Use python -m marl_battlegrounds.experiments.scenarios output_dir=/path/run.
-By default the field is the built-in systems TDM-Beta, TDM-Gamma, TDM-Alpha and
-Random. Add +field=season_0 to play the Season 0 field (the six released
-baselines, downloaded once from Hugging Face, and the three scripted systems)
+By default the field is the built-in systems TDM-Beta v2, TDM-Gamma v2,
+TDM-Alpha v2 and Random. Add +field=season_0 to play the Season 0 field (the six
+released baselines, downloaded once from Hugging Face, and the three scripted systems)
 and Random as a reference; +field=season_0_local models_dir=/path/models plays
 local copies of the six actor folders instead. Override systems=
 to play any other methods. Each system meets every scenario's own scripted

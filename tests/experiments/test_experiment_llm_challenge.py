@@ -154,6 +154,11 @@ def test_settings_compose() -> None:
         "qwen3.5-9b-fp8",
         "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
     )
+    assert [entry.method for entry in config.systems] == [
+        "tdm-beta-v2",
+        "tdm-gamma-v2",
+        "tdm-alpha-v2",
+    ]
     assert list(config.maps) == [47, 48, 49, 50, 51]
     assert (config.games_per_map, config.metrics, config.time_limit_hours) == (
         2,
