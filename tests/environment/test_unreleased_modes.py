@@ -31,6 +31,10 @@ from marl_battlegrounds import tasks
 from marl_battlegrounds._battle_client.setup import prepare_battle_setup
 from marl_battlegrounds._task_settings import check_mode_released, check_task_name
 from marl_battlegrounds.evaluation.evaluate import EpisodeSpec
+from marl_battlegrounds.training import (
+    prepare_training_content,
+    sample_training_configs,
+)
 from marl_battlegrounds.training.config import (
     TrainConfig,
     config_from_dict,
@@ -81,6 +85,8 @@ def test_every_public_call_by_name_refuses(
 ) -> None:
     out = tmp_path / "run"
     games: dict[str, Any] = {"num_episodes": 2, "output_dir": out}
+    names = ("bank", "root_key", "reset_generation", "eligible_maps", "team_size")
+    unread: dict[str, Any] = dict.fromkeys(names)
     for call in (
         lambda: check_task_name(name),
         lambda: marl_bgs.make(name, map_id=12),
@@ -89,6 +95,8 @@ def test_every_public_call_by_name_refuses(
         lambda: config_from_dict({**config_to_dict(TrainConfig()), "task": name}),
         lambda: make_training_schedule(total_env_steps=8, num_envs=2, task=name),
         lambda: marl_bgs.RunWriter(out, phase="test", pass_id="one", task=name),
+        lambda: prepare_training_content(task=name),
+        lambda: sample_training_configs(task=name, **unread),
         lambda: tasks.maps_for_task(name),
         lambda: tasks.scenarios_for_task(name),
         lambda: tasks.make_standard_config(name, map_id=12, **ROSTERS),

@@ -19,6 +19,7 @@ from marl_battlegrounds._task_settings import (
     DEFAULT_SCORE_THRESHOLDS,
     TASK_MODES,
     TaskName,
+    check_task_name,
 )
 from marl_battlegrounds.core.types import (
     MAX_AGENTS_PER_TEAM,
@@ -330,7 +331,8 @@ def sample_training_configs(
     Raises
     ------
     TypeError, ValueError
-        Static shapes/dtypes/keys or concrete numerical controls are invalid.
+        Static shapes/dtypes/keys or concrete numerical controls are invalid, or
+        task is unknown or not released yet (check_task_name).
 
     Notes
     -----
@@ -343,6 +345,7 @@ def sample_training_configs(
     unchanged. Never balance this output a second time. This is not a curriculum
     or a training loop. It needs base dependencies only.
     """
+    check_task_name(task)
     _control_shapes(eligible_maps, team_size)
     if roster_class_ids is not None:
         _roster_shape(roster_class_ids)

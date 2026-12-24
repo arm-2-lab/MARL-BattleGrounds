@@ -40,6 +40,7 @@ from marl_battlegrounds._task_settings import (
     DEFAULT_RED_ZONE_DEPTHS,
     DEFAULT_SCORE_THRESHOLDS,
     TaskName,
+    check_task_name,
 )
 from marl_battlegrounds.core.config import maximum_team_deathmatch_score_threshold
 from marl_battlegrounds.core.types import EnvConfig
@@ -776,6 +777,7 @@ def prepare_training_content(
     TypeError
         score_thresholds or red_zone_depth has the wrong Python type.
     ValueError
+        task is unknown or its mode is not released yet (check_task_name);
         expected is a version 1 or 2 binding (the message says it was saved
         before Red Zone scoring and needs the original source environment);
         or content, split declarations, dependency evidence, the declared
@@ -806,6 +808,7 @@ def prepare_training_content(
         saved = read_saved_binding(expected)
     if task is None:
         task = saved.task if saved is not None else "tdm"
+    check_task_name(task)
     if score_thresholds is None:
         score_thresholds = (
             saved.score_thresholds
