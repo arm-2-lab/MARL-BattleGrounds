@@ -16,11 +16,10 @@ validation check of every run through marl_battlegrounds.training.list_runs
 with progress=True and writes curves.csv, crossings.csv (the first check with
 a point margin above zero and the first that won half its games), curves.png
 and summary.md. Add
-'opponents=[tdm-alpha-v2,tdm-beta-v2,tdm-gamma-v2,tdm-delta]' to draw the
-curves against those validation opponents only, for example to see how long a
-method takes to beat the scripted bots. It plays no games and needs no GPU;
-the plot needs
-matplotlib (the viz extra).
+'opponents=[tdm-alpha,tdm-beta,tdm-gamma]' to draw the curves against those
+opponents only, for example to see how long a method takes to beat the
+scripted bots. Name only opponents that the runs were validated against. It
+plays no games and needs no GPU; the plot needs matplotlib (the viz extra).
 """
 
 from __future__ import annotations

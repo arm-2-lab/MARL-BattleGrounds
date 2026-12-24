@@ -346,7 +346,8 @@ training.train(resume_from="runs/candidate-1")  # later, only for the better hal
 A search for settings costs most when every candidate trains to the end. Stop the weak ones early:
 
 1. Train every candidate for 80 million steps.
-2. Continue the better half to about 160 million steps, and keep the best on the validation maps.
+2. Score each run by its best validation check so far. Continue the better half to about 160 million
+   steps, and keep the best one.
 3. Train the winner to the end on new seeds.
 
 We replayed this search 40,000 times on our own saved runs of eight methods, with three random runs of

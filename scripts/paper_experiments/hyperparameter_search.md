@@ -174,8 +174,10 @@ the learner sees and every later update. Retraining with the same declarations
 and seeds therefore does not give the same weights, checkpoints or selected
 steps as the runs reported here. We did not measure how far such a retrain
 drifts; we expect differences of the kind seen between seeds of one recipe
-(see the seed tables of studies 1 and 2). The saved checkpoints do repeat the
-tournament game for game ([Repeatability on GPUs](../../docs/evaluation.md#same-seed-same-game)).
+(see the seed tables of studies 1 and 2). With MARL-BGs 1.0.4 (JAX 0.10.1), the
+saved checkpoints do repeat the tournament game for game
+([Repeatability on GPUs](../../docs/evaluation.md#same-seed-same-game)). Version 1.1.0
+uses a newer JAX: it repeats its own games, but not those.
 
 ## Validation and Selection
 
@@ -379,7 +381,7 @@ and runs through the public `run_tournament` API.
 | Seed root | 20261004 |
 | Play | PPO actors sample their actions; QMIX and PQN-VDN actors act greedily (no exploration), as the library loads them; the scripted bots are deterministic |
 | Ratings | The tool's joint Elo fit with draws (`centered-davidson-v1`), field average 1,200, 95% intervals from 5,000 bootstrap resamples; tiers and divisions from [the protocol](../../docs/tournaments.md#tiers) |
-| GPU mode | Deterministic (`XLA_FLAGS=--xla_gpu_deterministic_ops=true`), so a repeat run plays the same games, game for game ([Repeatability on GPUs](../../docs/evaluation.md#same-seed-same-game)) |
+| GPU mode | Deterministic (`XLA_FLAGS=--xla_gpu_deterministic_ops=true`), so a repeat run with the same MARL-BGs and JAX versions (here 1.0.4 and 0.10.1) plays the same games, game for game ([Repeatability on GPUs](../../docs/evaluation.md#same-seed-same-game)) |
 | Games at a time | 128, the command's default |
 | Cost | 8.2 minutes on one RTX 5090 |
 
@@ -463,7 +465,7 @@ saved results, and each is applied in the sections that follow.
 | 15 | Each method enters the tournament with its selected study 3 checkpoint | Runs are compared by their checkpoints chosen under the declared rule, never by their final checkpoints by default; each final checkpoint is recorded beside it |
 | 16 | The tournament plays 200 games per pair on the test maps | Twice the API default of 100, for narrower rating intervals at a cost of minutes |
 | 17 | QMIX and PQN-VDN are evaluated greedily, as the library loads them, and pairs whose games repeat are reported as such | Greedy play is the usual way to evaluate Q-learners (in PyMARL, the QMIX authors' code, [test mode sets epsilon to 0](https://github.com/oxwhirl/pymarl/blob/master/src/components/action_selectors.py)). The tournament tool flags every pair between two deterministic entrants and gives it no sampling interval (see Tournament) |
-| 18 | Paper tournament and evaluation runs use XLA's deterministic GPU mode (`XLA_FLAGS=--xla_gpu_deterministic_ops=true`); training keeps the normal mode | Repeat runs then match game for game at no measured cost in evaluation ([Repeatability on GPUs](../../docs/evaluation.md#same-seed-same-game)) |
+| 18 | Paper tournament and evaluation runs use XLA's deterministic GPU mode (`XLA_FLAGS=--xla_gpu_deterministic_ops=true`); training keeps the normal mode | Repeat runs with the same MARL-BGs and JAX versions then match game for game at no measured cost in evaluation ([Repeatability on GPUs](../../docs/evaluation.md#same-seed-same-game)) |
 
 ## Inputs
 
@@ -1358,6 +1360,10 @@ The class tables (`season_0_teamwork_by_class.csv`) also give the share of
 each ally class's ticks inside a Mage or Warrior aura, the share of the
 Priest's Freedom uses each class received, and the distance between each pair
 of classes.
+
+Run the next command with MARL-BGs 1.0.4 (JAX 0.10.1). It plays the tournament's games
+again and checks every margin against the saved results, so it stops with an error on a
+version that plays other games.
 
 ```bash
 XLA_FLAGS=--xla_gpu_deterministic_ops=true XLA_PYTHON_CLIENT_PREALLOCATE=false \

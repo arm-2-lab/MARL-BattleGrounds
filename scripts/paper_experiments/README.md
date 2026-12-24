@@ -70,6 +70,8 @@ The last three times are for two processes that share one card. `collect_games.p
 reads each of them under the same name as `extra_games.py`.
 `make_field.py` also writes `tournament.json`, which plays the same field with
 `python -m marl_battlegrounds tournament --config` and keeps its Elo table.
+After the last game, that command computes the ratings and their intervals for about
+10 minutes on the processor and prints nothing meanwhile.
 A stopped command starts again where it stopped, and `--part 1/2` with
 `--part 2/2` shares the work between two processes or cards. In XLA's
 deterministic mode the same card model, code and JAX version repeat every game;
@@ -105,6 +107,7 @@ card and adds its rows to one CSV file. Ours is
 ```bash
 cd scripts/paper_experiments/speed
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
+export XLA_FLAGS="--xla_gpu_enable_pdl=false --xla_gpu_enable_pdl_launch=false"
 python measure_simulator.py 1024 speed.csv
 python measure_training.py mappo 512 speed.csv --run-dir /data/speed/mappo
 python measure_training.py happo 512 speed.csv --run-dir /data/speed/happo \
@@ -112,8 +115,8 @@ python measure_training.py happo 512 speed.csv --run-dir /data/speed/happo \
 python measure_evaluation.py 1024 speed.csv --team TEAM --opponent OPPONENT
 ```
 
-The first command plays 1,024 parallel games with random legal actions and reads every
-agent's observation at every tick. The second trains recurrent MAPPO for 40 updates with
+The first command plays 1,024 parallel games with random legal actions and builds every
+agent's observations at every tick. The second trains recurrent MAPPO for 40 updates with
 the paper's settings and opponents. The third also keeps the paper's saves and
 validation checks and computes the time of a whole run. The fourth plays two saved teams
 on the five test maps, 1,024 games at a time; `field.json` above lists the folders of our
@@ -139,8 +142,9 @@ source changes under them.
 
 Retraining follows the same recipes but does not give the same weights:
 training runs in XLA's normal GPU mode, where sums can round differently from
-run to run. The tournament runs in deterministic mode, so the released models
-repeat the reported tournament game for game.
+run to run. The tournament ran in deterministic mode, so with MARL-BGs 1.0.4
+(JAX 0.10.1) the released models repeat the reported tournament game for game.
+Version 1.1.0 uses a newer JAX: it repeats its own games, but not those.
 
 | File in `hyperparameter_search/` | Step | What It Holds |
 |---|---|---|
@@ -254,8 +258,8 @@ XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_FLAGS=--xla_gpu_deterministic_ops=true \
 ```
 
 The deterministic flag makes two runs of the same field play the same games on
-the same hardware and software; keep the default of 128 games at a time to
-repeat ours exactly (see "Same Seed, Same Game" in the
+the same hardware and software. To repeat ours exactly, use MARL-BGs 1.0.4
+(JAX 0.10.1) and keep the default of 128 games at a time (see "Same Seed, Same Game" in the
 [evaluation guide](../../docs/evaluation.md)). The run folder holds
 `tournament_results.csv` (Elo with its 95% interval, wins, draws and losses),
 `matchup_results.csv`, `map_results.csv`, `match_results.csv` and
