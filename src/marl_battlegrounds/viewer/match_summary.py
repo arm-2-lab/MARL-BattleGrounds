@@ -496,8 +496,12 @@ def _death_contributors(
     # Explicit CPU placement avoids touching the researcher's training GPU.
     import jax
 
-    cpu = cast(Any, jax.devices("cpu")[0])
-    credit = _combat_credit()(*jax.device_put(inputs, cpu))
+    try:
+        device = cast(Any, jax.devices("cpu")[0])
+    except RuntimeError:
+        # JAX_PLATFORMS=cuda can disable the CPU backend entirely.
+        device = cast(Any, jax.devices()[0])
+    credit = _combat_credit()(*jax.device_put(inputs, device))
     contributions = cast("NDArray[np.bool_]", np.asarray(credit.kill_contributions))
     result: dict[int, tuple[MatchAgentV1, ...]] = {}
     for recipient in sorted(dead_slots):

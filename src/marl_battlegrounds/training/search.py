@@ -1056,7 +1056,12 @@ def _actor_identity(path: str | Path) -> Record:
     """
     import jax
 
-    with jax.default_device(jax.devices("cpu")[0]):
+    try:
+        device = cast(Any, jax.devices("cpu")[0])
+    except RuntimeError:
+        # JAX_PLATFORMS=cuda can disable the CPU backend entirely.
+        device = cast(Any, jax.devices()[0])
+    with jax.default_device(device):
         from marl_battlegrounds.training.validation import (
             _artifact,  # pyright: ignore[reportPrivateUsage]
         )

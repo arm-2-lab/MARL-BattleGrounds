@@ -1,4 +1,8 @@
-"""Check combat measurements against the facts produced by Core transitions."""
+"""Check combat measurements against the facts produced by Core transitions.
+
+The death announcer names the same contributors with and without a CPU backend, which
+JAX_PLATFORMS=cuda leaves out.
+"""
 
 from collections.abc import Callable
 from typing import cast
@@ -234,8 +238,12 @@ def test_direct_and_priest_contributors_share_one_victim_without_extra_kills() -
 
 @pytest.mark.parametrize("missing_health", (0.0, 0.5, 16.0))
 @pytest.mark.parametrize("dying_priest", (False, True))
+@pytest.mark.parametrize("cpu_backend", (True, False))
 def test_death_announcer_matches_public_direct_and_priest_credit(
-    missing_health: float, dying_priest: bool, monkeypatch: pytest.MonkeyPatch
+    missing_health: float,
+    dying_priest: bool,
+    cpu_backend: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config, state, mask = _start(
         class_changes=((1, 1), (3, 5)),
@@ -307,6 +315,15 @@ def test_death_announcer_matches_public_direct_and_priest_credit(
     monkeypatch.setattr(
         "marl_battlegrounds.evaluation._metrics.full_metrics.update_full", forbidden
     )
+    if not cpu_backend:
+        devices = cast(list[object], jax.devices())
+
+        def without_cpu(backend: str | None = None) -> list[object]:
+            if backend == "cpu":
+                raise RuntimeError("Unknown backend cpu")
+            return devices
+
+        monkeypatch.setattr(jax, "devices", without_cpu)
     for events in (transition.events, build_visual_event_batch_v2(view).events):
         summary = build_match_summary_v1(context, end, events)
         victims = {row.public_agent_id: row for row in summary.deaths}

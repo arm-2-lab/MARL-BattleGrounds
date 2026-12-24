@@ -366,7 +366,12 @@ def _checkpoint_identity(path: str) -> Record:
     """Verify all parent payloads and pin its complete learner description."""
     import jax
 
-    with jax.default_device(jax.devices("cpu")[0]):
+    try:
+        device = cast(Any, jax.devices("cpu")[0])
+    except RuntimeError:
+        # JAX_PLATFORMS=cuda can disable the CPU backend entirely.
+        device = cast(Any, jax.devices()[0])
+    with jax.default_device(device):
         from marl_battlegrounds.training.checkpoints import read_checkpoint_details
 
         details = read_checkpoint_details(path)

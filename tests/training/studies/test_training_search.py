@@ -11,7 +11,8 @@ games. Another valid export at the selected path must fail before any game
 writer is created or recovered. Returned summaries cannot hide a different
 actor, and final exports must match their completed learner descriptions.
 Fresh processes check CPU metadata placement, restoration after errors, lazy
-status and the separate CPU controller and GPU worker environments. Declaring
+status and the separate CPU controller and GPU worker environments. Identity
+readers also work when JAX_PLATFORMS=cuda leaves out the CPU backend. Declaring
 settings uses host-only config owners and must not import numerical readers.
 The declaration pins red_zone_depth 0.0 (the study's one-point scoring), every
 training config and assessment request carries it, assessment plays at the
@@ -936,6 +937,28 @@ assert 'jax' not in sys.modules
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_identity_readers_need_no_cpu_backend(
+    actor_exports: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import jax
+
+    from marl_battlegrounds.training import study
+
+    expected = search._actor_identity(actor_exports[0])
+    devices = cast(list[object], jax.devices())
+
+    def without_cpu(backend: str | None = None) -> list[object]:
+        if backend == "cpu":
+            raise RuntimeError("Unknown backend cpu")
+        return devices
+
+    monkeypatch.setattr(jax, "devices", without_cpu)
+    assert search._actor_identity(actor_exports[0]) == expected
+    # The reader of learner checkpoints gets as far as naming the wrong kind.
+    with pytest.raises(ValueError, match="requires a full learner checkpoint"):
+        study._checkpoint_identity(str(actor_exports[0]))
 
 
 @pytest.mark.parametrize(
