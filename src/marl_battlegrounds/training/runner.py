@@ -2033,13 +2033,26 @@ def _train(
                     saved_continuation.get("key_root_bits", collection.root_bits)
                 ),
             )
+            import numpy as np
+
             from marl_battlegrounds.training._continuation_schedules import (
                 continuation_collection,
+                continuation_config,
                 schedule_continuation,
             )
 
-            collection = continuation_collection(
-                collection, schedule_continuation(schedule)
+            rules = schedule_continuation(schedule)
+            collection = continuation_collection(collection, rules)
+            # The learner was set up with the first parent's discount; take the child's.
+            settings = continuation_config(
+                config.qmix or config.pqn or config.ppo, rules
+            )
+            collection = replace(
+                collection,
+                reward_settings=(
+                    float(np.float32(settings.gamma)),
+                    collection.reward_settings[1],
+                ),
             )
         validation_options, deployment, validation_references = _validation_setup(
             config, collection, validation_partners, saved

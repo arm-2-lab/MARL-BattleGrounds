@@ -15,9 +15,10 @@ rewards still resumes those runs. tests/training/test_training_reward_recipes.py
 pins the rewards against independent arithmetic; a change to any reward value
 needs a new recipe name.
 
-The Capture the Flag recipes pay Team A for flag progress as potentials (a
-capture lead, each flag's state, the carrier's own share) plus zero-sum
-capture and return credits: ctf_objective_reward and its team form
+The Capture the Flag recipes wait for their mode: only "tdm" can be played in
+this release. They pay Team A for flag progress as potentials (a capture lead,
+each flag's state, the carrier's own share) plus zero-sum capture and return
+credits: ctf_objective_reward and its team form
 ctf_objective_team_reward. ctf_objective_route_reward and
 ctf_objective_route_team_reward add the carriers' walks home around obstacles,
 read from a bank of route fields built once per process. They need the
@@ -38,7 +39,11 @@ import numpy as np
 from jax import Array
 
 from marl_battlegrounds._compiler_options import early_launch_off_options
-from marl_battlegrounds._task_settings import DEFAULT_CTF_FLAG_HOME_POSITIONS
+from marl_battlegrounds._task_settings import (
+    DEFAULT_CTF_FLAG_HOME_POSITIONS,
+    TASK_MODES,
+    check_mode_released,
+)
 from marl_battlegrounds.core.env import red_zone_death_mask
 from marl_battlegrounds.core.types import (
     MAX_AGENT_SLOTS,
@@ -556,8 +561,9 @@ def _ctf_reward(
 
     The public recipes call this; their docstrings define every part. route
     adds the route potential (recipe 2). Raises ValueError, at setup or
-    tracing, when facts lack the Capture the Flag record.
+    tracing, while the mode is not released, or when facts lack its record.
     """
+    check_mode_released(TASK_MODES["ctf"])
     ctf = facts.capture_the_flag_facts
     if ctf is None:
         raise ValueError(
@@ -649,6 +655,8 @@ def ctf_objective_reward(
 ) -> RewardOutput:
     """Reward Team A learners for flag progress, captures and returns.
 
+    Only "tdm" can be played in this release.
+
     Use this form for learners that train each agent on its own reward (the
     PPO family). Example: a Team A agent picks up Team B's flag at its home.
     Every Team A agent gets 0.99 x 0.05 now (Team B's flag is carried), and the
@@ -733,6 +741,8 @@ def ctf_objective_team_reward(
 ) -> RewardOutput:
     """Give Team A ctf_objective_reward as one shared team amount.
 
+    Only "tdm" can be played in this release.
+
     Use this form for learners that train on one team reward, such as QMIX and
     PQN-VDN. Each event pays the team what the per-agent form pays the agent it
     happens to. Example: our carrier captures. The team gets the capturer's
@@ -784,6 +794,8 @@ def ctf_objective_route_reward(
     discount: Array,
 ) -> RewardOutput:
     """Add the carrier's walk home to ctf_objective_reward.
+
+    Only "tdm" can be played in this release.
 
     Use this form for learners that train each agent on its own reward (the
     PPO family). Example: our carrier walks from halfway home to three
@@ -841,6 +853,8 @@ def ctf_objective_route_team_reward(
     discount: Array,
 ) -> RewardOutput:
     """Give Team A ctf_objective_route_reward as one team amount.
+
+    Only "tdm" can be played in this release.
 
     Use this form for learners that train on one team reward, such as QMIX and
     PQN-VDN.

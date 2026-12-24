@@ -245,7 +245,11 @@ def test_disk_cache_round_trip_and_rebuild_of_a_damaged_file(
     np.save(tmp_path / "one.npy", np.zeros(2))
     array = (tmp_path / "one.npy").read_bytes()
     (tmp_path / "one.npy").unlink()
+    # A compression method that zipfile does not know, in the central directory.
+    at = whole.index(b"PK\x01\x02") + 10
+    unknown = whole[:at] + b"\x63\x00" + whole[at + 2 :]
     for damaged in (
+        unknown,
         changed,
         archive.read_bytes(),
         whole[:1000],

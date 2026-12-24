@@ -2332,6 +2332,7 @@ def evaluate_episodes(
         Every config plays one mode, Team Deathmatch or Capture the Flag; the
         configs say which, so there is no task argument. A Capture the Flag
         pass records options["task"] = "ctf" and cannot capture replays yet.
+        Only "tdm" can be played in this release.
     seed : int, default=0
         uint32 root for scheduled episode/decision keys. Omission on resume uses
         the saved value; explicitly passing zero checks that value instead.

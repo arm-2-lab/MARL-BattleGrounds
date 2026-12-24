@@ -353,6 +353,46 @@ def test_a_stop_while_workers_start_starts_no_more(
     assert not (run_of(tmp_path) / "workers").exists()
 
 
+def test_a_hang_up_that_nohup_ignores_stops_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alone: Path
+) -> None:
+    start = subprocess.Popen
+
+    def hung_up(*command: Any, **options: Any) -> Any:  # noqa: ANN401
+        process = start(*command, **options)
+        if options.get("start_new_session"):
+            os.kill(os.getpid(), signal.SIGHUP)
+        return process
+
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        monkeypatch.setattr(workers.subprocess, "Popen", hung_up)
+        play(tmp_path, 2, metrics="full", replay_episodes=[1, 7, 12])
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert_same(alone, run_of(tmp_path))
+
+
+def test_a_full_disk_while_a_folder_is_written_blocks_no_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alone: Path
+) -> None:
+    def full(stream: int) -> None:
+        name = os.readlink(f"/proc/self/fd/{stream}")
+        if "/workers/1/" in name and "run_details.json" in name:
+            os.ftruncate(stream, 1000)
+            raise OSError(28, "No space left on device")
+        sync(stream)
+
+    sync = os.fsync
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", full)
+        with pytest.raises(OSError, match="No space left"):
+            play(tmp_path, 2, metrics="full", replay_episodes=[1, 7, 12])
+    run_tournament(resume_from=run_of(tmp_path), num_envs=2, chunk_size=2)
+    assert_same(alone, run_of(tmp_path))
+
+
 def test_workers_use_this_processs_device_and_cache_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

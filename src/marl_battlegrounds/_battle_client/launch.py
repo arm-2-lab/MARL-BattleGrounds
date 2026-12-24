@@ -361,10 +361,10 @@ def battle_client(
     -----
     Speed: before the browser opens, the call compiles the first turn once and
     prints "preparing the first turn (compiling once)". This takes a few seconds
-    (measured with 7b+pool against TDM-Beta: about 4 to 7 s on CPU and about
-    12 s on an RTX 5090). After that no Lock In compiles anything: every JAX
-    method (built-in names, saved checkpoints and your own JAX Systems) runs
-    as one compiled program per pair of methods, with weights, memory, inputs
+    (measured with a trained recurrent team against TDM-Beta: about 4 to 7 s on
+    CPU and about 12 s on an RTX 5090). After that no Lock In compiles anything: every
+    JAX method (built-in names, saved checkpoints and your own JAX Systems) runs as one
+    compiled program per pair of methods, with weights, memory, inputs
     and keys as ordinary values, so later turns only run it. Restart reuses
     the compiled program. A method that runs on the host (an LLM, for example)
     is never called during this preparation; its outside effects and cost

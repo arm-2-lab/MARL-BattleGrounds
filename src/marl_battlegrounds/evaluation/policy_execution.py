@@ -2863,7 +2863,8 @@ def pool[Member: System | Policy | str](
     each fixed member separately when paired per-member results are needed.
     Saved evaluations record the member drawn for every game
     (``load_results(...).table("policy_assignments")`` and the ``member``
-    column of ``system_metrics(by="game")``).
+    column of ``system_metrics(by="game")``). A pool with one member has nothing
+    to record.
 
     Raises
     ------

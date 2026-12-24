@@ -872,6 +872,7 @@ def collect_rollout(
         With full metrics, make it with the environment's task (for example
         RunWriter(..., task="ctf") for make("ctf", metrics="full")): its run saves
         that task's full columns, and another width fails before any step.
+        Only "tdm" can be played in this release.
     record_capacity : int or None, default None
         Start/completion/evidence capacity. None uses four environment batches;
         an explicit value must fit at least one batch. Booleans are rejected.

@@ -497,6 +497,7 @@ def play_pair(
         every pair of methods with the same two structures reuses one
         compiled program.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode the games play; train_psro passes its oracle's task.
     red_zone_depth : float, default=DEFAULT_TDM_RED_ZONE_DEPTH (5.0)
         The games' Red Zone depth in map units; train_psro passes its oracle's
@@ -566,6 +567,7 @@ def validate(
     num_envs : int
         Lanes per batch, kept fixed across calls.
     task : {"tdm", "ctf"}, default="tdm"
+        Only "tdm" can be played in this release.
         The mode the games play; train_psro passes its oracle's task.
     red_zone_depth : float, default=DEFAULT_TDM_RED_ZONE_DEPTH (5.0)
         The games' Red Zone depth in map units; train_psro passes its oracle's

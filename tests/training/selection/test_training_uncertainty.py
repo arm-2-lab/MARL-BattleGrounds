@@ -11,6 +11,7 @@ legacy records retain their original conditional numerical interpretation.
 
 # pyright: reportPrivateUsage=false
 
+import csv
 import json
 import pickle
 from pathlib import Path
@@ -144,6 +145,9 @@ def test_public_report_resamples_whole_run_vectors_and_preserves_inputs(
     assert saved == variation
     summary = Path(report["artifacts"]["summary"]).read_text()
     assert "Declared Training Variation" in summary
+    assert "Game Score: 0.5. 95% Interval: 0.5 to 0.5." in summary
+    with Path(report["artifacts"]["training_variation_cells"]).open() as file:
+        assert {row["measure"] for row in csv.DictReader(file)} == {"game_score"}
     assert "fixed-actor game-sampling intervals" in summary
     assert pickle.dumps(np.random.get_state()) == random_state
     assert all(path.read_bytes() == content for path, content in before.items())

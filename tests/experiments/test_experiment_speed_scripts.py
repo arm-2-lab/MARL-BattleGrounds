@@ -25,6 +25,7 @@ from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 SCRIPTS = Path(__file__).parents[2] / "scripts" / "paper_experiments" / "speed"
@@ -73,6 +74,10 @@ def test_finished_games_restart_on_new_maps(scripts: tuple[Any, Any]) -> None:
     late = cast(Any, jax.jit(play)(now, jax.random.key(1)))
     assert jax.tree.structure(late) == jax.tree.structure(now)
     assert (late[1].reset_generation >= 1).all() and not late[1].done.done.any()
+    env = simulator.marl_bgs.make("tdm", env_config=late[1].config, num_envs=2)
+    seen = jax.tree.leaves(env.get_observations(late[1]))
+    for carried, built in zip(jax.tree.leaves(late[0]), seen, strict=True):
+        np.testing.assert_array_equal(carried, built)
 
 
 def test_file_keeps_one_header_and_out_of_memory_rows(

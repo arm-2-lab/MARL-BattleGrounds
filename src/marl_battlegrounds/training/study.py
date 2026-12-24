@@ -27,8 +27,8 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from functools import wraps
 from pathlib import Path
 from typing import Any, cast
@@ -852,6 +852,25 @@ def _freeze(config: Declaration) -> Record:
         return cast(Record, outcome["declaration"])
 
 
+@contextmanager
+def _own(root: Path, *, blocking: bool = False) -> Generator[None]:
+    """Hold the study's launch lock, or say that another process runs the study.
+
+    blocking=True waits for the lock instead.
+
+    Raises
+    ------
+    RuntimeError
+        Another process holds the lock, as a running study does.
+    """
+    with ExitStack() as held:
+        try:
+            held.enter_context(_launch.launch_lock(root, blocking=blocking))
+        except BlockingIOError as error:
+            raise RuntimeError(f"This study is already running: {root}") from error
+        yield
+
+
 def _prepare(
     config: Declaration | None,
     output_dir: str | Path | None,
@@ -879,7 +898,7 @@ def _prepare(
             raise ValueError(
                 "Supplied study declaration differs from the saved declaration"
             )
-        with _launch.launch_lock(root):
+        with _own(root):
             started = any(
                 (root / name).exists()
                 for name in (
@@ -918,7 +937,7 @@ def _prepare(
             "choose a new folder."
         )
     root.mkdir(parents=True, exist_ok=True)
-    with _launch.launch_lock(root):
+    with _own(root):
         if any(path.name != ".launch.lock" for path in root.iterdir()):
             raise ValueError("Study output_dir must be new or empty")
         atomic_json(root / _DECLARATION, declared)
@@ -1615,7 +1634,7 @@ def _run_cases(
 
 def _execute(root: Path, *, resume: bool, handoff: bool = False) -> Record:
     """Run unfinished cases once while holding the study's launch lock."""
-    with _launch.launch_lock(root, blocking=handoff):
+    with _own(root, blocking=handoff):
         declared = _read(root / _DECLARATION)
         if "finalist_of" in declared:
             link = declared["finalist_of"]
@@ -1867,7 +1886,7 @@ def start_study(
     Declaration, file and process errors propagate.
     """
     root, declared, resume = _prepare(config, output_dir, resume_from)
-    with _launch.launch_lock(root):
+    with _own(root):
         if _launch.live_process_records(_process_paths(root)):
             raise RuntimeError("This study still has an active owned process")
         state = _optional(root / "study.json") or {"schema_version": 1, "cases": {}}
@@ -1899,7 +1918,7 @@ _PROGRESS_LEGEND = (
     "    cpu for a CPU worker.",
     "  Check: training step of the latest finished routine check.",
     "  vs NAME: wins-draws-losses against that validation opponent, all maps,",
-    "    and the average game score (win 1, draw 0.5, loss 0).",
+    "    and the win rate (wins divided by games).",
     "  Points: our average points and theirs per game (a Red Zone kill is",
     "    worth 2; in Capture the Flag, points are captures). Margin: ours minus",
     "    theirs, equal weight for every map and opponent; the main measure.",
@@ -2174,7 +2193,7 @@ def _check_cells(check: Record | None, opponents: Sequence[str]) -> list[str]:
     Returns
     -------
     list of str
-        Check, one "W-D-L (score)" cell per opponent, Points, Margin, K/D,
+        Check, one "W-D-L (win rate)" cell per opponent, Points, Margin, K/D,
         RZ K and Home D; "-" for values the check cannot give.
     """
     if check is None:
@@ -2187,7 +2206,7 @@ def _check_cells(check: Record | None, opponents: Sequence[str]) -> list[str]:
             "-"
             if not entry or not entry["games"]
             else f"{entry['wins']}-{entry['draws']}-{entry['losses']} "
-            f"({entry['score']:.2f})"
+            f"({entry['win_rate']:.2f})"
         )
     points_for, points_against = check["points_for"], check["points_against"]
     kills_for, kills_against = check["kills_for"], check["kills_against"]

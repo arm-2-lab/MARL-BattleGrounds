@@ -41,6 +41,7 @@ from marl_battlegrounds.training.config import (
     config_to_dict,
 )
 from marl_battlegrounds.training.curriculum import make_training_schedule
+from marl_battlegrounds.training.reward_recipes import ctf_objective_reward
 
 SWITCH = "_MARL_BGS_TEST_UNRELEASED_MODES"
 REFUSED = r"is not released yet\. It arrives in March 2027"
@@ -87,6 +88,8 @@ def test_every_public_call_by_name_refuses(
     games: dict[str, Any] = {"num_episodes": 2, "output_dir": out}
     names = ("bank", "root_key", "reset_generation", "eligible_maps", "team_size")
     unread: dict[str, Any] = dict.fromkeys(names)
+    names = ("before", "facts", "after", "progress", "config", "discount")
+    facts: dict[str, Any] = dict.fromkeys(names)
     for call in (
         lambda: check_task_name(name),
         lambda: marl_bgs.make(name, map_id=12),
@@ -97,6 +100,7 @@ def test_every_public_call_by_name_refuses(
         lambda: marl_bgs.RunWriter(out, phase="test", pass_id="one", task=name),
         lambda: prepare_training_content(task=name),
         lambda: sample_training_configs(task=name, **unread),
+        lambda: ctf_objective_reward(**facts),
         lambda: tasks.maps_for_task(name),
         lambda: tasks.scenarios_for_task(name),
         lambda: tasks.make_standard_config(name, map_id=12, **ROSTERS),

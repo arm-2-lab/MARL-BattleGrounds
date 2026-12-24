@@ -25,6 +25,7 @@ open.
 """
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from marl_battlegrounds.training.analysis import (
     _progress_checks,  # pyright: ignore[reportPrivateUsage] - the progress record's per-opponent fields.
     analyze,
     confirmation_candidates,
+    list_runs,
     refresh_summary,
     select_checkpoint,
     summarize_validation,
@@ -1180,3 +1182,14 @@ def test_draw_zero_display_and_grouping_default(
     assert "Point-Margin Interval Unavailable" not in svg_with_rows
     assert "fill-opacity: 0.15" in svg_with_rows
     assert "stroke-opacity: 0.4" in svg_with_rows
+
+
+def test_a_missing_folder_or_package_is_named_before_any_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(FileNotFoundError, match=r"No such folder: .*absent"):
+        list_runs(tmp_path / "absent")
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    with pytest.raises(ImportError, match=r"marl-battlegrounds\[training\]"):
+        analyze([tmp_path], output_dir=tmp_path / "report")
+    assert not (tmp_path / "report").exists()

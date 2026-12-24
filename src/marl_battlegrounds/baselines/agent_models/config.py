@@ -73,7 +73,9 @@ class POAMConfig:
         reported loss can fall below zero. Prefer the default there.
     ed_model_uncontrolled_only : bool, default=False
         When True, target only uncontrolled teammates; when False, model all
-        other active teammates of trainable modelers.
+        other active teammates of trainable modelers. True needs a run with frozen
+        partners (``TrainConfig.partners``): without them there is no teammate to
+        model, and the encoder and decoder do not train.
     strict_upstream_act_mask : bool, default=False
         When True, default mask construction reproduces ``poam_learner.py``
         line 293 verbatim. When False, both observation and action masks follow

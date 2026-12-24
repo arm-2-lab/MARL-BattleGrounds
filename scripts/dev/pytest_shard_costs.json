@@ -449,7 +449,7 @@
     "tests/training/test_training_runner.py::test_panel_backed_public_run_resume_selection_and_validation_isolation": 411
   },
   "split_residuals": {
-    "tests/training/continuation/test_training_continuation.py": 768,
+    "tests/training/continuation/test_training_continuation.py": 1248,
     "tests/training/learners/test_training_pqn_workflows.py": 967,
     "tests/training/learners/test_training_qmix_workflows.py": 1176,
     "tests/training/opponents/test_training_partner_learning.py": 336,

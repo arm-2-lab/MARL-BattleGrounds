@@ -16,6 +16,7 @@ from __future__ import annotations
 
 # pyright: reportPrivateUsage=false
 import copy
+import json
 import os
 import subprocess
 import sys
@@ -561,14 +562,6 @@ def test_start_uses_shared_launch_with_same_saved_declaration(
     study.start_study(resume_from=root)
     assert "--resume" in calls[1][1]
     assert (root / "launch_time.json").read_bytes() == before
-
-
-def test_duplicate_foreground_lock_refused_immediately(
-    host_only: None, tmp_path: Path
-) -> None:
-    root, _, _ = study._prepare(_declaration(), tmp_path / "study", None)
-    with study._launch.launch_lock(root), pytest.raises(BlockingIOError):
-        study.run_study(resume_from=root)
 
 
 def test_status_and_stop_import_no_numerical_backend(
@@ -1990,3 +1983,46 @@ def test_study_attempt_scope_copies_restores_and_excludes_nested_runs(
             raise RuntimeError("Interrupted inner call")
         assert study_attempt_binding(first) == {"study_attempt_id": "first"}
     assert study_attempt_binding(first) is None
+
+
+def test_the_progress_view_shows_a_finished_check(
+    host_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _fake_worker(monkeypatch, [0, 0])
+    root = tmp_path / "study"
+    study.run_study(_declaration(), output_dir=root)
+    run = min((root / "cases").iterdir()) / "run"
+    names = ("mean_team_a_score", "mean_team_b_score")
+    kills = ("mean_team_a_kills", "mean_team_b_kills")
+    cell = {
+        "opponent": "random",
+        "map_id": 42,
+        "games": 8,
+        "wins": 4,
+        "draws": 2,
+        "losses": 2,
+        **dict.fromkeys(names, 3.0),
+        **dict.fromkeys(kills, 3.0),
+    }
+    check = {"purpose": "routine", "complete": True, "env_steps": 32, "cells": [cell]}
+    atomic_json(run / "run_details.json", {"run_id": "fixture-run", "config": {}})
+    (run / "validation_results.json").write_text(json.dumps([check]))
+    view = study.study_status(root, progress=True)["progress"]
+    assert "4-2-2 (0.50)" in view and "win rate (wins divided by games)" in view
+
+
+def test_a_second_owner_is_told_that_the_study_runs(
+    host_only: None, tmp_path: Path
+) -> None:
+    root, _, _ = study._prepare(_declaration(), tmp_path / "study", None)
+    for call in (study.run_study, study.start_study):
+        with (
+            study._launch.launch_lock(root),
+            pytest.raises(RuntimeError, match="already running"),
+        ):
+            call(resume_from=root)
+    with (
+        study._launch.launch_lock(root),
+        pytest.raises(RuntimeError, match="already running"),
+    ):
+        study._execute(root, resume=True)

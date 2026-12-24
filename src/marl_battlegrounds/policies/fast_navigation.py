@@ -30,8 +30,6 @@ import os
 import sys
 import threading
 import warnings
-import zipfile
-import zlib
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -538,15 +536,8 @@ def load_fast_navigation_tables(
         with np.load(path) as stored:
             arrays = [stored[name] for name in FastNavigationTables._fields]
             whole = _arrays_digest(arrays) == str(stored["arrays_digest"])
-    except (
-        OSError,
-        EOFError,
-        KeyError,
-        TypeError,
-        ValueError,
-        zipfile.BadZipFile,
-        zlib.error,
-    ):
+    except Exception:
+        # Whatever is wrong with the file, the remedy is the same: build it again.
         whole, arrays = False, []
     if whole:
         return FastNavigationTables(*(jnp.asarray(array) for array in arrays))

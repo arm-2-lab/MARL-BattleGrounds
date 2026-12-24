@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import csv
 import hashlib
+import importlib
 import io
 import json
 import math
@@ -165,7 +166,7 @@ def list_runs(
 
     base = Path(root).expanduser().resolve()
     if not base.is_dir():
-        raise FileNotFoundError(base)
+        raise FileNotFoundError(f"No such folder: {base}")
     rows: dict[str, dict[str, object]] = {}
     for directory, children, filenames in os.walk(base, followlinks=False):
         children.sort()
@@ -3671,6 +3672,8 @@ def _write_training_variation(
                 else "; ".join(row["unavailable_reasons"]) + "."
             )
         )
+    measure = report["declaration"].get("measure", "game_score")
+    label_of_score = "Point Margin" if measure == "point_margin" else "Game Score"
     for kind in ("groups", "comparisons"):
         for estimate in report[kind]:
             label = estimate.get(
@@ -3684,7 +3687,7 @@ def _write_training_variation(
                     "",
                     f"Sampling Unit: {estimate['sampling_unit']}. "
                     f"Method: {estimate['method']}.",
-                    f"Score: {estimate['score']}. 95% Interval: "
+                    f"{label_of_score}: {estimate['score']}. 95% Interval: "
                     + (
                         f"{estimate['ci_low']} to {estimate['ci_high']}."
                         if not reasons
@@ -3698,6 +3701,7 @@ def _write_training_variation(
                     {
                         "kind": kind,
                         "name": label,
+                        "measure": measure,
                         **{
                             key: value
                             for key, value in estimate.items()
@@ -4268,6 +4272,12 @@ def _analyze_impl(
     )
     if point_cells is not None and selection is None:
         point_cells.update(_recover_selection_points(run_dirs))
+    try:
+        importlib.import_module("matplotlib")
+    except ImportError as error:
+        raise ImportError(
+            "Reports need matplotlib: pip install 'marl-battlegrounds[training]'"
+        ) from error
     details_by_path: dict[str, Mapping[str, Any]] = {}
     destination = Path(output_dir).expanduser()
     destination.mkdir(parents=True, exist_ok=True)

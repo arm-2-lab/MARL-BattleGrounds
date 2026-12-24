@@ -104,7 +104,8 @@ that game ends. Both return an ordinary System. Owning a slot grants no extra
 information: every member receives the same team inputs, which hold only what the
 team can see.
 
-**Watch Out:** members are recorded only in saved runs. A pool can field different
+**Watch Out:** members are recorded only in saved runs, and a pool with one member has
+nothing to record. A pool can field different
 members in a spawn pair's two games; evaluate each member alone for paired results.
 
 ## Cross-Play With New Partners

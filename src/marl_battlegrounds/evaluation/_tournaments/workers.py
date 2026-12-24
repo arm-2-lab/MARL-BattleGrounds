@@ -298,6 +298,8 @@ def _prepare(
     settings: Mapping[str, Any],
 ) -> None:
     """Write one worker's folder: the run's plan, its share and no games."""
+    from marl_battlegrounds.evaluation import run_writer
+
     folder.mkdir()
     for name in ("tournament_config.json", "tournament_games.jsonl"):
         shutil.copyfile(writer.run_dir / name, folder / name)
@@ -307,8 +309,9 @@ def _prepare(
         for key, entry in details["passes"].items()
         if key == writer._pass_key
     }
-    (folder / "run_details.json").write_text(
-        json.dumps({**details, "passes": plan, "tables": {}}, allow_nan=False)
+    # In one step, so a write that is cut short leaves no record to trip a resume.
+    run_writer._atomic_json(
+        folder / "run_details.json", {**details, "passes": plan, "tables": {}}
     )
     (folder / _SHARE_FILE).write_text(
         json.dumps({"jobs": list(jobs), "official": official, "settings": settings})
@@ -380,7 +383,10 @@ def _run(folders: Sequence[Path], stop: Path) -> tuple[Path | None, int]:
 
     # Python lets only the main thread handle signals.
     main_thread = threading.current_thread() is threading.main_thread()
-    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) if main_thread else ()
+    signals = [signal.SIGINT, signal.SIGTERM] if main_thread else []
+    # nohup ignores SIGHUP so that a run outlives its terminal.
+    if main_thread and signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        signals.append(signal.SIGHUP)
     before = {number: signal.signal(number, ask) for number in signals}
     unstarted: OSError | None = None
     try:

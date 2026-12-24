@@ -24,7 +24,8 @@ uncompiled.
 Loaded Systems (saved checkpoints, the built-in names and your own JAX
 methods) run through the same compiled pair program that evaluation uses, when
 both teams' methods run in JAX. Uncompiled, JAX rebuilt and recompiled the
-whole model on every turn (about 3 to 4 s per warm turn on CPU with 7b+pool).
+whole model on every turn (about 3 to 4 s per warm turn on CPU with a trained
+recurrent team).
 Weights, memory, inputs and keys stay dynamic, so later turns and Restart reuse
 the program. A pair with a host method (for example an LLM) runs uncompiled, as
 evaluation does; its JAX opponent stays compiled inside that shared route.
@@ -41,10 +42,10 @@ Compile cost: the first Submit in a DevClient session (the first in this Python
 process) compiles for several seconds, about 6 s on CPU. The first Submit after
 switching to a controller pair not yet used in this process compiles the
 executor again, about 3 s. After that the compiled part of a Submit takes about
-0.03 s. With 7b+pool against TDM-Beta (1 Oct 2026): the first Lock In about 4
-to 7 s on CPU and 12.5 s on the RTX 5090, the compiled part of every later one
-0.02 s, where the uncompiled route took 3 to 5 s on CPU and 5 to 7 s on the GPU
-per turn. These CPU and GPU times are examples, not guarantees. The old
+0.03 s. With a trained recurrent team against TDM-Beta (1 Oct 2026): the first
+Lock In about 4 to 7 s on CPU and 12.5 s on the RTX 5090, the compiled part of every
+later one 0.02 s, where the uncompiled route took 3 to 5 s on CPU and 5 to 7 s on the
+GPU per turn. These CPU and GPU times are examples, not guarantees. The old
 built-in command route holds the service lock during execution. Queued System
 callbacks run outside HTTP, router and service locks; adoption briefly locks
 the accepted state. The public launcher drains its queue on the caller thread.
@@ -1911,11 +1912,11 @@ def submit_joint_action(
         process) compiles for several seconds, about 6 s on CPU, counting the
         executor's compile when a policy plays. The first Submit after
         switching to a controller pair not yet used in this process compiles
-        the executor again, about 3 s. After that a Submit takes about 0.03 s
-        while array shapes and dtypes stay the same. These historical CPU times
-        are examples, not guarantees. Old built-in dispatch holds the service
-        lock; queued System calls run outside HTTP, router and service locks.
-        Publishing the accepted result briefly locks the service state.
+        the executor again, about 3 s. After that the compiled part of a Submit
+        takes about 0.03 s while array shapes and dtypes stay the same. These
+        historical CPU times are examples, not guarantees. Old built-in dispatch holds
+        the service lock; queued System calls run outside HTTP, router and service
+        locks. Publishing the accepted result briefly locks the service state.
     """
     terminal_reason = _terminal_reason(session)
     if terminal_reason is not None:
@@ -2095,10 +2096,10 @@ def submit_interactive(
         first in this Python process) compiles for several seconds, about 6 s
         on CPU. The first Submit after switching to a controller pair not yet
         used in this process compiles the executor again, about 3 s. After
-        that a Submit takes about 0.03 s. These historical CPU times are examples,
-        not guarantees. Old built-in dispatch holds the service lock. Queued
-        System callbacks run outside HTTP, router and service locks, on their
-        execution owner. Publishing the result briefly locks accepted state.
+        that the compiled part of a Submit takes about 0.03 s. These historical CPU
+        times are examples, not guarantees. Old built-in dispatch holds the service
+        lock. Queued System callbacks run outside HTTP, router and service locks, on
+        their execution owner. Publishing the result briefly locks accepted state.
     """
     if session.episode_sealed:
         return session
@@ -2188,10 +2189,10 @@ def warm_compiled_turn(session: DebuggerSession) -> bool:
 
     Runs one Submit on ``session`` exactly as Lock In would and throws the
     result away. This compiles the policy and Core step programs (about 4 to
-    7 s on CPU and 12 s on the RTX 5090 for 7b+pool) before the page opens or
-    while new controllers load, instead of on the first Lock In. The game,
-    the session and every method's memory are unchanged: sessions are
-    immutable and JAX methods are pure.
+    7 s on CPU and 12 s on the RTX 5090 for a trained recurrent team) before
+    the page opens or while new controllers load, instead of on the first Lock In. The
+    game, the session and every method's memory are unchanged: sessions are immutable
+    and JAX methods are pure.
 
     Parameters
     ----------
