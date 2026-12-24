@@ -24,7 +24,7 @@ without starting work: `python scripts/paper_experiments/train.py --help`.
 
 [`tdm_baselines/`](tdm_baselines/) holds the settings searches, the 90 training
 runs, their games on the test maps and every table and figure made from them.
-This rebuilds the ranking from our saved results, without a GPU:
+This rebuilds the ranking from the saved results, without a GPU:
 
 ```bash
 python scripts/paper_experiments/tdm_baselines/make_tables.py ranking
@@ -46,7 +46,7 @@ and the figures:
 
 ### Play the Games Again
 
-Our trained teams are on Hugging Face. These commands download them, play the
+The trained teams are on Hugging Face. These commands download them, play the
 games and read them into result files of your own, here under `/data/ten-runs`:
 
 ```bash
@@ -101,7 +101,7 @@ reads the validation checks of finished studies.
 ### Measure the Speed Again
 
 [`speed/`](speed/) times the simulator, evaluation, training and a whole run on your
-card and adds its rows to one CSV file. Ours is
+card and adds its rows to one CSV file. The paper's is
 [`results/speed_rtx5090.csv`](results/speed_rtx5090.csv).
 
 ```bash
@@ -119,13 +119,13 @@ The first command plays 1,024 parallel games with random legal actions and build
 agent's observations at every tick. The second trains recurrent MAPPO for 40 updates with
 the paper's settings and opponents. The third also keeps the paper's saves and
 validation checks and computes the time of a whole run. The fourth plays two saved teams
-on the five test maps, 1,024 games at a time; `field.json` above lists the folders of our
+on the five test maps, 1,024 games at a time; `field.json` above lists the folders of the
 90 teams. Start each measurement in its own process, because the memory column is the
 peak of the whole process.
 
 `--runs-at-once 2` in the second command trains two equal runs on the card at the same
 time and counts only the updates that both shared. Start NVIDIA's MPS service first
-(`nvidia-cuda-mps-control -d`), so that the runs do not take turns. In our file the
+(`nvidia-cuda-mps-control -d`), so that the runs do not take turns. In the paper's file the
 `program` column names each measurement; `training, paper, run 1 of 2` is the first of
 two runs that shared the card.
 
@@ -258,7 +258,7 @@ XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_FLAGS=--xla_gpu_deterministic_ops=true \
 ```
 
 The deterministic flag makes two runs of the same field play the same games on
-the same hardware and software. To repeat ours exactly, use MARL-BGs 1.0.4
+the same hardware and software. To repeat the reported games exactly, use MARL-BGs 1.0.4
 (JAX 0.10.1) and keep the default of 128 games at a time (see "Same Seed, Same Game" in the
 [evaluation guide](../../docs/evaluation.md)). The run folder holds
 `tournament_results.csv` (Elo with its 95% interval, wins, draws and losses),

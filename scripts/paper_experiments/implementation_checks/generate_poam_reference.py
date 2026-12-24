@@ -10,7 +10,7 @@ batches (9 cases covering ``ed_model_uncontrolled_only`` in ``{False, True}`` an
 weights, forward outputs, post-FC recurrent carries, losses, exact gradients, and
 1-step clipped Adam updated weights to ``tests/fixtures/baseline_donor/poam.npz``
 with provenance metadata in ``tests/fixtures/baseline_donor/poam_reference.json``.
-``tests/baselines/agent_models/test_poam.py`` runs our pure-JAX POAM core on the
+``tests/baselines/agent_models/test_poam.py`` runs the pure-JAX POAM core here on the
 exact same inputs and verifies parity.
 
 Run it in the pinned processor-only environment against a checkout of

@@ -50,17 +50,17 @@ config = training.tuned_config("happo", seed=1, retain_all_actors=False,
 ```
 
 Naming a method gives the learner settings, reward, number of games and 250,675,200 transitions of
-our own ten training runs. Both ways give the same settings. They name no opponents, so games are
+the baselines' ten training runs. Both ways give the same settings. They name no opponents, so games are
 80% self-play and 20% past copies, and no validation opponents, so there is no best checkpoint
 until you add some, as the command does.
 
-To repeat our ten runs of a method, opponents included, start its launch file from the repository's folder:
+To repeat the ten runs of a method, opponents included, start its launch file from the repository's folder:
 
 ```bash
 python -m marl_battlegrounds study start --config scripts/paper_experiments/tdm_baselines/final/happo.yaml --output-dir runs/final-happo
 ```
 
-| Part | What Our Ten Runs Used |
+| Part | What the Ten Runs Used |
 | --- | --- |
 | Training opponents | 60% the learner itself, 20% its 12 newest saved copies, 15% the six Season 0 models, 5% the older `tdm-alpha`, `tdm-beta` and `tdm-gamma` |
 | Season 0 models | Early saves at first; later saves take over at 40, 60, 80 and 100 million steps |
@@ -157,7 +157,7 @@ league of teams. Each round trains one new team against a mix of the earlier one
 of them, and works out the new mix: a Nash equilibrium, a mix that no single member beats on average.
 The result picks one of its trained teams at random for each game.
 
-The command starts from our Season 0 training opponents, which it downloads, and uses the method's
+The command starts from the Season 0 training opponents, which it downloads, and uses the method's
 tuned settings. In Python, you name the first members (`seed_members`) and the opponents that judge each
 round (`panel`). `round_env_steps` sets the length of a round.
 
@@ -236,7 +236,7 @@ print(result.selected_actor, result.final_actor)  # these can differ
 
 At each validation point the checkpoint plays every opponent on maps 42-46 from
 both spawn ends. The two best plus the final one play fresh confirmation games;
-the highest mean point margin (our points minus theirs) wins.
+the highest mean point margin (the team's points minus the opponent's) wins.
 
 | Setting | Default | What It Does |
 | --- | --- | --- |
@@ -350,7 +350,7 @@ A search for settings costs most when every candidate trains to the end. Stop th
    steps, and keep the best one.
 3. Train the winner to the end on new seeds.
 
-We replayed this search 40,000 times on our own saved runs of eight methods, with three random runs of
+We replayed this search 40,000 times on the saved runs of eight methods, with three random runs of
 each method per search and the second stop at 156 million steps. It found the best method in 99% of the searches, for 47% of the steps. Without
 that clear winner, it found the next best in 83%.
 

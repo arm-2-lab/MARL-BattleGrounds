@@ -29,7 +29,7 @@ Every game is canonical 5v5 Team Deathmatch with the environment defaults: the
 first team to 20 points wins. A game is a draw when 300 ticks pass with neither
 team at 20, or when both teams reach 20 on the same tick; a team that reaches
 20 on tick 300 wins. A kill is worth 1 point. A kill inside the victim's own Red Zone (depth 5.0) is
-worth 2. Our learning team is always Team A; spawn ends alternate between
+worth 2. The learning team is always Team A; spawn ends alternate between
 paired games.
 
 | Split | Maps | Use |
@@ -71,9 +71,9 @@ Team A slot. Built-in score shaping is off.
 | `enemy_damage_hp` | +0.001 per enemy health point | The agent that dealt the damage (capped so overkill does not pay) |
 | `priest_effective_healing_hp` | +0.001 per health point healed | The Priest, effective healing only |
 | `own_team_deaths` | -0.05 per teammate death | Every configured agent |
-| `own_red_zone_deaths` | -0.10 extra per teammate death in our own Red Zone | Every configured agent |
-| `priest_heal_range_pairs` | +0.001 per living Priest and ally pair within Basic range, both outside our Red Zone, per tick | Every configured agent |
-| `own_zone_ticks` | -0.002 per tick | Each living agent standing in our own Red Zone |
+| `own_red_zone_deaths` | -0.10 extra per teammate death in the team's own Red Zone | Every configured agent |
+| `priest_heal_range_pairs` | +0.001 per living Priest and ally pair within Basic range, both outside the team's own Red Zone, per tick | Every configured agent |
+| `own_zone_ticks` | -0.002 per tick | Each living agent standing in the team's own Red Zone |
 
 The first four parts and `own_zone_ticks` belong to the agent who earned them.
 The other three are shared: every agent receives the same amount.
@@ -86,7 +86,7 @@ its own parts.
 **Feedforward MAPPO, QMIX and PQN-VDN:** [`combat_support_team_reward`](../../src/marl_battlegrounds/training/reward_recipes.py).
 QMIX and PQN-VDN learn one team value from one team reward, and feedforward
 MAPPO's critic predicts one value per game for all five agents (decision 11).
-Our learners form a team reward as the average over Team A slots
+The learners form a team reward as the average over Team A slots
 ([`team_task_reward`](../../src/marl_battlegrounds/baselines/qmix.py)). With
 the per-agent form, that average would divide each agent's own parts by the
 team size. The team form gives every slot the same amount instead: the shared
@@ -96,9 +96,9 @@ each event pays the team exactly what it pays the per-agent learner it happens t
 | Event in 5v5 | Each PPO Agent | Team Average, Per-Agent Form | Team Average, Team Form |
 | --- | --- | --- | --- |
 | A teammate dies | -0.05 to every agent | -0.05 | -0.05 |
-| Our Mage gets kill credit | +0.05 to the Mage | +0.01 | +0.05 |
-| Our Mage damages 100 enemy health | +0.10 to the Mage | +0.02 | +0.10 |
-| One agent stands in our Red Zone for one tick | -0.002 to that agent | -0.0004 | -0.002 |
+| The team's Mage gets kill credit | +0.05 to the Mage | +0.01 | +0.05 |
+| The team's Mage damages 100 enemy health | +0.10 to the Mage | +0.02 | +0.10 |
+| One agent stands in its own Red Zone for one tick | -0.002 to that agent | -0.0004 | -0.002 |
 | One Priest and ally pair is in heal range for one tick | +0.001 to every agent | +0.001 | +0.001 |
 
 The game reward counts once in both. One difference remains by design: with
@@ -194,7 +194,7 @@ uses a newer JAX: it repeats its own games, but not those.
 strong runs apart after they beat the scripted bots; the bots keep a signal
 for weak runs.
 
-**Point margin.** For each game, our points minus the opponent's points. Games
+**Point margin.** For each game, the team's points minus the opponent's points. Games
 are averaged within each map and opponent pair, and the 16 pairs are averaged
 equally. For example, winning 20-14 on one map and losing 12-20 on another
 gives -1. Wins are not counted separately, and kill difference is not used,
@@ -500,8 +500,8 @@ excluded) and its final checkpoint each played 256 new confirmation games: 16
 per map and opponent, on maps 42, 43, 44 and 46, against the pooled 250M model,
 `tdm-alpha`, `tdm-beta` and `tdm-gamma`. The one with the highest confirmation
 margin is the selected checkpoint, and the tables report its 256 games. In 16 of
-the 84 runs of studies 1 and 2 this is not the best routine check. Margin is our points minus
-theirs per game, with every map and opponent weighted equally. Kills are our
+the 84 runs of studies 1 and 2 this is not the best routine check. Margin is the team's points minus
+the opponent's per game, with every map and opponent weighted equally. Kills are the team's
 kills per game and deaths are the opponent's kills per game. Red Zone kills are
 points minus kills. W-D-L counts wins, draws and losses over all confirmation
 games (768 per recipe, 256 per run); draws follow the game rule above. ⭐ marks seed 12259871, the seed that trained the pooled 250M model.
@@ -513,7 +513,7 @@ it everywhere.
 Every declaration is in
 [`scripts/paper_experiments/hyperparameter_search/`](hyperparameter_search/).
 The run folders and result tables below are named relative to the search root of
-our runs, which is not part of this repository.
+the original runs, which is not part of this repository.
 A run folder is `<study folder>/study/cases/<case>/run/`, where `<case>` is
 `<method>-<recipe>--seed-<seed>`, for example
 `shapes-and-ppo/study/cases/mappo-reference--seed-20261002/run/`.
@@ -653,8 +653,8 @@ measures already averaged.
 | Point margin per game | `mean_team_a_score − mean_team_b_score`, averaged over the 16 map and opponent cells |
 | Kills per game | `mean_team_a_kills` |
 | Deaths per game | `mean_team_b_kills` |
-| Points per game, ours and theirs | `mean_team_a_score`, `mean_team_b_score` |
-| Red Zone kills per game, ours and theirs | Points minus kills, for each team |
+| Points per game, the team's and the opponent's | `mean_team_a_score`, `mean_team_b_score` |
+| Red Zone kills per game, the team's and the opponent's | Points minus kills, for each team |
 | Wins, draws and losses | `wins`, `draws`, `losses` out of `games` |
 | Score (win 1, draw ½) | `score` |
 | Game length in ticks | `mean_episode_length` |
@@ -679,7 +679,7 @@ The reward parts also give event counts. Divide a part's sum by its amount in
 the Reward table: kill credits (`enemy_death_credit`, 0.05), Red Zone kill
 credits (0.10), enemy damage in health points (0.001), Priest healing in health
 points (0.001), Priest and ally pairs in heal range per tick (0.001), teammate
-deaths (−0.05), deaths in our own Red Zone (−0.10) and agent ticks in our own
+deaths (−0.05), deaths in the team's own Red Zone (−0.10) and agent ticks in that
 Red Zone (−0.002). Use `team_mean_sum` for the three shared parts in every run
 and for every part in the team-reward runs (feedforward MAPPO, QMIX, PQN-VDN);
 use `recipient_sum` for the five own-agent parts in the per-agent runs
@@ -702,7 +702,7 @@ Study 1 ran all 54 runs to 40,108,032 transitions with no failed run. It took
 
 **Recipes** (mean over three seeds):
 
-| Method | Recipe | Mean Margin | SD | Seed 12259871 | Seed 20261001 | Seed 20261002 | Kills | Deaths | K/D | Red Zone Kills (Ours / Theirs) | W-D-L | Vs 250M | Vs Alpha | Vs Beta | Vs Gamma |
+| Method | Recipe | Mean Margin | SD | Seed 12259871 | Seed 20261001 | Seed 20261002 | Kills | Deaths | K/D | Red Zone Kills (Own / Opponent's) | W-D-L | Vs 250M | Vs Alpha | Vs Beta | Vs Gamma |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Recurrent MAPPO | `critic-lr-1e-3` | −9.8 | 1.4 | −9.5 | −11.3 | −8.6 | 6.6 | 15.3 | 0.43 | 0.44 / 1.47 | 8-173-587 | −6.2 | −10.2 | −11.7 | −11.0 |
 | Recurrent MAPPO | `reference` | −8.8 | 0.8 | −9.5 | −9.0 | −7.9 | 8.3 | 15.2 | 0.55 | 0.27 / 2.24 | 13-143-612 | −9.0 | −8.0 | −9.5 | −8.8 |
@@ -919,7 +919,7 @@ those base runs appear below as `base`. QMIX's base is B768 T32 with
 
 **Recipes** (mean over three seeds):
 
-| Method | Recipe | Mean Margin | SD | Seed 12259871 | Seed 20261001 | Seed 20261002 | Kills | Deaths | K/D | Red Zone Kills (Ours / Theirs) | W-D-L | Vs 250M | Vs Alpha | Vs Beta | Vs Gamma |
+| Method | Recipe | Mean Margin | SD | Seed 12259871 | Seed 20261001 | Seed 20261002 | Kills | Deaths | K/D | Red Zone Kills (Own / Opponent's) | W-D-L | Vs 250M | Vs Alpha | Vs Beta | Vs Gamma |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | QMIX | `base` | −10.2 | 1.1 | −11.5 | −9.6 | −9.5 | 6.2 | 16.4 | 0.38 | 1.17 / 1.16 | 21-150-597 | −6.3 | −10.7 | −11.7 | −12.1 |
 | QMIX | `gamma-0995` | −12.1 | 1.2 | −12.0 | −13.3 | −10.9 | 4.8 | 16.2 | 0.29 | 0.98 / 1.65 | 13-163-592 | −7.7 | −12.7 | −14.3 | −13.7 |

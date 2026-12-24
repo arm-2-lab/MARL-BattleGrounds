@@ -5135,7 +5135,7 @@ default="mappo"
     passes, as HARL's per-agent mode (state_type "FP") does, adding HARL's 1e-5
     to the standard deviation; so each class keeps the relative size of its
     advantages, and the passes do not standardize again. That mode is HARL's
-    match whatever the critic reads, because our advantages are per agent.
+    match whatever the critic reads, because the advantages are per agent.
 
     config.input_scale scales the actor features and the physical critic view
     once, exactly as the networks would on their own.

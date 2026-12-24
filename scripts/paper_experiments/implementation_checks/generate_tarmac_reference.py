@@ -6,8 +6,8 @@ This script installs nothing and copies none of XuanCe's code: it runs XuanCe's
 own TarMAC.attention_block at commit 2e3f206c71d303c0c6cf62a919efb038331c616a on
 seeded queries, keys and values at the paper's sizes (16 for queries and keys,
 32 for values, five agents) and saves those inputs with XuanCe's messages.
-tests/baselines/test_baseline_tarmac_xuance.py then runs our attention step on
-the same inputs and must match. attention_block reads one attribute, its scale,
+tests/baselines/test_baseline_tarmac_xuance.py then runs the baseline's attention step
+on the same inputs and must match. attention_block reads one attribute, its scale,
 which XuanCe sets to the square root of the query size; the stand-in object
 holds 4, the square root of the paper's 16.
 

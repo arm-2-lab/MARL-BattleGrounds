@@ -230,12 +230,12 @@ one our run uses.
 
 | Command | What It Does |
 | --- | --- |
-| `entry new NAME` | Writes a starter entry in the folder `NAME`: `pyproject.toml`, `entry.yaml`, a `load()` function, a README and, when uv is installed, `uv.lock`, and makes the folder a Git repository. The starter trains our Recurrent MAPPO recipe against itself, its past saves and the scripted bots. The folder's name is your method's name unless `--name` gives another; it becomes the entry's name on the leaderboard and its Hugging Face repo, which the command prints. |
+| `entry new NAME` | Writes a starter entry in the folder `NAME`: `pyproject.toml`, `entry.yaml`, a `load()` function, a README and, when uv is installed, `uv.lock`, and makes the folder a Git repository. The starter trains the released Recurrent MAPPO recipe against itself, its past saves and the scripted bots. The folder's name is your method's name unless `--name` gives another; it becomes the entry's name on the leaderboard and its Hugging Face repo, which the command prints. |
 | `entry check` | Checks your current commit the way we will: a fresh clone, the install from `uv.lock` (which must install a released marl-battlegrounds from PyPI, any version), the models `entry.yaml` lists, a 15-minute training test, loading, export to a portable model file and the speed test. Saves the result in `.git/marl-bgs-entry-check/COMMIT.json`. |
 | `entry submit` | Opens the GitHub issue form with the method name, repository and commit filled in, and prints the same link (`--no-browser` only prints). Tick the license box, and the private box if your repository is private, then submit. It refuses uncommitted changes, a commit on no remote branch, a commit without a passing check and the unchanged starter. |
 
 Put your own method into the starter before you submit, because an unchanged
-starter is a duplicate of our Recurrent MAPPO. You do not need to train
+starter is a duplicate of the Recurrent MAPPO baseline. You do not need to train
 at home; `entry check` trains for 15 minutes, and our run does the real
 training.
 
@@ -287,7 +287,7 @@ March 29, 2027, and its table is published on April 1, 2027. The website's
 [leaderboard](https://marl-battlegrounds.com/#leaderboard) shows the current
 table. Every season's table, games and entrants are on Hugging Face.
 
-**The Nine Methods.** Season 1 starts with our nine baselines. Each was trained
+**The Nine Methods.** Season 1 starts with the nine baselines. Each was trained
 ten times, and each row of the table is one method. Its Elo is the
 interquartile mean of its ten teams' Elos, with a 95% interval over the ten
 runs. Its point margin, beside it, is the interquartile mean of the ten teams'
@@ -399,9 +399,9 @@ leaderboard stays in the pool and in past tables.
 
 **Why These Numbers.**
 
-- **255 million game steps and 10 hours** sit well above our own baselines,
+- **255 million game steps and 10 hours** sit well above the baselines,
   which reach 250 million game steps in 1.3 to 2.6 hours on one RTX 5090. So every
-  learned method of ours meets the limits an entry faces, and there is room for
+  baseline meets the limits an entry faces, and there is room for
   methods that need more time per game step.
 - **One budget for everyone** means an entry wins by learning more from each
   game step and doing more with each hour on the card.

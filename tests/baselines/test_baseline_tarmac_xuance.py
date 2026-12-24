@@ -1,4 +1,4 @@
-"""Check our TarMAC attention step against XuanCe's numbers on the same inputs.
+"""Check TarMAC's attention step against XuanCe's numbers on the same inputs.
 
 TarMAC's authors released no code. The fixture
 tests/fixtures/implementation_checks/tarmac_xuance.npz holds seeded queries, keys
@@ -30,7 +30,7 @@ REFERENCE = np.load(
 
 
 def _per_tick(name: str) -> jnp.ndarray:
-    # XuanCe lays arrays out [game, agent, tick, feature]; ours is per tick.
+    # XuanCe lays arrays out [game, agent, tick, feature]; the baseline's is per tick.
     return jnp.asarray(np.moveaxis(REFERENCE[name], 1, 2))
 
 

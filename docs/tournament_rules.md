@@ -4,7 +4,7 @@ These rules cover Team Deathmatch on the Official Leaderboard. We publish a
 new leaderboard at 00:00 UK time on January 1, April 1, July 1 and October 1,
 and the entry deadline is 72 hours before each. Your entry plays the nine
 methods on the leaderboard, 200 games against each, and takes the lowest one's
-place if its Elo is higher. Each of our baselines stands there with all ten of
+place if its Elo is higher. Each baseline stands there with all ten of
 its training runs, so you play 20 games against each run.
 
 1. **Any JAX System.** Any system that runs as pure JAX and exports to our

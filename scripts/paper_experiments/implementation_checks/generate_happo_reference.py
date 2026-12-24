@@ -4,7 +4,7 @@ HAPPO's authors maintain HARL (PKU-MARL/HARL, MIT license). This script installs
 nothing and copies none of HARL's code: it runs HARL's own functions at commit
 099d29e729a0d5796e141aaac2e862bd25ae0db7 on seeded NumPy inputs and saves those
 inputs with HARL's outputs. tests/baselines/test_baseline_happo_harl.py then runs
-our HAPPO on the same inputs and must match. Three parts of HAPPO are recorded:
+the HAPPO baseline on the same inputs and must match. Three parts of HAPPO are recorded:
 
 - the advantage scaling of HARL's per-agent ("FP") mode, from
   OnPolicyHARunner.train: one mean and spread over every agent's active rows;

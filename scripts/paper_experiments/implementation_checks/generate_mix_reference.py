@@ -11,7 +11,7 @@ observations MSE, future-state MSE, and rewards InfoNCE), exact per-leaf gradien
 (all four encoder-decoder pairs, ``reward_proj``, and ``WeightedScoresMixerLNND``),
 and 1-step clipped Adam updated weights to ``tests/fixtures/baseline_donor/mix.npz``
 with provenance metadata in ``tests/fixtures/baseline_donor/mix_reference.json``.
-``tests/baselines/agent_models/test_mix.py`` runs our pure-JAX MIX core
+``tests/baselines/agent_models/test_mix.py`` runs the pure-JAX MIX core here
 on the exact same inputs and verifies float64 parity.
 
 Run it in the pinned processor-only environment against a checkout of

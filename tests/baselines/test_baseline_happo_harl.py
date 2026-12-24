@@ -1,4 +1,4 @@
-"""Check our HAPPO against the numbers its authors' code computes on the same inputs.
+"""Check the HAPPO baseline against its authors' code on the same inputs.
 
 tests/fixtures/implementation_checks/happo_harl.npz holds seeded inputs and what HARL
 (PKU-MARL/HARL, MIT license, commit 099d29e729a0d5796e141aaac2e862bd25ae0db7)

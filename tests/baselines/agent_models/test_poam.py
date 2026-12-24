@@ -250,7 +250,7 @@ def test_poam_float64_parity_against_upstream_pytorch(case_name: str) -> None:
 
         assert _max_rel_err(grads, (ref_enc_grad, ref_dec_grad)) <= GRAD_TOL
 
-        # Verify our production Optax clipped-Adam optimizer against PyTorch's
+        # Verify the production Optax clipped-Adam optimizer against PyTorch's
         # 1-step update (PyTorch clip_grad_norm_ uses norm + 1e-6 vs Optax norm,
         # giving ~9e-9 relative diff on clipped steps in float64).
         opt_poam_cfg = POAMConfig(

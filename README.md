@@ -90,7 +90,7 @@ On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 946,541
 
 ## Train
 
-One command trains recurrent IPPO with our tuned settings (250 million game steps)
+One command trains recurrent IPPO with the tuned settings (250 million game steps)
 against itself, its past copies and the four scripted opponents, and keeps its best
 checkpoint on the validation maps. [What Training Costs](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/performance.md#what-training-costs)
 gives the time and memory on one GPU.
@@ -175,7 +175,7 @@ uv run python -m marl_battlegrounds entry submit
 | [Game Rules](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/game_rules.md) | Classes, abilities, scoring, Red Zone, scenarios | [game](https://marl-battlegrounds.com/#game) |
 | [Your Method](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/your_method.md) | Plug in your own model or learner, with JAX's jit, vmap and scan | [your-method](https://marl-battlegrounds.com/#your-method) |
 | [Training](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/training.md) | The nine learners, opponents, curriculum, rewards, checkpoints | [training](https://marl-battlegrounds.com/#training) |
-| [Released Models](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/released_models.md) | Load, play, train against or start from our trained models | [models](https://marl-battlegrounds.com/#models) |
+| [Released Models](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/released_models.md) | Load, play, train against or start from the trained models | [models](https://marl-battlegrounds.com/#models) |
 | [Hydra Configs](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/hydra.md) | Settings files, overrides, sweeps, studies and the experiment stages | [configs](https://marl-battlegrounds.com/#configs) |
 | [Evaluation](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/evaluation.md) | Fair games, validation and test maps, scenarios, saved results | [evaluate](https://marl-battlegrounds.com/#evaluate) |
 | [Metrics](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/metrics.md) | What is measured and how to read it | [metrics](https://marl-battlegrounds.com/#metrics) |
