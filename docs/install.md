@@ -129,6 +129,7 @@ docker run --rm -it -p 127.0.0.1:8888:8888 -v "${PWD}:/work" ghcr.io/ulixes-8/ma
 - A language model server on your computer is `host.docker.internal` from inside the container, not `127.0.0.1`. On Linux, add `--add-host=host.docker.internal:host-gateway`, and make the server listen on more than `127.0.0.1`.
 - In Git Bash on Windows, put `MSYS_NO_PATHCONV=1` before `docker run`. On Fedora, RHEL and other SELinux systems, write `-v "${PWD}:/work:z"` (not tested yet; it should work).
 - A GPU image on a machine without a usable GPU (for example, run without `--gpus all`) prints a long "Jax plugin configuration error", then runs on the CPU.
+- The version 2 scripted teams and `tdm-delta` build their route tables on first use, which takes about a minute. Add `-e XDG_CACHE_HOME=/work/.cache` to keep the tables for the next container.
 - Docker Desktop is free for personal use, education, non-commercial open source and small businesses; larger organizations and government bodies need a paid plan. Podman works the same way: write `podman` for `docker`.
 
 | Limit | What to Do |

@@ -181,7 +181,8 @@ marl_bgs.battle_client(map_id=47, team_a="manual", team_b="tdm-beta-v2")
 ```
 
 The BattleClient compiles the first turn before the page opens, which takes seconds; no later turn compiles
-again. The analytical Replay Viewer prepares every agent's view
+again. The first use of a version 2 scripted team or `tdm-delta` on a machine also builds the
+scripted teams' route tables, once, which takes about a minute. The analytical Replay Viewer prepares every agent's view
 before it opens; switching between agents is then almost instant.
 
 ## The Knobs
@@ -193,7 +194,7 @@ env = marl_bgs.make("tdm", map_id=0, num_envs=512, metrics="none")
 | Knob | What It Does |
 | --- | --- |
 | `num_envs` | More games at once, more steps per second. A new value compiles a new program; new weights, keys and maps of the same shape do not |
-| `jax.config.update("jax_compilation_cache_dir", "/path/to/folder")` | Keeps compiled programs for your next Python script; set it before the first compilation, in a folder only you can write to. `python -m marl_battlegrounds` commands do this already |
+| `jax.config.update("jax_compilation_cache_dir", "/path/to/folder")` | Keeps compiled programs for your next Python script; set it before the first compilation, in a folder only you can write to. `python -m marl_battlegrounds` commands do this already, in `~/.cache/marl-battlegrounds`: the folder has no size limit, you can delete it at any time, and `JAX_ENABLE_COMPILATION_CACHE=false` turns this off |
 | `JAX_PLATFORMS=cuda,cpu` | Keeps host setup checks on the CPU while recording sampled training games |
 | QMIX `buffer_size` | Replay memory grows with `num_envs` × `buffer_size`; the default recipe uses 768 games and 172 rows |
 

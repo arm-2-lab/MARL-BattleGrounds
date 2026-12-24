@@ -281,7 +281,7 @@ files.
 **The Season.** We publish a new leaderboard at 00:00 UK time (Europe/London) on
 January 1, April 1, July 1 and October 1. Entries close 72 elapsed hours before
 each. Season 1's entries close at 00:00 UK time on December 29, 2026, and its
-table is published on January 1, 2027. Its games are played on version
+table is published on January 1, 2027. Entrants' games are played on version
 1.1.0. Season 2's entries close at 00:00 UK time on
 March 29, 2027, and its table is published on April 1, 2027. The website's
 [leaderboard](https://marl-battlegrounds.com/#leaderboard) shows the current

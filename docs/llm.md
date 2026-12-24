@@ -122,7 +122,9 @@ with llm.Client("http://127.0.0.1:8000/v1", timeout=600) as client:
         "qwen3.5-4b-fp8", client=client, max_tokens=8192, request_editor=qwen_thinking,
         custom_version="qwen-thinking-v1", failure_policy="fallback",
     )
-    result = marl_bgs.evaluate(system, "tdm-alpha-v2", num_episodes=2, maps=[47], num_envs=2)
+    result = marl_bgs.evaluate(
+        system, "tdm-alpha-v2", num_episodes=2, maps=[47], num_envs=2, output_dir="runs/llm-thinking"
+    )
 ```
 
 A `request_editor` gets the finished request and returns the one to send; the System

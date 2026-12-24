@@ -88,7 +88,7 @@ This reuses `mine` and `weights` from the first block. `apply_systems` picks bot
 `env.step` plays them and `env.reset_done` restarts finished games. Without Systems, use
 `env.policy_inputs(obs, state, team=0)` for a team's permitted views and `env.join_actions(a, b)`.
 
-**Watch Out:** on NVIDIA H100, H200 and RTX 50 series cards, an
+**Watch Out:** on NVIDIA cards of compute capability 9.0 or newer, such as the H100, H200, B200 and RTX 50 series, an
 [open XLA bug](https://github.com/openxla/xla/issues/54913) can silently change the results of
 loops that you compile yourself. Turn the cause off before Python starts. Our own training and
 evaluation already do.

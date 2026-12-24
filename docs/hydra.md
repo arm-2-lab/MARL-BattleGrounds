@@ -139,8 +139,9 @@ import marl_battlegrounds as marl_bgs
 games = marl_bgs.evaluate(marl_bgs.load_method("MODEL"), "tdm-beta-v2", num_episodes=32, maps=[47], output_dir="runs/evaluation")
 ```
 
-From a checkout, one script per method: [recurrent MAPPO](../examples/evaluate/evaluate_recurrent_mappo.py), [feedforward MAPPO](../examples/evaluate/evaluate_feedforward_mappo.py),
+From a checkout, one script for each of six methods: [recurrent MAPPO](../examples/evaluate/evaluate_recurrent_mappo.py), [feedforward MAPPO](../examples/evaluate/evaluate_feedforward_mappo.py),
 [recurrent IPPO](../examples/evaluate/evaluate_recurrent_ippo.py), [feedforward IPPO](../examples/evaluate/evaluate_feedforward_ippo.py), [QMIX](../examples/evaluate/evaluate_qmix.py), [PQN-VDN](../examples/evaluate/evaluate_pqn_vdn.py).
+For any other, use `python -m marl_battlegrounds evaluate`.
 `MODEL` is an actor export, a full checkpoint folder, a model file or a released name such
 as `MARL-BattleGrounds/tdm-season-0-qmix@final`. Default: 32 paired games against
 `tdm-alpha-v2`; `evaluation=full` adds full metrics for every game and replays of games 1 and 2.
@@ -157,6 +158,7 @@ with its own name in place of `speed`, and takes `--help` and `--cfg job`.
 | --- | --- |
 | `prepare` | Checks a frozen opponent bundle and writes a study protocol. |
 | `train` | Trains one run from a recipe, or a sweep as one study. |
+| `psro` | Trains a league of teams with PSRO and chooses the one to enter. |
 | `study` | Runs or previews a prepared study. |
 | `select` | Picks checkpoints from finished runs by a named rule. |
 | `analyze` | Builds reports and tables from saved studies and evaluations. |

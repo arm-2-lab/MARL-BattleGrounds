@@ -33,8 +33,16 @@ from marl_battlegrounds.baselines.config import PPOConfig
 config = training.TrainConfig(method="mappo", ppo=PPOConfig(agent_model=POAMConfig()))
 ```
 
-The other settings are `agent_model=MIXConfig()`, `bm_poam=BMPOAMConfig()` and `hypermarl=HyperMARLConfig(enabled=True)`, from the
-same module.
+The others are set the same way, with names from the same module:
+
+| Part | Settings of `PPOConfig` |
+| --- | --- |
+| MIX | `agent_model=MIXConfig()` |
+| BM-POAM | `agent_model=POAMConfig(), bm_poam=BMPOAMConfig(truncated_td_lambda=True)` |
+| SM-POAM | `agent_model=POAMConfig(), critic_use_uncontrolled=True, bm_poam=BMPOAMConfig(truncated_td_lambda=True, shaped_reward_coef=0.1, shapley_loss_coef=0.1)` |
+| HyperMARL, for `mappo` and `ippo` only | `hypermarl=HyperMARLConfig(enabled=True)` |
+
+`BMPOAMConfig()` alone changes nothing, because each of its parts is off by default.
 
 Three learners have no donor file. We wrote them ourselves:
 
