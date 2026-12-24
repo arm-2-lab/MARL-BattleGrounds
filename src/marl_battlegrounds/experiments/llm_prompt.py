@@ -17,9 +17,10 @@ It writes prompt.txt (that text) and menu.json (the tick, the agent's slot, whet
 view was reflected, the text format version, the text's size and the legal move and
 combat names from llm.legal_action_names). No model is called and no file outside
 output_dir changes. The paper's scripts/paper_experiments/results/llm_prompt.txt and
-llm_prompt.json are this stage's output with the default settings on the CPU
-(JAX_PLATFORMS=cpu), so anyone can reproduce their exact bytes; they are the example
-printed in the paper's supplement.
+llm_prompt.json, the example printed in the paper's supplement, are this stage's
+output with the default settings on the CPU (JAX_PLATFORMS=cpu). MARL-BGs 1.0.4
+(JAX 0.10.1) writes them again byte for byte; the newer JAX of version 1.1.0 can
+round a position differently in its last digits.
 """
 
 from __future__ import annotations

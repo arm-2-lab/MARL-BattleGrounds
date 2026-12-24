@@ -268,9 +268,9 @@ covers the rules, the map's obstacles, who the agent is ("You are ally_0, the
 Mage."), every visible unit under its roster name and the legal menu
 ([llm_prompt.json](results/llm_prompt.json)): Team A's Mage may stay or move in
 eight directions, and may skip combat, use its Ultimate or hit enemy 2 with its
-Basic ability. On a GPU the unit positions can differ in their last digits,
-because floating-point arithmetic rounds differently there; the committed
-example is the CPU's output.
+Basic ability. On a GPU, or with the newer JAX of version 1.1.0, the unit
+positions can differ in their last digits, because floating-point arithmetic
+rounds differently there; the committed example is version 1.0.4's output on the CPU.
 
 ## Zero-Shot Coordination With Recurrent IPPO
 
