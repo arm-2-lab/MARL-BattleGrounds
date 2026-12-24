@@ -4,7 +4,7 @@ See how fast MARL-BattleGrounds runs, what each optional feature costs, and how 
 
 Website: https://marl-battlegrounds.com/#performance
 
-On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 918,695 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.6 hours.
+On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 946,541 game steps per second (random legal actions, compilation excluded). Training a baseline for 250 million game steps takes 1.3 to 2.6 hours.
 
 ## How Fast
 
@@ -37,16 +37,16 @@ observations from tick to tick, so every tick builds them:
 
 | Parallel Games | Game Steps per Second | Agent Steps per Second | GPU Memory | Compiling |
 | --- | --- | --- | --- | --- |
-| 32 | 43,996 | 439,963 | 0.34 GB | 5 s |
-| 64 | 70,953 | 709,534 | 0.45 GB | 5 s |
-| 128 | 138,778 | 1,387,785 | 0.45 GB | 6 s |
-| 256 | 246,787 | 2,467,866 | 0.45 GB | 5 s |
-| 512 | 422,675 | 4,226,747 | 0.43 GB | 5 s |
-| 1,024 | 608,920 | 6,089,197 | 0.41 GB | 5 s |
-| 2,048 | 781,282 | 7,812,818 | 0.51 GB | 5 s |
-| 4,096 | 845,117 | 8,451,169 | 1.09 GB | 8 s |
-| 8,192 | 900,451 | 9,004,507 | 2.12 GB | 8 s |
-| 16,384 | 918,695 | 9,186,946 | 4.20 GB | 8 s |
+| 32 | 45,933 | 459,330 | 0.34 GB | 7 s |
+| 64 | 73,479 | 734,788 | 0.46 GB | 8 s |
+| 128 | 144,524 | 1,445,239 | 0.46 GB | 8 s |
+| 256 | 257,286 | 2,572,864 | 0.46 GB | 8 s |
+| 512 | 443,162 | 4,431,621 | 0.46 GB | 9 s |
+| 1,024 | 641,470 | 6,414,700 | 0.41 GB | 8 s |
+| 2,048 | 820,513 | 8,205,128 | 0.67 GB | 7 s |
+| 4,096 | 876,462 | 8,764,622 | 1.38 GB | 10 s |
+| 8,192 | 931,615 | 9,316,149 | 2.78 GB | 10 s |
+| 16,384 | 946,541 | 9,465,414 | 5.43 GB | 10 s |
 
 One RTX 5090 alone, JAX 0.12.1, the 42 training maps, 300-tick calls, median of five calls; memory is the peak in use by JAX ([raw rows](../scripts/paper_experiments/results/speed_rtx5090.csv)).
 
