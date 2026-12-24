@@ -1,15 +1,15 @@
 """The three timing scripts of scripts/paper_experiments/speed.
 
 measure_simulator's rows leave out the warm-up call and count every game's ticks, and a
-real pair of games restarts inside the loop, whose observations are read; the CSV file
-keeps one header over several processes, and a card without enough memory leaves one row
-that says so. measure_training reads the seconds and the game steps from the run's own
-records, so QMIX's shorter and PQN-VDN's uneven updates count as they are; its self-play
-and paper opponents reach train as the launch files name them; and a whole run's time is
-its first part's, scaled, with every check counted once; and runs that share a card
-count only the updates that all of them trained at the same time. measure_evaluation
-times the public evaluate call on the test maps with a full batch, leaves out the call
-that compiles, and counts only the ticks of games played.
+real pair of games restarts inside the loop, whose observations are carried; the CSV
+file keeps one header over several processes, and a card without enough memory leaves
+one row that says so. measure_training reads the seconds and the game steps from the
+run's own records, so QMIX's shorter and PQN-VDN's uneven updates count as they are; its
+self-play and paper opponents reach train as the launch files name them; and a whole
+run's time is its first part's, scaled, with every check counted once; and runs that
+share a card count only the updates that all of them trained at the same time.
+measure_evaluation times the public evaluate call on the test maps with a full batch,
+leaves out the call that compiles, and counts only the ticks of games played.
 """
 
 import argparse
@@ -51,13 +51,13 @@ def test_simulator_rows_leave_out_the_warm_up(
     simulator, _ = scripts
     calls: list[int] = []
 
-    def play(state: jax.Array, _: jax.Array) -> tuple[jax.Array, jax.Array]:
-        return state + 1, state.sum()
+    def play(now: list[jax.Array], _: jax.Array) -> list[jax.Array]:
+        return [now[0] + 1, now[1] + 1]
 
     def build(games: int, ticks: int, seed: int) -> tuple[Any, Any]:
         del seed
         calls.append(ticks)
-        return play, jnp.zeros((games, 3), jnp.int32)
+        return play, [jnp.zeros((games, 5)), jnp.zeros((games, 3), jnp.int32)]
 
     monkeypatch.setattr(simulator, "build_play", build)
     rows = simulator.measure(4, 7, 3, 0)
@@ -69,11 +69,10 @@ def test_simulator_rows_leave_out_the_warm_up(
 
 def test_finished_games_restart_on_new_maps(scripts: tuple[Any, Any]) -> None:
     simulator, _ = scripts
-    play, state = simulator.build_play(2, 301, 0)
-    late, seen = cast(Any, jax.jit(play)(state, jax.random.key(1)))
-    assert jax.tree.structure(late) == jax.tree.structure(state)
-    assert (late.reset_generation >= 1).all() and not late.done.done.any()
-    assert jnp.isfinite(seen) and seen != 0
+    play, now = simulator.build_play(2, 301, 0)
+    late = cast(Any, jax.jit(play)(now, jax.random.key(1)))
+    assert jax.tree.structure(late) == jax.tree.structure(now)
+    assert (late[1].reset_generation >= 1).all() and not late[1].done.done.any()
 
 
 def test_file_keeps_one_header_and_out_of_memory_rows(

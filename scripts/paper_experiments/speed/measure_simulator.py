@@ -3,9 +3,9 @@
 Every game is Team Deathmatch between two teams of five, on a map drawn from the 42
 training maps, with random legal actions. A finished game starts again on a newly drawn
 map, as in training, so every tick plays all games. One call is a compiled loop of 300
-ticks, a full game length, so that every call holds as many restarts. Every tick builds
-and reads the observations of all ten agents, as a team of policies would; without that,
-the compiler would leave them out. The environment keeps its default match statistics.
+ticks, a full game length, so that every call holds as many restarts. As in JaxMARL's
+own speed test, the loop carries the observations of all ten agents from tick to tick,
+so every tick builds them. The environment keeps its default match statistics.
 The script compiles the loop, plays one call to warm up, then times five calls and adds
 one row per call to a CSV file:
 
@@ -50,12 +50,6 @@ COLUMNS: tuple[str, ...] = (
 )
 
 
-def total(tree: Any) -> jax.Array:  # noqa: ANN401 - a pytree of arrays.
-    """Sum every number in a tree, so that the compiler has to build all of them."""
-    sums = [jnp.sum(leaf, dtype=jnp.float32) for leaf in jax.tree.leaves(tree)]
-    return jnp.sum(jnp.stack(sums))
-
-
 def build_play(games: int, ticks: int, seed: int) -> tuple[Any, Any]:
     """Prepare the games and the loop that plays them.
 
@@ -71,10 +65,10 @@ def build_play(games: int, ticks: int, seed: int) -> tuple[Any, Any]:
     Returns
     -------
     play : function
-        Takes the games' state and a key. Returns the state ``ticks`` later and the
-        sum of all observations on the way.
-    state : pytree
-        The state of all games at their first tick.
+        Takes the games, a pair of observations and state, and a key. Returns the
+        games ``ticks`` later.
+    now : tuple of pytree
+        The observations and the state of all games at their first tick.
     """
     maps = training.prepare_training_content().source_configs
     root = jax.random.key(seed)
@@ -91,7 +85,7 @@ def build_play(games: int, ticks: int, seed: int) -> tuple[Any, Any]:
 
     first = draw(jnp.zeros(games, jnp.int32))
     env = marl_bgs.make("tdm", env_config=first, num_envs=games)
-    state = env.reset(jax.random.key(seed + 1))[1]
+    now = env.reset(jax.random.key(seed + 1))
 
     def restart(ended: Any, key: jax.Array) -> Any:  # noqa: ANN401 - a pytree.
         """Start the finished games again on newly drawn maps."""
@@ -108,20 +102,17 @@ def build_play(games: int, ticks: int, seed: int) -> tuple[Any, Any]:
         return cast(Any, jax.lax.cond(state.done.done.any(), reset, keep))
 
     def tick(carry: Any, _: None) -> tuple[Any, None]:  # noqa: ANN401 - a pytree.
-        """Play one tick of every game and read what all ten agents then see."""
-        state, seen, key = carry
+        """Play one tick of every game and build what all ten agents then see."""
+        (_, state), key = carry
         key, act_key, step_key, reset_key = jax.random.split(key, 4)
         after = env.step(step_key, state, env.sample_actions(act_key, state))[:2]
-        observations, state = restart(after, reset_key)
-        return (state, seen + total(observations), key), None
+        return (restart(after, reset_key), key), None
 
-    def play(state: Any, key: jax.Array) -> Any:  # noqa: ANN401 - a pytree of arrays.
-        """Play ``ticks`` ticks; return the state and the sum of all observations."""
-        start = (state, jnp.float32(0), key)
-        state, seen, _ = jax.lax.scan(tick, start, length=ticks)[0]
-        return state, seen
+    def play(now: Any, key: jax.Array) -> Any:  # noqa: ANN401 - a pytree of arrays.
+        """Play ``ticks`` ticks and return the games."""
+        return jax.lax.scan(tick, (now, key), length=ticks)[0][0]
 
-    return play, state
+    return play, now
 
 
 def measure(games: int, ticks: int, calls: int, seed: int) -> list[dict[str, object]]:
@@ -140,16 +131,16 @@ def measure(games: int, ticks: int, calls: int, seed: int) -> list[dict[str, obj
         One row per timed call, with the columns in ``COLUMNS``. ``game_steps`` counts
         one tick of one game. Memory is the process's peak up to that call.
     """
-    play, state = build_play(games, ticks, seed)
-    state_bytes = sum(leaf.nbytes for leaf in jax.tree.leaves(state)) // games
+    play, now = build_play(games, ticks, seed)
+    state_bytes = sum(leaf.nbytes for leaf in jax.tree.leaves(now[1])) // games
     start = time.perf_counter()
-    program = jax.jit(play).lower(state, jax.random.key(0)).compile()
+    program = jax.jit(play).lower(now, jax.random.key(0)).compile()
     compile_seconds = time.perf_counter() - start
     rows: list[dict[str, object]] = []
     for call in range(calls + 1):
         key = jax.random.key(seed + 2 + call)
         start = time.perf_counter()
-        state, _ = cast(Any, jax.block_until_ready(program(state, key)))
+        now = cast(Any, jax.block_until_ready(program(now, key)))
         seconds = time.perf_counter() - start
         if call:
             memory = cast(dict[str, int], jax.devices()[0].memory_stats() or {})
