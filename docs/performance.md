@@ -11,20 +11,19 @@ On one RTX 5090 with 16,384 parallel 5v5 games, the simulator alone runs 918,695
 ```python
 import time
 import jax
-import jax.numpy as jnp
 import marl_battlegrounds as marl_bgs
 
 env = marl_bgs.make("tdm", map_id=47, num_envs=4)
 
-def one_step(state, key):
+def one_step(carry, key):
+    _, state = carry
     action_key, step_key, reset_key = jax.random.split(key, 3)
     state = env.step(step_key, state, env.sample_actions(action_key, state))[1]
-    observation, state = env.reset_done(reset_key, state)
-    return state, sum(jnp.sum(leaf, dtype=jnp.float32) for leaf in jax.tree.leaves(observation))
+    return env.reset_done(reset_key, state), None  # the observations and the state
 
 @jax.jit
 def rollout(key):
-    return jax.lax.scan(one_step, env.reset(key)[1], jax.random.split(key, 100))[1]
+    return jax.lax.scan(one_step, env.reset(key), jax.random.split(key, 100))[0]
 
 jax.block_until_ready(rollout(jax.random.key(0)))  # the first call compiles
 start = time.perf_counter()
@@ -33,8 +32,8 @@ print(f"{4 * 100 / (time.perf_counter() - start):,.0f} game steps per second")
 ```
 
 A game step is one tick of one 5v5 game, or ten agent steps. The whole loop, restarts
-included, is one compiled program. It reads every agent's observation on every tick, because
-JAX leaves out work that nothing reads:
+included, is one compiled program. As in JaxMARL's own speed test, it carries every agent's
+observations from tick to tick, so every tick builds them:
 
 | Parallel Games | Game Steps per Second | Agent Steps per Second | GPU Memory | Compiling |
 | --- | --- | --- | --- | --- |

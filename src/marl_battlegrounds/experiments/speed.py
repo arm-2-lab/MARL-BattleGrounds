@@ -5,7 +5,7 @@ marl_battlegrounds.experiments.speed output_dir=/path/speed on the GPU you want
 to time. Part 1 times the simulator alone, as JaxMARL times its environments:
 for each batch size, canonical 5v5 games on one map play steps ticks of random
 legal actions (Environment.sample_actions, step and reset_done inside one
-jax.jit and lax.scan) and every agent's observation is read on every tick, with
+jax.jit and lax.scan) and carry every agent's observations from tick to tick, with
 compilation timed separately. Part 2 trains a PPO baseline in pure self-play with
 marl_battlegrounds.training.train and times its warm learner updates from the run's
 own training_updates.jsonl. The stage writes simulator.csv, training.json, speed.md
@@ -71,49 +71,40 @@ def simulator_speed(
     Notes
     -----
     Each call is one compiled ``jax.lax.scan`` over ``steps`` ticks: sample
-    random legal actions, step, reset finished games, then read all ten agents'
-    observations. JAX leaves out work that nothing reads, so a loop that drops the
-    observations would print a speed that no policy can reach. It compiles with
+    random legal actions, step, then reset finished games. As in JaxMARL's own speed
+    test, the loop carries all ten agents' observations from tick to tick and returns
+    the last ones, so every tick builds them. It compiles with
     JAX's defaults apart from ``early_launch_off_options()``, so it times the
     simulator as a researcher's own ``jax.jit`` runs it with XLA's early launch
     off. Every timing waits for the device with ``jax.block_until_ready``. Runs
     on JAX's default device; pin a GPU with ``CUDA_VISIBLE_DEVICES``.
     """
     import jax
-    import jax.numpy as jnp
 
     import marl_battlegrounds as marl_bgs
 
     env = marl_bgs.make("tdm", map_id=map_id, num_envs=num_envs)
-    state: Any = env.reset(jax.random.key(seed))[1]
+    now: Any = env.reset(jax.random.key(seed))
 
-    def tick(carry: tuple[Any, Any], unused: None) -> tuple[tuple[Any, Any], Any]:
-        state, key = carry
+    def tick(carry: tuple[Any, Any], unused: None) -> tuple[tuple[Any, Any], None]:
+        (_, state), key = carry
         key, act_key, step_key, reset_key = jax.random.split(key, 4)
         actions = env.sample_actions(act_key, state)
         state = env.step(step_key, state, actions)[1]
-        observations, state = env.reset_done(reset_key, state)
-        # Adding up every number makes the compiler build all of them.
-        read = [
-            jnp.sum(leaf, dtype=jnp.float32) for leaf in jax.tree.leaves(observations)
-        ]
-        return (state, key), jnp.sum(jnp.stack(read))
+        return (env.reset_done(reset_key, state), key), None
 
-    def play(state: Any, key: Any) -> Any:  # noqa: ANN401 - a pytree of arrays.
-        (state, _), read = jax.lax.scan(tick, (state, key), None, length=steps)
-        return state, read
+    def play(now: Any, key: Any) -> Any:  # noqa: ANN401 - a pytree of arrays.
+        return jax.lax.scan(tick, (now, key), None, length=steps)[0][0]
 
     compiled: Any = jax.jit(play, compiler_options=early_launch_off_options())
     start = time.perf_counter()
-    state = cast(Any, jax.block_until_ready(compiled(state, jax.random.key(seed + 1))))[
-        0
-    ]
+    now = cast(Any, jax.block_until_ready(compiled(now, jax.random.key(seed + 1))))
     first = time.perf_counter() - start
     times: list[float] = []
     for repeat in range(repeats):
         key = jax.random.key(seed + 2 + repeat)
         start = time.perf_counter()
-        state = cast(Any, jax.block_until_ready(compiled(state, key)))[0]
+        now = cast(Any, jax.block_until_ready(compiled(now, key)))
         times.append(time.perf_counter() - start)
     median = statistics.median(times)
     return {
