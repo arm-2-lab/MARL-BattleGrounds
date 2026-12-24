@@ -25,7 +25,7 @@ keywords:
   - "heterogeneous agents"
   - "competitive games"
 preferred-citation:
-  type: article
+  type: conference-paper
   title: "MARL-BattleGrounds: A Novel JAX-native Benchmark for Heterogeneous and Competitive Multi-agent RL"
   authors:
     - given-names: "Ulixes Tariq"
@@ -36,7 +36,6 @@ preferred-citation:
       family-names: "Altmann"
     - given-names: "Ignacio"
       family-names: "Carlucho"
-  journal: "arXiv preprint arXiv:2610.14883"
+  collection-title: "Proceedings of the 26th International Conference on Autonomous Agents and Multiagent Systems (AAMAS 2027)"
   url: "https://arxiv.org/abs/2610.14883"
-  year: 2026
-  month: 10
+  year: 2027

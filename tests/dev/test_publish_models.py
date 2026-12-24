@@ -39,9 +39,8 @@ and a fake Hugging Face client. They check these contracts of
 - Cards cite the paper from the README's citation, never the software;
   ``with_citation`` replaces only that section and adds the arXiv tag. The
   organization card shows the arXiv badge only when the citation has an
-  arXiv id. The
-  real README's paper citation names the same title and authors, in order, as
-  ``CITATION.cff``'s preferred citation.
+  arXiv id. The real README's paper citation names the same title, authors in
+  order, proceedings, year and link as ``CITATION.cff``'s preferred citation.
 - Every card says how its models run: the model card gives the Execution and
   Teammate Messages lines right after the method, the dataset card's opening
   paragraph ends with its sentence, and the organization card's paragraph
@@ -144,11 +143,11 @@ def _run(
     return ids
 
 
-PAPER = """@article{hawili2026marlbattlegrounds,
-  title   = {{MARL-BattleGrounds}: A Benchmark},
-  author  = {Hawili, Ulixes Tariq and Ramamoorthy, Subramanian},
-  journal = {arXiv preprint},
-  year    = {2026}
+PAPER = """@inproceedings{hawili2026marlbattlegrounds,
+  title     = {{MARL-BattleGrounds}: A Benchmark},
+  author    = {Hawili, Ulixes Tariq and Ramamoorthy, Subramanian},
+  booktitle = {Proceedings of a Conference},
+  year      = {2027}
 }"""
 
 
@@ -736,7 +735,12 @@ def test_cards_cite_the_paper_and_take_its_arxiv_number(paper_readme: Path) -> N
         publish.paper_citation("## Citation\n\n```bibtex\n@software{x,\n}\n```\n")
     section = publish.citation_section(entry, None)
     card = f"---\ntags:\n- jax\n---\n\n# X\n\n{section}\n## License\n\nApache.\n"
-    numbered = PAPER.replace("arXiv preprint", "arXiv preprint arXiv:2610.01234")
+    link = "  url       = {https://arxiv.org/abs/2610.01234}"
+    numbered = PAPER.replace("{2027}", "{2027},\n" + link)
+    assert publish.paper_citation(f"## Citation\n\n```bibtex\n{numbered}\n```\n") == (
+        numbered,
+        "2610.01234",
+    )
     new = publish.with_citation(card, numbered, "2610.01234")
     assert "tags:\n- arxiv:2610.01234\n- jax\n" in new
     assert "Paper: https://arxiv.org/abs/2610.01234" in new and numbered in new
@@ -810,3 +814,13 @@ def test_readme_citation_matches_citation_cff() -> None:
     family = re.findall(r'family-names: "(.+)"', preferred)
     expected = [f"{last}, {first}" for first, last in zip(given, family, strict=True)]
     assert bib_authors.group(1).split(" and ") == expected
+    assert entry.startswith("@inproceedings{")
+    assert "\n  type: conference-paper\n" in preferred
+    for name, field in (
+        ("booktitle", "collection-title"),
+        ("year", "year"),
+        ("url", "url"),
+    ):
+        in_bib = re.search(rf"^\s+{name}\s*=\s*\{{(.+)\}}", entry, re.MULTILINE)
+        in_cff = re.search(rf'^  {field}: "?([^"\n]+)', preferred, re.MULTILINE)
+        assert in_bib and in_cff and in_bib.group(1) == in_cff.group(1)

@@ -238,12 +238,12 @@ JAX-native algorithms:
 If you use MARL-BattleGrounds in your work, please cite the paper:
 
 ```bibtex
-@article{hawili2026marlbattlegrounds,
-  title   = {{MARL-BattleGrounds}: A Novel {JAX}-native Benchmark for Heterogeneous and Competitive Multi-agent {RL}},
-  author  = {Hawili, Ulixes Tariq and Ramamoorthy, Subramanian and Altmann, Yoann and Carlucho, Ignacio},
-  journal = {arXiv preprint arXiv:2610.14883},
-  month   = oct,
-  year    = {2026}
+@inproceedings{hawili2026marlbattlegrounds,
+  title     = {{MARL-BattleGrounds}: A Novel {JAX}-native Benchmark for Heterogeneous and Competitive Multi-agent {RL}},
+  author    = {Hawili, Ulixes Tariq and Ramamoorthy, Subramanian and Altmann, Yoann and Carlucho, Ignacio},
+  booktitle = {Proceedings of the 26th International Conference on Autonomous Agents and Multiagent Systems (AAMAS 2027)},
+  year      = {2027},
+  url       = {https://arxiv.org/abs/2610.14883}
 }
 ```
 
