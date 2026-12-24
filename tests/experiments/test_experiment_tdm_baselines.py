@@ -20,14 +20,14 @@ pool_games weights each metric by the catalog's column and leaves out empty cell
 summarize_metrics gives NaN for a zero divisor; collect_scenarios and collect_strangers
 refuse a missing, unfinished or unknown job, collect_messages counts from TarMAC's side
 and refuses a missing kind; count_targets counts games, not uses, and keeps kills and
-deaths; read_curve keeps the routine checks in step order, without a margin limit. iqm
-is the mean of the middle half; holm is monotone, capped at one and keeps ties equal;
-whole numbers round a half away from zero, so a pairing reads the same from both sides;
-the matchup table is the same from both sides; the ranking orders methods by margin; a
-metric that follows margin inside every method correlates at one, a constant metric is
-not tested and one that its control explains fully gets p of one; a stranger's cost is
-the change from the whole team; the search table keeps six seeds; and a saved evaluation
-holds every column these scripts read.
+deaths; read_curve keeps the routine checks in step order, without a margin limit; holm
+is monotone, capped at one and keeps ties equal; the rank test counts every relabeling,
+so equal scores and noise do not move it; whole numbers round a half away from zero, so
+a pairing reads the same from both sides; the matchup table is the same from both sides;
+the ranking orders methods by margin; a metric that follows margin inside every method
+correlates at one, a constant metric is not tested and one that its control explains
+fully gets p of one; a stranger's cost is the change from the whole team; the search
+table keeps six seeds; and a saved evaluation holds every column these scripts read.
 """
 
 import csv
@@ -45,12 +45,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy import stats  # pyright: ignore[reportMissingTypeStubs]
 from tests.helpers.evaluation_fixtures import evaluation_env_config
 
 import marl_battlegrounds as marl_bgs
 from marl_battlegrounds.baselines import ppo
 from marl_battlegrounds.evaluation.metric_catalog import METRIC_COLUMNS_BY_NAME
 from marl_battlegrounds.evaluation.run_writer import EPISODE_COLUMNS
+from marl_battlegrounds.evaluation.tournament_statistics import average_runs
 
 SCRIPTS = Path(__file__).parents[2] / "scripts/paper_experiments/tdm_baselines"
 sys.path.insert(0, str(SCRIPTS))
@@ -641,17 +643,38 @@ def test_curves_keep_the_fixed_checks(tmp_path: Path) -> None:
         collect.collect_curves(tmp_path, [f"happo={tmp_path / 'other'}"])
 
 
-def test_middle_mean_and_holm() -> None:
-    assert tables.iqm([100, 1, 2, 3, 4, 5, 6, 7, 8, -100]) == pytest.approx(4.5)
-    assert tables.iqm([3.0]) == 3.0
-    assert tables.iqm([[1, 2, 3, 9], [0, 0, 4, 4]]).tolist() == [2.5, 2.0]
-    score, low, high = tables.iqm_interval([2.0] * 10)
-    assert score == low == high == 2.0
+def test_methods_are_averaged_with_equal_weight() -> None:
+    one, two = np.arange(10.0), np.array([1.0, 2.0, 6.0])
+    low, high = average_runs(one.tolist())[1:]
+    assert tables.average_methods([one]) == pytest.approx((4.5, low, high))
+    middle, low, high = tables.average_methods([one, two])
+    assert middle == pytest.approx((4.5 + 3) / 2)
+    welch: Any = stats.ttest_ind(one, -two, equal_var=False)
+    bounds = welch.confidence_interval(0.95)  # of the sum of the two means
+    assert (low, high) == pytest.approx((bounds.low / 2, bounds.high / 2))
+    assert tables.average_methods([one * 0, one * 0]) == (0, 0, 0)
+
+
+def test_holm() -> None:
     adjusted = tables.holm([0.01, 0.04, 0.03, 0.005])
     assert adjusted == pytest.approx([0.03, 0.06, 0.06, 0.02])
     assert tables.holm([0.02, 0.02, 0.02]) == pytest.approx([0.06] * 3)
     assert tables.holm([0.6, 0.9]) == [1.0, 1.0]
     assert tables.holm([]) == []
+
+
+def test_the_rank_test_is_exact_with_equal_scores() -> None:
+    one = np.arange(10) * 2.0
+    for shift in (0.5, 5.5, 30.5):
+        found: Any = stats.mannwhitneyu(one, one + shift, method="exact")
+        assert tables.rank_test(one, one + shift) == pytest.approx(found.pvalue)
+    assert tables.rank_test([1.0] * 10, [1.0] * 10) == 1.0
+    tied = [0.0] * 5 + [1.0] * 5
+    assert tables.rank_test(tied, [1.0] * 10) == pytest.approx(
+        2 * math.comb(15, 5) / math.comb(20, 10)
+    )
+    noisy = [value + 1e-13 for value in tied]
+    assert tables.rank_test(noisy, [1.0] * 10) == tables.rank_test(tied, [1.0] * 10)
 
 
 @pytest.mark.parametrize(
@@ -698,7 +721,6 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture
 def few_draws(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tables, "RESAMPLES", 200)
     monkeypatch.setattr(tables, "SHUFFLES", 400)
 
 
@@ -801,7 +823,7 @@ def test_a_strangers_cost_is_the_change_from_the_whole_team(tmp_path: Path) -> N
     ]
     write_csv(tmp_path / "strangers.csv", rows)
     built = tables.strangers(tmp_path)
-    assert len(built["strangers"]) == 11 and len(built["strangers-classes"]) == 5
+    assert len(built["strangers"]) == 11 and len(built["strangers-classes"]) == 55
     for row in built["strangers"]:
         assert row["Same method"] == "-1.00 [-1.00, -1.00]"
         assert row["Other method"] == "-3.00 [-3.00, -3.00]"

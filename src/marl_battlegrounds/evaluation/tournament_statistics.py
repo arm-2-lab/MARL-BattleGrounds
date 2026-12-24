@@ -17,7 +17,12 @@ from typing import Any, cast
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import linalg, optimize, special  # pyright: ignore[reportMissingTypeStubs]
+from scipy import (  # pyright: ignore[reportMissingTypeStubs]
+    linalg,
+    optimize,
+    special,
+    stats,
+)
 
 from marl_battlegrounds.evaluation._recording.sampling_evidence import (
     CONDITIONAL_INTERVAL_ASSUMPTION,
@@ -988,3 +993,33 @@ def summarize_tournament(
         replicates=_BOOTSTRAP_REPLICATES,
         method_sampling=method_sampling,
     )
+
+
+def average_runs(values: Sequence[float]) -> tuple[float, float, float]:
+    """Return the average of a method's runs and its 95% Student's t interval.
+
+    Parameters
+    ----------
+    values : sequence of float
+        One number per run, such as its Elo. At least one.
+
+    Returns
+    -------
+    tuple of (float, float, float)
+        The average and the interval's lower and upper bound. The bounds are NaN below
+        three runs: two are too few to show how much a method's runs vary.
+
+    Raises
+    ------
+    ValueError
+        values is empty.
+    """
+    if not len(values):
+        raise ValueError("A method needs at least one run")
+    runs = np.asarray(values, np.float64)
+    middle = float(runs.mean())
+    if runs.size < 3:
+        return middle, np.nan, np.nan
+    quantile = float(cast(Any, stats.t).ppf(0.975, runs.size - 1))
+    reach = quantile * float(runs.std(ddof=1)) / runs.size**0.5
+    return middle, middle - reach, middle + reach

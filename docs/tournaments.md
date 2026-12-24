@@ -293,10 +293,10 @@ March 29, 2027, and its table is published on April 1, 2027. The website's
 table. Every season's table, games and entrants are on Hugging Face.
 
 **The Nine Methods.** Season 1 starts with the nine baselines. Each was trained
-ten times, and each row of the table is one method. Its Elo is the
-interquartile mean of its ten teams' Elos, with a 95% interval over the ten
-runs. Its point margin, beside it, is the interquartile mean of the ten teams'
-margins. The two can order close methods differently, because many games are
+ten times, and each row of the table is one method. Its Elo is the average of
+its ten teams' Elos, with a 95% interval over the ten runs. Its point margin,
+beside it, is the average of the ten teams' margins. Every game counts once.
+Compare two rows with each other, never one row with zero. The two can order close methods differently, because many games are
 draws: Elo counts who won, and margin counts by how much. An entry is one run,
 so its row says so.
 
@@ -378,7 +378,7 @@ rolls forward to the next season and keeps its place in the queue.
   [Read the Ratings](#read-the-ratings), and refit it before each entry. Elo is shown and
   compared as whole numbers.
 - Your entry joins if its Elo is higher than the lowest method's; equal is not
-  enough. A method with ten runs has the interquartile mean of its ten teams'
+  enough. A method with ten runs has the average of its ten teams'
   Elos, and your entry has its one team's Elo. The lowest method leaves. If several tie for last, the one with the
   lower expected score against the others leaves; if that ties too, the one that
   joined earliest leaves (among methods that joined together, the one with the

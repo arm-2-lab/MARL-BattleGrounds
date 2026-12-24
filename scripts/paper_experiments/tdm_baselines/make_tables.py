@@ -12,13 +12,13 @@ With --output FOLDER it also writes every table as a CSV file and draws the figu
 
 A run is one trained team, and a method has ten. Margins are points per game against
 the other 89 trained teams, each game limited to 20 points either way. A method's
-score is the interquartile mean of its runs, the mean of the middle six, with a 95%
-interval from resampling whole runs. Every random draw is seeded, so a table repeats
-to the last digit.
+score is the average of its runs, with a 95% Student's t interval over the runs. Every
+random draw is seeded, so a table repeats to the last digit.
 """
 
 import argparse
 import csv
+import functools
 import itertools
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -36,15 +36,15 @@ from collect_games import (
 )
 from extra_games import CLASSES, ONE_TO_ONE
 from make_field import PAGES
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import NDArray
 from scipy import linalg, stats  # pyright: ignore[reportMissingTypeStubs]
 
 from marl_battlegrounds.evaluation import tournament_statistics
+from marl_battlegrounds.evaluation.tournament_statistics import average_runs
 from marl_battlegrounds.experiments.tournament_analysis import SCREEN_COLUMNS
 
 HERE = Path(__file__).parent
 SEED = 497
-RESAMPLES = 50_000
 SHUFFLES = 100_000
 SHUFFLE_SEED = 20261222
 NAMES = {
@@ -102,24 +102,29 @@ Table = list[dict[str, str]]
 Tables = dict[str, Table]
 
 
-def iqm(values: ArrayLike) -> Floats:
-    """Return the mean of the middle half of the values along the last axis."""
-    ordered = np.sort(np.asarray(values, float), axis=-1)
-    cut = ordered.shape[-1] // 4
-    return np.asarray(ordered[..., cut : ordered.shape[-1] - cut].mean(-1))
+def average_methods(groups: Sequence[Floats]) -> tuple[float, float, float]:
+    """Average the means of several methods' runs, with a 95% Student's t interval.
 
+    Parameters
+    ----------
+    groups : sequence of numpy.ndarray
+        Each method's runs. Every method counts equally.
 
-def interval(draws: Floats) -> tuple[float, float]:
-    """Return the 95% percentile interval of bootstrap draws."""
-    low, high = np.percentile(draws, [2.5, 97.5])
-    return float(low), float(high)
-
-
-def iqm_interval(values: ArrayLike) -> tuple[float, float, float]:
-    """Return the interquartile mean of a method's runs and its 95% interval."""
-    runs = np.asarray(values, float)
-    draw = np.random.default_rng(SEED).integers(runs.size, size=(RESAMPLES, runs.size))
-    return float(iqm(runs)), *interval(iqm(runs[draw]))
+    Returns
+    -------
+    tuple of (float, float, float)
+        The average and its bounds, by Welch and Satterthwaite's degrees of freedom.
+        For one method they are those of average_runs.
+    """
+    spreads = np.array([np.var(runs, ddof=1) / len(runs) for runs in groups])
+    sizes = np.array([len(runs) for runs in groups])
+    middle = float(np.mean([np.mean(runs) for runs in groups]))
+    if not spreads.any():
+        return middle, middle, middle
+    freedom = spreads.sum() ** 2 / (spreads**2 / (sizes - 1)).sum()
+    quantile = float(cast(Any, stats.t).ppf(0.975, freedom))
+    reach = quantile * float(np.sqrt(spreads.sum())) / len(groups)
+    return middle, middle - reach, middle + reach
 
 
 def holm(p_values: Sequence[float]) -> list[float]:
@@ -131,6 +136,24 @@ def holm(p_values: Sequence[float]) -> list[float]:
         running = max(running, min(1.0, (len(p_values) - rank) * p_values[index]))
         adjusted[index] = running
     return adjusted
+
+
+@functools.cache
+def splits() -> NDArray[np.int64]:
+    """Return every way to choose ten of twenty runs."""
+    return np.array(list(itertools.combinations(range(20), 10)))
+
+
+def rank_test(one: Sequence[float], two: Sequence[float]) -> float:
+    """Return the exact two-sided Mann-Whitney p of two methods' ten runs each.
+
+    It counts every way to share the twenty runs between the two methods, so equal
+    scores are handled exactly too. scipy's exact method makes no correction for them.
+    """
+    ranks = stats.rankdata(np.round([*one, *two], 9))
+    middle = ranks.sum() / 2
+    found = abs(ranks[:10].sum() - middle)
+    return float((abs(ranks[splits()].sum(1) - middle) >= found - 1e-9).mean())
 
 
 def compare_methods(runs: dict[str, list[float]]) -> dict[tuple[str, str], float]:
@@ -147,8 +170,7 @@ def compare_methods(runs: dict[str, list[float]]) -> dict[tuple[str, str], float
         Holm's adjusted two-sided p for each pair, over all pairs.
     """
     pairs = list(itertools.combinations(runs, 2))
-    test = cast(Any, stats.mannwhitneyu)
-    p_values = [float(test(runs[a], runs[b], method="exact").pvalue) for a, b in pairs]
+    p_values = [rank_test(runs[a], runs[b]) for a, b in pairs]
     return dict(zip(pairs, holm(p_values), strict=True))
 
 
@@ -266,13 +288,13 @@ def ranking(results: Path) -> Tables:
     kills = grouped(lambda p: p.kills, lambda p: p.opponent_kills)
     deaths = grouped(lambda p: p.deaths, lambda p: p.opponent_deaths)
 
-    order = sorted(margins, key=lambda method: -iqm(margins[method]))
+    order = sorted(margins, key=lambda method: -np.mean(margins[method]))
     main: Table = []
     for method in order:
-        score, low, high = iqm_interval(margins[method])
-        lead_score, lead_low, lead_high = iqm_interval(lead[method])
-        rating, elo_low, elo_high = iqm_interval(elo[method])
-        shares = [np.mean(values[method]) for values in (wins, draws, losses)]
+        score, low, high = average_runs(margins[method])
+        lead_score, lead_low, lead_high = average_runs(lead[method])
+        rating, elo_low, elo_high = average_runs(elo[method])
+        shares = [float(np.mean(it[method])) for it in (wins, draws, losses)]
         main.append(
             {
                 "Method": NAMES[method],
@@ -290,19 +312,16 @@ def ranking(results: Path) -> Tables:
             }
         )
 
-    generator = np.random.default_rng(SEED)
     differences: Table = []
-    base = np.array(margins["mappo"])
+    base = margins["mappo"]
     for method in (name for name in order if name != "mappo"):
-        runs = np.array(margins[method])
-        gaps = iqm(runs[generator.integers(10, size=(RESAMPLES, 10))]) - iqm(
-            base[generator.integers(10, size=(RESAMPLES, 10))]
-        )
-        low, high = interval(gaps)
+        runs = margins[method]
+        welch = cast(Any, stats.ttest_ind)(runs, base, equal_var=False)
+        low, high = welch.confidence_interval(0.95)
         differences.append(
             {
                 "Method": NAMES[method],
-                "Above Rec. MAPPO": f"{iqm(runs) - iqm(base):+.2f}",
+                "Above Rec. MAPPO": f"{np.mean(runs) - np.mean(base):+.2f}",
                 "95% interval": f"[{low:+.2f}, {high:+.2f}]",
             }
         )
@@ -727,12 +746,13 @@ def strangers(results: Path) -> Tables:
         ``strangers``: points per game, with 95% intervals, for the five methods whose
         two strangers are matched in strength, for all nine methods and for each one:
         what a stranger of the same method costs, what one of another method costs,
-        and the difference. ``strangers-classes``: the same for each class.
+        and the difference. ``strangers-classes``: the same for each class that is
+        replaced.
 
     Notes
     -----
-    Runs of a host's method are resampled inside each method. ``p`` flips the sign of
-    whole hosts at random, 100,000 times.
+    Intervals are Student's t over a method's ten hosts, and average_methods' over
+    several methods. ``p`` flips the sign of whole hosts at random, 100,000 times.
     """
     margins: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     method_of: dict[str, str] = {}
@@ -759,18 +779,7 @@ def strangers(results: Path) -> Tables:
             np.array([changes[host] for host in hosts if method_of[host] == method])
             for method in methods
         ]
-        generator = np.random.default_rng(SEED)
-        draws = np.mean(
-            [
-                group[
-                    generator.integers(len(group), size=(RESAMPLES, len(group)))
-                ].mean(1)
-                for group in groups
-            ],
-            axis=0,
-        )
-        low, high = interval(draws)
-        middle = np.mean([group.mean() for group in groups])
+        middle, low, high = average_methods(groups)
         return f"{middle:+.2f} [{low:+.2f}, {high:+.2f}]", np.concatenate(groups)
 
     def flip_p(changes: Floats) -> str:
@@ -784,8 +793,9 @@ def strangers(results: Path) -> Tables:
         return f"{(reached + 1) / 100_001:.5f}"
 
     groups = {"Five matched methods": ONE_TO_ONE, "All nine methods": tuple(PAGES)}
+    groups |= {NAMES[name]: (name,) for name in PAGES}
     table: Table = []
-    for label, methods in (groups | {NAMES[name]: (name,) for name in PAGES}).items():
+    for label, methods in groups.items():
         cost, costs = effect(("same", "intact"), CLASSES, methods)
         change, changes = effect(("other", "same"), CLASSES, methods)
         other, _ = effect(("other", "intact"), CLASSES, methods)
@@ -803,12 +813,15 @@ def strangers(results: Path) -> Tables:
         "strangers": table,
         "strangers-classes": [
             {
+                "Hosts": label,
                 "Class": name,
-                "Same method": effect(("same", "intact"), (name,), ONE_TO_ONE)[0],
+                "Same method": effect(("same", "intact"), (name,), methods)[0],
+                "Other method": effect(("other", "intact"), (name,), methods)[0],
                 "Other method, further change": effect(
-                    ("other", "same"), (name,), ONE_TO_ONE
+                    ("other", "same"), (name,), methods
                 )[0],
             }
+            for label, methods in groups.items()
             for name in CLASSES
         ],
     }
@@ -827,8 +840,8 @@ def messages(results: Path) -> Tables:
     dict of str to table
         ``messages``: TarMAC's points per game and results with its messages as trained
         and with each change, always against the same opponents from the same starts;
-        and the difference from the games as trained. Means over the ten runs, with 95%
-        intervals from resampling runs.
+        and the difference from the games as trained. Averages of the ten runs, with
+        95% intervals.
     """
     played: dict[tuple[str, str], list[list[float]]] = defaultdict(list)
     for row in read_rows(results / "messages.csv"):
@@ -841,11 +854,9 @@ def messages(results: Path) -> Tables:
     }
 
     def mean(values: Floats) -> str:
-        """Return the runs' mean with its interval."""
-        generator = np.random.default_rng(SEED)
-        size = (RESAMPLES, len(values))
-        low, high = interval(values[generator.integers(len(values), size=size)].mean(1))
-        return f"{values.mean():+.2f} [{low:+.2f}, {high:+.2f}]"
+        """Return the runs' average with its interval."""
+        middle, low, high = average_runs(values.tolist())
+        return f"{middle:+.2f} [{low:+.2f}, {high:+.2f}]"
 
     trained = runs["as-trained"][:, 0]
     return {
@@ -874,8 +885,8 @@ def learning_curves(results: Path) -> Tables:
     Returns
     -------
     dict of str to table
-        ``learning-curves``: per method and check, the interquartile mean margin over
-        its runs with a 95% interval.
+        ``learning-curves``: per method and check, the average margin of its runs with
+        a 95% interval.
     """
     curves: dict[tuple[str, str], list[tuple[int, float]]] = defaultdict(list)
     for row in read_rows(results / "learning_curves.csv"):
@@ -885,7 +896,7 @@ def learning_curves(results: Path) -> Tables:
     for method in (name for name in NAMES if name in PAGES):
         runs = [sorted(curve) for (name, _), curve in curves.items() if name == method]
         for check in zip(*runs, strict=True):
-            score, low, high = iqm_interval([margin for _, margin in check])
+            score, low, high = average_runs([margin for _, margin in check])
             steps = float(np.mean([step for step, _ in check]))
             table.append(
                 {

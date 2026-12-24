@@ -4,6 +4,7 @@ Each tournament, matchup and map row reports the sampling evidence of exactly
 its own games, in schedule order. A fit that the solver leaves short of the
 tolerance is finished to the same minimum, for two entrants, one-sided and drawn
 counts and a pair that never met; any fit that does not converge fails loudly.
+A method's interval over its runs is Student's t and needs three runs.
 """
 
 # Private reduced-replicate plumbing keeps semantic tests bounded; the public
@@ -794,3 +795,18 @@ def test_a_fit_that_stops_short_is_finished_to_the_same_minimum(
     np.testing.assert_allclose(fitted, expected, atol=1e-5)
     gradient = stats._objective(fitted, counts, contrasts, pairs)[1]
     assert np.max(np.abs(gradient)) <= stats._GRADIENT_TOLERANCE
+
+
+def test_an_interval_over_runs_needs_three_runs() -> None:
+    # Student's t for four degrees of freedom is 2.776 in every printed table.
+    reach = 2.776445 * 0.5**0.5
+    assert stats.average_runs([1, 2, 3, 4, 5]) == pytest.approx(
+        (3, 3 - reach, 3 + reach)
+    )
+    assert stats.average_runs([2.0] * 10) == (2, 2, 2)
+    for runs in ([4.0], [3.0, 5.0]):
+        middle, low, high = stats.average_runs(runs)
+        assert middle == 4
+        assert np.isnan([low, high]).all()
+    with pytest.raises(ValueError, match="at least one run"):
+        stats.average_runs([])
