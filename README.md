@@ -126,8 +126,9 @@ print(margins["system_names"], margins["values"])  # point margin, row against c
 print(ranks["policy"], ranks["elo"])  # one Elo fit over all games
 ```
 
-Put the folders of your own trained models into the list, with any baselines you like
-([Tournaments](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournaments.md)).
+Put the folders of your own trained models into the list, with any baselines you like.
+If you trained each method several times, `result.method_rankings` averages its runs
+([Compare Methods over Several Runs](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournaments.md#compare-methods-over-several-runs)).
 
 To analyze your own tournament, point the
 [analysis notebook](https://colab.research.google.com/github/Ulixes-8/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb) at it with

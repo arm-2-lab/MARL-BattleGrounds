@@ -111,6 +111,30 @@ that file, not to where you run the command (a Python mapping uses the current
 folder). Unknown fields fail. A call argument may fill an empty field, but if
 both give a value they must agree.
 
+## Compare Methods over Several Runs
+
+```python
+runs = {
+    f"{method} {seed}": f"runs/{method}-{seed}/actor"
+    for method in ("MAPPO", "HAPPO", "Mine")
+    for seed in range(1, 11)
+}
+result = marl_bgs.run_tournament(runs, output_dir="runs/comparison")
+table = result.method_rankings({run: run.split()[0] for run in runs})
+print(table["method"], table["point_margin"], table["elo"])
+```
+
+Train every method several times and enter each run under its own name.
+`method_rankings` takes the method of every entrant and gives one row per method: the
+averages of its runs' point margins and Elos, each with a 95% interval over the runs
+(Student's t, from three runs on), and the shares of games won, drawn and lost.
+`by="run"` gives each run's own numbers, for a figure or a test. Saved tournaments work
+too: `marl_bgs.load_results("runs/comparison/RUN_ID")`.
+
+**Watch Out:** compare two rows with each other, never one row with zero. Every game
+counts once, games between two runs of one method included, so all rows meet the same
+field.
+
 ## Read the Ratings
 
 ```python

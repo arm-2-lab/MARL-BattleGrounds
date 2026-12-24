@@ -50,6 +50,9 @@ from marl_battlegrounds.evaluation._recording.sampling_evidence import (
     CONDITIONAL_INTERVAL_ASSUMPTION,
     CONDITIONAL_INTERVAL_STATUS,
 )
+from marl_battlegrounds.evaluation._tournaments.tournament_schedule import (
+    valid_policy_name,
+)
 from marl_battlegrounds.evaluation.metric_catalog import (
     FULL_METRIC_NAMES,
     METRIC_SCHEMA_ID,
@@ -129,6 +132,8 @@ _TEXT = frozenset(
         "sampling_unit",
         "unavailable_reason",
         "team",
+        "method",
+        "run",
         *_MEMBER_COLUMNS,
     }
 )
@@ -152,6 +157,7 @@ _INTS = frozenset(
         "supported_independent_sampling_units",
         "games_played",
         "games",
+        "runs",
         "completed_pairs",
         "independent_units",
         "bootstrap_draws",
@@ -1666,6 +1672,75 @@ class _View:
                     "bootstrap_seed": seed,
                 }
             )
+        return result
+
+    def method_rankings(self, methods: Mapping[str, str], by: str) -> list[Row]:
+        """Average every method's runs, or list the runs, from all their games.
+
+        methods and by are checked by the public accessor. Reads the narrow outcomes
+        and the saved ratings once; no rating is fitted.
+        """
+        from marl_battlegrounds.evaluation.tournament_statistics import average_runs
+
+        if not self.whole_tournament or self.status != "complete":
+            raise ValueError("method_rankings needs a whole, finished tournament")
+        elo = {
+            row["policy"]: row["elo"]
+            for row in self.iter_rows("tournament_rankings", 128)
+        }
+        if elo.keys() != methods.keys():
+            raise ValueError(
+                "methods must name the method of every entrant and nothing else; "
+                f"missing {sorted(elo.keys() - methods.keys())}, "
+                f"unknown {sorted(methods.keys() - elo.keys())}"
+            )
+        configurations = _mapping(self.metadata.get("configurations"))
+        # Each run's points, wins, draws and losses.
+        totals: dict[str, list[float]] = {run: [0, 0, 0, 0] for run in methods}
+        for row in self.iter_rows("episodes", 128):
+            _, _, a, b, _ = self._match_context(row)
+            rules = _mapping(configurations.get(str(row.get("config_id"))))
+            limit = rules.get("team_deathmatch_score_threshold")
+            if limit is None:
+                raise ValueError(
+                    "method_rankings needs each game's winning score, which these "
+                    "saved games lack; tournaments that reuse recorded games are not "
+                    "supported yet"
+                )
+            scores, outcome = (row["team_a_score"], row["team_b_score"]), row["outcome"]
+            if None in scores or outcome not in (1, 2, 3):
+                raise ValueError("A saved game lacks its points or its outcome")
+            margin = max(-limit, min(limit, scores[0] - scores[1]))
+            for run, points, win in ((a, margin, 1), (b, -margin, 2)):
+                totals[run][0] += points
+                totals[run][{win: 1, 3: 2}.get(outcome, 3)] += 1
+        runs: dict[str, list[Row]] = defaultdict(list)
+        for run, method in methods.items():
+            points, wins, draws, losses = totals[run]
+            games = wins + draws + losses
+            runs[method].append(
+                {
+                    "method": method,
+                    "run": run,
+                    "point_margin": points / games,
+                    "win_rate": wins / games,
+                    "draw_rate": draws / games,
+                    "loss_rate": losses / games,
+                    "elo": elo[run],
+                }
+            )
+        result: list[Row] = []
+        for method, rows in runs.items():
+            summary: Row = {"method": method, "runs": len(rows)}
+            for name in ("point_margin", "win_rate", "draw_rate", "loss_rate", "elo"):
+                mean, low, high = average_runs([row[name] for row in rows])
+                summary[name] = mean
+                if name in ("point_margin", "elo"):
+                    summary |= {f"{name}_ci_low": low, f"{name}_ci_high": high}
+            result.append(summary)
+        result.sort(key=itemgetter("point_margin"), reverse=True)
+        if by == "run":
+            return [run for row in result for run in runs[row["method"]]]
         return result
 
     def head_to_head(self, by: str) -> list[Row]:
@@ -3253,6 +3328,77 @@ class _ResultAccess:
             "metric": metric,
             "values": values,
         }
+
+    def method_rankings(
+        self, methods: Mapping[str, str], by: str = "method"
+    ) -> Columns:
+        """Average each method's runs in a finished round robin.
+
+        Use it when a method was trained more than once and every run was an entrant.
+        A run is scored by its point margin per game over all its games, and by its
+        Elo in the tournament. A method's number is the average of its runs.
+
+        Parameters
+        ----------
+        methods : mapping of str to str
+            The method of every entrant, by the entrant's name in the tournament. Two
+            or more methods. Example: ``{"MAPPO 1": "MAPPO", "MAPPO 2": "MAPPO",
+            "Mine 1": "Mine"}``.
+        by : {"method", "run"}, default="method"
+            One row per method, or one row per run with that run's own numbers, for a
+            figure or a test over runs.
+
+        Returns
+        -------
+        dict[str, numpy.ndarray]
+            Rows from the highest to the lowest point margin of a method. Columns:
+            ``method``; ``runs`` (how many) or ``run`` (its name); ``point_margin``;
+            ``win_rate``, ``draw_rate`` and ``loss_rate``, fractions that add up to 1;
+            and ``elo``. Rows by method also have 95% intervals:
+            ``point_margin_ci_low``, ``point_margin_ci_high``, ``elo_ci_low`` and
+            ``elo_ci_high``, Student's t over the method's runs, NaN below three runs.
+
+        Raises
+        ------
+        ValueError
+            by is unknown, an entrant has no method, a name is no entrant, there are
+            fewer than two methods, the result is not a whole finished tournament, or
+            a saved game lacks its points, its outcome or its winning score. Tournaments
+            that reuse recorded games lack the winning score.
+
+        Notes
+        -----
+        Compare two rows with each other, never one row with zero. Every game counts
+        once, games between two runs of one method included, so that all rows meet the
+        same field. A game's margin is limited to the winning score either way. Each
+        run's Elo is that of ``table("tournament_rankings")``; the tournament's
+        opponent_weights are not used. The intervals say how much a method
+        varies from one training run to the next, not from game to game. Host-only:
+        reads the outcomes once and changes no file.
+
+        Examples
+        --------
+        >>> import marl_battlegrounds as marl_bgs
+        >>> result = marl_bgs.run_tournament(
+        ...     {"A 1": "random", "A 2": "tdm-alpha-v2", "B 1": "tdm-beta-v2"},
+        ...     maps=[47], games_per_opponent=2, max_steps=16,
+        ... )
+        >>> table = result.method_rankings({"A 1": "A", "A 2": "A", "B 1": "B"})
+        >>> sorted(table["method"].tolist())
+        ['A', 'B']
+        """
+        if by not in ("method", "run"):
+            raise ValueError("by must be method or run")
+        methods = dict(methods)
+        if not all(map(valid_policy_name, methods.values())):
+            raise ValueError("Each entrant's method must be nonempty text")
+        if len(set(methods.values())) < 2:
+            raise ValueError("method_rankings compares two or more methods")
+        return _columns(
+            self._view.method_rankings(methods, by),
+            table="method_rankings",
+            current=False,
+        )
 
 
 @dataclass(frozen=True)
