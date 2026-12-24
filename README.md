@@ -111,12 +111,16 @@ results = marl_bgs.evaluate("random", "tdm-alpha-v2", num_episodes=32, num_envs=
 print(results.head_to_head())  # games, wins, draws, losses, point margin
 ```
 
+Your method is always Team A, and paired games swap the spawn ends, so a map's
+layout cannot favor either side.
+
 To compare any set of methods, play a round robin on the five held-out test maps:
 
 ```python
 import marl_battlegrounds as marl_bgs
 
-result = marl_bgs.run_tournament(["tdm-alpha-v2", "tdm-beta-v2", "tdm-gamma-v2"])
+methods = ["tdm-alpha-v2", "tdm-beta-v2", "tdm-gamma-v2"]
+result = marl_bgs.run_tournament(methods, games_per_opponent=10)  # a paper plays 100
 margins, ranks = result.opponent_matrix(), result.table("tournament_rankings")
 print(margins["system_names"], margins["values"])  # point margin, row against column
 print(ranks["policy"], ranks["elo"])  # one Elo fit over all games
@@ -125,8 +129,7 @@ print(ranks["policy"], ranks["elo"])  # one Elo fit over all games
 Put the folders of your own trained models into the list, with any baselines you like
 ([Tournaments](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournaments.md)).
 
-Your method is always Team A, and paired games swap the spawn ends, so a map's
-layout cannot favor either side. To analyze your own tournament, point the
+To analyze your own tournament, point the
 [analysis notebook](https://colab.research.google.com/github/Ulixes-8/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb) at it with
 `MARL_BGS_RESULTS`; run the tournament with `metrics="full"` first.
 
