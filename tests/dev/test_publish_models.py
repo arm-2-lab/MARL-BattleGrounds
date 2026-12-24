@@ -143,7 +143,7 @@ def _run(
     return ids
 
 
-PAPER = """@inproceedings{hawili2026marlbattlegrounds,
+PAPER = """@inproceedings{hawili2027marlbattlegrounds,
   title     = {{MARL-BattleGrounds}: A Benchmark},
   author    = {Hawili, Ulixes Tariq and Ramamoorthy, Subramanian},
   booktitle = {Proceedings of a Conference},
@@ -805,22 +805,25 @@ def test_readme_citation_matches_citation_cff() -> None:
     root = Path(publish.__file__).resolve().parents[2]
     entry, _ = publish.paper_citation((root / "README.md").read_text())
     preferred = (root / "CITATION.cff").read_text().split("preferred-citation:", 1)[1]
-    title = re.search(r"^\s+title: \"(.+)\"$", preferred, re.MULTILINE)
-    bib_title = re.search(r"title\s*=\s*\{(.+)\},", entry)
-    bib_authors = re.search(r"author\s*=\s*\{(.+)\},", entry)
-    assert title and bib_title and bib_authors
-    assert bib_title.group(1).replace("{", "").replace("}", "") == title.group(1)
+    # Every BibTeX field, with a value broken over lines joined again.
+    bib = {
+        name: " ".join(value.split())
+        for name, value in re.findall(
+            r"^  (\w+)\s*= \{(.+?)\},?$(?=\n  \w|\n\})", entry, re.MULTILINE | re.DOTALL
+        )
+    }
+    assert list(bib) == ["title", "author", "booktitle", "year", "url"]
     given = re.findall(r'given-names: "(.+)"', preferred)
     family = re.findall(r'family-names: "(.+)"', preferred)
     expected = [f"{last}, {first}" for first, last in zip(given, family, strict=True)]
-    assert bib_authors.group(1).split(" and ") == expected
-    assert entry.startswith("@inproceedings{")
+    assert bib["author"].split(" and ") == expected
     assert "\n  type: conference-paper\n" in preferred
     for name, field in (
+        ("title", "title"),
         ("booktitle", "collection-title"),
         ("year", "year"),
         ("url", "url"),
     ):
-        in_bib = re.search(rf"^\s+{name}\s*=\s*\{{(.+)\}}", entry, re.MULTILINE)
-        in_cff = re.search(rf'^  {field}: "?([^"\n]+)', preferred, re.MULTILINE)
-        assert in_bib and in_cff and in_bib.group(1) == in_cff.group(1)
+        found = re.search(rf'^  {field}: "?([^"\n]+)', preferred, re.MULTILINE)
+        assert found and bib[name].replace("{", "").replace("}", "") == found.group(1)
+    assert entry.startswith(f"@inproceedings{{hawili{bib['year']}")
