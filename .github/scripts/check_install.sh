@@ -172,7 +172,7 @@ oldest_route() {
   docker run --rm -v "$place/$folder:/root/$folder" -w "/root/$folder" "$1" sh -ec '
     sh start.sh --help
     "$HOME/.local/bin/uv" run --no-sync python -m marl_battlegrounds evaluate \
-      --system random --opponent tdm-alpha --episodes 32 --output-dir runs/check'
+      --system random --opponent tdm-alpha-v2 --episodes 32 --output-dir runs/check'
   test -d "$place/$folder/runs/check"
   echo "oldest ok: $1"
 }
@@ -201,7 +201,7 @@ apptainer_route() {
   cd "$place"
   apptainer build marl-bgs.sif "docker-daemon://$1"
   apptainer exec marl-bgs.sif python -m marl_battlegrounds evaluate \
-    --system random --opponent tdm-alpha --episodes 32 --output-dir runs/check
+    --system random --opponent tdm-alpha-v2 --episodes 32 --output-dir runs/check
   test -d runs/check
   echo "apptainer ok"
 }
