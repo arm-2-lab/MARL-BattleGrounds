@@ -187,6 +187,7 @@ shows whether it was set. To watch a run's exact games, record them in that run.
 ## Next
 
 - [Metrics](metrics.md): choose a level and read the numbers.
-- [Tournaments](tournaments.md): rank many methods with one Elo fit.
+- [Tournaments](tournaments.md): compare any set of methods in a round robin, by point
+  margin and Elo.
 - [`scenario_evaluation.py`](../examples/evaluate/scenario_evaluation.py): all eight scenarios, with saving and resume.
 - [`baseline_system.py`](../examples/evaluate/baseline_system.py): an untrained recurrent MAPPO actor in your own compiled loop.

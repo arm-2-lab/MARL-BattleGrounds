@@ -26,12 +26,14 @@ Warcraft®.
 
 - **Bring any method.** Use plain JAX `reset` and `step`, or start from nine
   built-in learners, with trained teams on Hugging Face.
-- **Test it fairly.** One call plays any mix of policies against each other.
-  Eight endgame scenarios, each with a verified winning plan, test skills such
-  as agent modeling and multi-step planning.
-- **Enter the leaderboard.** Each season, we train every entry on the same GPU
-  budget, and it plays the nine methods on the leaderboard on held-out test
-  maps, which gives it an Elo. Can your method break into the Big Nine?
+- **Compare methods fairly.** One call plays any set of methods in a round robin
+  on held-out maps, scored by point margin and Elo. Eight endgame scenarios, each
+  with a verified winning plan, test skills such as agent modeling and multi-step
+  planning.
+- **Enter the leaderboard.** A recurring official tournament applies the same
+  protocol to submissions: we train every entry on the same GPU budget, and it
+  plays the nine methods on the leaderboard. Can your method break into the Big
+  Nine?
 - **Watch and play.** Step through any game in the Replay Viewer, or play with
   or against your agents in the BattleClient.
 
@@ -109,6 +111,20 @@ results = marl_bgs.evaluate("random", "tdm-alpha-v2", num_episodes=32, num_envs=
 print(results.head_to_head())  # games, wins, draws, losses, point margin
 ```
 
+To compare any set of methods, play a round robin on the five held-out test maps:
+
+```python
+import marl_battlegrounds as marl_bgs
+
+result = marl_bgs.run_tournament(["tdm-alpha-v2", "tdm-beta-v2", "tdm-gamma-v2"])
+margins, ranks = result.opponent_matrix(), result.table("tournament_rankings")
+print(margins["system_names"], margins["values"])  # point margin, row against column
+print(ranks["policy"], ranks["elo"])  # one Elo fit over all games
+```
+
+Put the folders of your own trained models into the list, with any baselines you like
+([Tournaments](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournaments.md)).
+
 Your method is always Team A, and paired games swap the spawn ends, so a map's
 layout cannot favor either side. To analyze your own tournament, point the
 [analysis notebook](https://colab.research.google.com/github/Ulixes-8/MARL-BattleGrounds/blob/main/examples/evaluate/evaluation_analysis.ipynb) at it with
@@ -150,9 +166,9 @@ All nine methods also have ten trained teams each, one per training seed:
 
 ## Leaderboard
 
-The [leaderboard](https://marl-battlegrounds.com/#leaderboard) ranks methods by Elo. Each row is one method, rated over its ten training runs, with its point margin beside it. A new table is published every three months: the leaderboard shows when entries close, and the [Tournament Rules](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournament_rules.md) say who may enter and set the limits.
+A recurring official tournament applies the round robin above to submissions, and anyone can download its teams as opponents or teammates. Its [leaderboard](https://marl-battlegrounds.com/#leaderboard) ranks methods by Elo. Each row is one method, rated over its ten training runs, with its point margin beside it. A new table is published every three months: the leaderboard shows when entries close, and the [Tournament Rules](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournament_rules.md) say who may enter and set the limits.
 
-Any method that runs as pure JAX and exports to our portable model file may enter, not only MARL: learned, scripted, search-based, hybrid or built on a language model. Every entry gets the same budget on the same machine, so the leaderboard rewards MARL methods that are efficient in both samples and compute. Your entry then plays the Big Nine, the nine methods on the leaderboard, on the test maps and is rated with draw-aware Elo. The table also shows what each entry cost to train and to play. Every entrant is released as a downloadable opponent.
+Any method that runs as pure JAX and exports to our portable model file may enter, not only MARL: learned, scripted, search-based, hybrid or built on a language model. Every entry gets the same budget on the same machine, so the leaderboard rewards MARL methods that are efficient in both samples and compute. Your entry then plays the Big Nine, the nine methods on the leaderboard, on the test maps and is rated with draw-aware Elo. The table also shows what each entry cost to train and to play.
 
 ```bash
 python -m marl_battlegrounds entry new my-method
@@ -179,7 +195,7 @@ uv run python -m marl_battlegrounds entry submit
 | [Hydra Configs](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/hydra.md) | Settings files, overrides, sweeps, studies and the experiment stages | [configs](https://marl-battlegrounds.com/#configs) |
 | [Evaluation](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/evaluation.md) | Fair games, validation and test maps, scenarios, saved results | [evaluate](https://marl-battlegrounds.com/#evaluate) |
 | [Metrics](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/metrics.md) | What is measured and how to read it | [metrics](https://marl-battlegrounds.com/#metrics) |
-| [Tournaments](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournaments.md) | Round robins, Elo ratings and tiers | [round-robin](https://marl-battlegrounds.com/#round-robin) |
+| [Tournaments](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournaments.md) | Compare methods in a round robin by point margin and Elo; enter the leaderboard | [round-robin](https://marl-battlegrounds.com/#round-robin) |
 | [Tournament Rules](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/tournament_rules.md) | The leaderboard rulebook | [leaderboard-rules](https://marl-battlegrounds.com/#leaderboard-rules) |
 | [Replays](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/replays.md) | Save games and watch them in the analytical Replay Viewer | [record](https://marl-battlegrounds.com/#record) |
 | [BattleClient](https://github.com/Ulixes-8/MARL-BattleGrounds/blob/main/docs/battle_client.md) | Play against or beside your own agents in the browser | [battleclient](https://marl-battlegrounds.com/#battleclient) |

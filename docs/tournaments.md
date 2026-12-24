@@ -1,6 +1,8 @@
 # Tournaments
 
-Rank any set of methods with one Elo fit, or add your method to a released field.
+Compare any set of methods in a round robin on held-out maps, scored by point margin
+and Elo. A recurring official tournament applies the same protocol to submissions
+([Enter the Leaderboard](#enter-the-leaderboard)).
 
 Website: https://marl-battlegrounds.com/#round-robin
 
@@ -12,7 +14,9 @@ import marl_battlegrounds as marl_bgs
 result = marl_bgs.run_tournament(
     ["random", "tdm-alpha-v2"], maps=[47], games_per_opponent=4, max_steps=16, num_envs=4, seed=7
 )
-print(result.table("tournament_rankings"))
+margins, ranks = result.opponent_matrix(), result.table("tournament_rankings")
+print(margins["system_names"], margins["values"])  # point margin, row against column
+print(ranks["policy"], ranks["elo"])  # one Elo fit over all games
 ```
 
 ```bash
