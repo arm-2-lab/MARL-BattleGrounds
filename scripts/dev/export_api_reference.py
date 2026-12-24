@@ -49,7 +49,6 @@ MODULES = (
     ),
     ("marl_battlegrounds.entry", "Leaderboard Entries (`entry`)"),
     ("marl_battlegrounds.baselines.config", "Learner Settings (`baselines.config`)"),
-    ("marl_battlegrounds.policies", "Built-In Policies (`policies`)"),
     ("marl_battlegrounds.policies.input", "Policy Inputs (`policies.input`)"),
     ("marl_battlegrounds.tasks", "Tasks, Maps and Scenarios (`tasks`)"),
     ("marl_battlegrounds.types", "Types (`types`)"),
@@ -66,6 +65,10 @@ MODULES = (
     ("marl_battlegrounds.baselines.actions", "Action Codec (`baselines.actions`)"),
     ("marl_battlegrounds.baselines.inputs", "Learner Inputs (`baselines.inputs`)"),
     ("marl_battlegrounds.baselines.ppo", "PPO Networks (`baselines.ppo`)"),
+    (
+        "marl_battlegrounds.baselines.agent_models",
+        "Optional PPO Parts (`baselines.agent_models`)",
+    ),
     ("marl_battlegrounds.baselines.qmix", "QMIX Networks (`baselines.qmix`)"),
     ("marl_battlegrounds.baselines.pqn", "PQN Networks (`baselines.pqn`)"),
     ("marl_battlegrounds.evaluation", "Evaluation Records (`evaluation`)"),
@@ -75,6 +78,10 @@ MODULES = (
 # Helpers the guides teach that no ``__all__`` exports: import them from
 # their module.
 MODULE_HELPERS = (
+    ("marl_battlegrounds.policies", ("BUILTIN_POLICY_NAMES",)),
+    ("marl_battlegrounds.policies.random_valid", ("random_policy",)),
+    ("marl_battlegrounds.baselines.inputs", ("ACTOR_FEATURE_SIZE",)),
+    ("marl_battlegrounds.evaluation.metric_catalog", ("METRIC_COLUMNS_BY_NAME",)),
     (
         "marl_battlegrounds.training.config",
         (
@@ -109,9 +116,23 @@ MODULE_HELPERS = (
     ("marl_battlegrounds.training.checkpoints", ("save_checkpoint", "export_system")),
 )
 
-# First sentences said plainly where the docstring itself must keep an
-# internal label (saved runs record those docstrings byte for byte).
+# First sentences said plainly where the docstring itself must stay as it is
+# (saved runs record those docstrings byte for byte): one that keeps an
+# internal label, or one that calls an earlier record version current.
 DOC_OVERRIDES = {
+    "EvaluationEpisodeContextV3": (
+        "Earlier episode metadata, stored once for all captured frames."
+    ),
+    "ReplayArtifactHeaderV3": "Earlier replay header with exact V3 context.",
+    "ReplayArtifactV3": (
+        "Earlier replay envelope with exact relative observation frames."
+    ),
+    "ScenarioEvaluationRecordV4": (
+        "Earlier scenario endpoint evidence joined to replay V3."
+    ),
+    "build_evaluation_episode_context_v3": (
+        "Build the earlier version 3 episode context from explicit experiment facts."
+    ),
     "make_ppo_system": "Wrap one PPO actor as a JAX System with sampled actions.",
     "make_recurrent_mappo_system": (
         "Wrap actor parameters as a JAX System, with sampled actions."
@@ -295,6 +316,8 @@ def collect() -> list[dict[str, str]]:
             if isinstance(value, types.ModuleType)
             else getattr(value, "__module__", None) or fallback_owner
         )
+        if kind == "constant" and not owner.startswith("marl_battlegrounds"):
+            owner = fallback_owner  # an array names JAX's module, not ours
         summary = DOC_OVERRIDES.get(name) or (
             "" if kind == "constant" else first_sentence(inspect.getdoc(value))
         )
