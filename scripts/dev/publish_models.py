@@ -54,10 +54,10 @@ What each command reads and writes:
 - ``collections`` creates the two collections as private. ``org-card`` writes
   the organization card (``README.md`` of the Space ``MARL-BattleGrounds/README``)
   from a built release and removes the Space's default page.
-- ``cards`` brings the citation of every card (six models, the dataset and the
-  organization) up to date with the README's ``## Citation``. Run it after that
-  section changes; keep ``CITATION.cff``'s preferred citation the same (a test
-  checks that they agree).
+- ``cards`` brings the citation of every card (the six Season 0 models, the nine
+  methods' ten runs, both results datasets and the organization) up to date with
+  the README's ``## Citation``. Run it after that section changes; keep
+  ``CITATION.cff``'s preferred citation the same (a test checks that they agree).
 - ``publish`` makes the six model repositories, the dataset, the two
   collections and the organization card public.
 - ``redo`` deletes and recreates one ``tdm-season-0-*`` repository, only while
@@ -86,11 +86,11 @@ name its commit ``e8bc31c1f7c2dd679d115074ce953b1307d486d9``.
 JAX refresh rule
 ----------------
 JAX promises that an exported program runs on JAX up to 6 months newer than the
-JAX that made it. MARL-BGs pins its JAX version, so each package version runs
-the JAX its released files were made with. Before moving the package to a JAX
-outside that window: load every released file with a newer JAX that is still
-inside the window, export a small wrapper that calls it, check its actions on a
-recorded batch, and publish the results as new files (new ``format`` rows in
+JAX that made it. The Season 0 files were made with JAX 0.10.1 (20 May 2026), so
+the package must not pin a JAX released after 20 November 2026 without these
+steps first: load every released file with a newer JAX that is still inside the
+window, export a small wrapper that calls it, check its actions on a recorded
+batch, and publish the results as new files (new ``format`` rows in
 ``steps.csv``; old files are never replaced). This needs no original training
 code, so it works for entrants' files too.
 """
@@ -488,6 +488,21 @@ MODELS = (
     ),
 )
 MODEL_REPOS = tuple(model.repo for model in MODELS)
+# The nine methods' ten training runs and their tournament. This tool updates only
+# the citations on their cards; it does not build or upload them.
+SEASON_1_DATASET_REPO = "tdm-season-1-results"
+SEASON_1_REPOS = (
+    "tdm-baselines-tarmac",
+    "tdm-baselines-happo",
+    "tdm-baselines-recurrent-ippo",
+    "tdm-baselines-feedforward-ippo",
+    "tdm-baselines-qmix",
+    "tdm-baselines-feedforward-mappo",
+    "tdm-baselines-pqn-vdn",
+    "tdm-baselines-recurrent-mappo",
+    "tdm-baselines-pqn-iql",
+    SEASON_1_DATASET_REPO,
+)
 type _Item = tuple[str, Literal["model", "dataset"]]
 _MODEL_ITEMS: tuple[_Item, ...] = tuple(
     (f"{ORG}/{repo}", "model") for repo in MODEL_REPOS
@@ -502,8 +517,8 @@ COLLECTIONS: tuple[tuple[str, str, tuple[_Item, ...]], ...] = (
     ),
     (
         "General Pool (TDM)",
-        "Every released Team Deathmatch entrant. Use any of them by name as an "
-        "opponent, a teammate or a starting point.",
+        "Team Deathmatch models that load by name as an opponent, a teammate or a "
+        "starting point: the six Season 0 models, then every new entrant.",
         _MODEL_ITEMS,
     ),
 )
@@ -695,11 +710,12 @@ def _repo(name: str) -> tuple[str, str]:
     Returns
     -------
     tuple of (str, str)
-        ``("MARL-BattleGrounds/<name>", "dataset")`` for the results dataset,
+        ``("MARL-BattleGrounds/<name>", "dataset")`` for a results dataset,
         else the same id with ``"model"``.
     """
     name = name.removeprefix(f"{ORG}/")
-    return f"{ORG}/{name}", "dataset" if name == DATASET_REPO else "model"
+    datasets = (DATASET_REPO, SEASON_1_DATASET_REPO)
+    return f"{ORG}/{name}", "dataset" if name in datasets else "model"
 
 
 def _size(value: int) -> str:
@@ -1355,6 +1371,9 @@ The [Released Models guide]({GUIDE_URL}) shows the whole workflow.
 
 ### Start Training From It
 
+Training needs one more part of the package:
+`pip install "marl-battlegrounds[training]>=1.1.0"`.
+
 ```python
 from marl_battlegrounds import training
 from marl_battlegrounds.baselines.config import {config_class}
@@ -1992,7 +2011,7 @@ plays, how it joins and when each season closes, and the
 - How to use the released models: [the Released Models guide]({GUIDE_URL})
 - Website: [marl-battlegrounds.com](https://marl-battlegrounds.com)
 - Collections: **Season 0 (TDM)** (the six models and the results) and
-  **General Pool (TDM)** (every released entrant)
+  **General Pool (TDM)** (the six models, then every new entrant)
 
 {citation_section(*citation)}
 ## Contact
@@ -2458,8 +2477,11 @@ def scan_folder(folder: Path) -> tuple[int, list[tuple[Path, list[str]]]]:
 
 
 def _report_scan(folder: Path) -> bool:
-    """Scan a folder, print the result and return True when it is clean."""
+    """Scan a folder, print the result and return True when it has files, all clean."""
     count, findings = scan_folder(folder)
+    if not count:
+        print(f"refused: no files found in {folder}")
+        return False
     if not findings:
         print(f"scan: {count} files in {folder}, no secrets or local paths found")
         return True
@@ -2834,8 +2856,9 @@ def cards(api: HfApi, *, dry_run: bool) -> int:
 
     Notes
     -----
-    Reads the six model cards, the dataset card and the organization card from
-    Hugging Face, replaces only their "Cite This Work" sections and arXiv tags
+    Reads the cards of MODEL_REPOS, DATASET_REPO, SEASON_1_REPOS and the
+    organization from Hugging Face, replaces only their "Cite This Work" sections
+    and arXiv tags
     (see with_citation), and uploads only the cards that changed. Only
     ``README.md`` files change, so no model file or pinned commit changes. Needs
     nothing but this checkout's README.md and a token that can write to the
@@ -2843,7 +2866,7 @@ def cards(api: HfApi, *, dry_run: bool) -> int:
     """
     citation = paper_citation(_README.read_text())
     targets = [
-        *(_repo(name) for name in (*MODEL_REPOS, DATASET_REPO)),
+        *(_repo(name) for name in (*MODEL_REPOS, DATASET_REPO, *SEASON_1_REPOS)),
         (ORG_CARD_REPO, "space"),
     ]
     for repo_id, repo_type in targets:

@@ -14,7 +14,10 @@ and a fake Hugging Face client. They check these contracts of
   parser, the card states the chosen "same games" claim only, and its "Learner
   Code" line credits the method's code donors and links Method Sources.
 - The secret scan refuses every token pattern, the saved token and a secret in
-  a compressed ZIP member, and never prints the secret.
+  a compressed ZIP member, and never prints the secret. It also refuses a missing
+  folder, an empty folder and a single file, because it would read nothing.
+- ``cards`` refreshes the citation of every repository we release, the nine methods
+  of the leaderboard and their results dataset included.
 - ``upload`` checks every uploaded file's SHA-256 against the Hub's record and
   prints the commit; it refuses to change an existing model file on the Hub; ``redo``
   refuses a public repository; ``--dry-run`` makes no Hugging Face call.
@@ -315,6 +318,8 @@ def test_build_writes_index_config_records_and_card(
         "team-deathmatch",
     }
     text = card.text
+    training = text.split("### Start Training From It\n")[1].split("```")[0]
+    assert '`pip install "marl-battlegrounds[training]>=1.1.0"`' in training
     assert not data.eval_results and "Elo" not in text
     assert f"Place 4 of 2 in the [Season 0 table]({publish.SEASON_0_TABLE_URL})" in text
     other = next(choice for choice in publish.SAME_GAMES if choice != same_games)
@@ -500,6 +505,16 @@ def test_scan_refuses_the_saved_token_without_printing_it(
     output = capsys.readouterr().out
     assert "the saved Hugging Face token" in output
     assert token not in output
+
+
+@pytest.mark.parametrize("name", ["missing", "empty", "one-file.md"])
+def test_scan_refuses_when_there_is_nothing_to_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "one-file.md").write_text("a page")
+    assert publish.main(["scan", str(tmp_path / name)]) == 1
+    assert "refused: no files found in" in capsys.readouterr().out
 
 
 def test_local_path_rule_finds_paths_and_skips_names_urls_and_binary() -> None:
@@ -732,6 +747,39 @@ def test_cards_cite_the_paper_and_take_its_arxiv_number(paper_readme: Path) -> N
         [], (numbered, "2610.01234")
     )
     assert "img.shields.io/badge/arXiv" not in publish.org_card([], (entry, None))
+
+
+def test_cards_command_refreshes_every_released_page(
+    tmp_path: Path, paper_readme: Path
+) -> None:
+    updated: list[tuple[str, str]] = []
+
+    class CardHub(FakeHub):
+        def hf_hub_download(self, repo_id: str, name: str, *, repo_type: str) -> str:
+            card = tmp_path / "card.md"
+            card.write_text("# X\n\n## Cite This Work\n\nold\n\n## License\n")
+            return str(card)
+
+        def upload_file(self, *, repo_id: str, repo_type: str, **_: object) -> None:
+            updated.append((repo_id, repo_type))
+
+        def list_repo_files(self, *_: object, **__: object) -> list[str]:
+            return ["README.md"]
+
+    assert publish.main(["cards"], api=cast(HfApi, CardHub())) == 0
+    linked = re.findall(
+        r"huggingface\.co/([\w-]+/tdm-baselines-[\w-]+)", publish.LEADERBOARD
+    )
+    assert len(set(linked)) == 9
+    models = [*linked, *(f"{publish.ORG}/{repo}" for repo in publish.MODEL_REPOS)]
+    results = [f"{publish.ORG}/tdm-season-{season}-results" for season in (0, 1)]
+    assert sorted(updated) == sorted(
+        [
+            *((repo, "model") for repo in models),
+            *((repo, "dataset") for repo in results),
+            (publish.ORG_CARD_REPO, "space"),
+        ]
+    )
 
 
 def test_cards_say_how_the_models_run(paper_readme: Path) -> None:
